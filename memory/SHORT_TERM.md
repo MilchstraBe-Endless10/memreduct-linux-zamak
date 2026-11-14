@@ -275,3 +275,9 @@
 - 当前 exact baseline PR #7 checks 7/7：P2C `40465893251`、P2B `40465893241`、build PR `40465893268`；P2B push build `40465886984` 也通过。证据检查 artifact `12717146938` digest `sha256:d9c99dcaa330aa76c25be8ef60332ad61cb082e5a951fd3ca153369ff9f8bfd5`，client.log SHA-256 `39ef3d24f255df6cd3ccbdd90fd7cf280105933ea130a8351aeccc84c06d08c2`。该 Xvfb 日志含失败注入、立即 redraw 请求和 em-dash 状态标记。
 - PR #4 workflow 触发器已从远端文件核实：push `test/issue-3-isolated-gui`，pull_request base filter `fix/issue-1-zamak-build`，权限 `contents: read`。若改 base 到 main，须先更新 PR 过滤条件。独立的 12 项 probe tests 不得被生产 GUI 测试替代。
 - 本地验证 PASS：`python3 scripts/verify_project.py` 33 项；`python3 -m unittest discover -s tests -v` 3/3；`bash -n scripts/*.sh scripts/ci/*.sh`；Zamak 0.2.0 `check`、`test` 30/30、`build`；`git diff --check`。本轮仅文档/记忆改动，未运行图形或桌面操作。
+
+## 2026-11-14 下午 S4 三卡修复+单文件部署完成（1527543）
+- reviewer 三点全落地：①S4 改后台 worker 线程批处理（512MiB×上限8批硬编码，env 逃生门删除），守卫改「每批前先查」avg10 短窗增量+pswpout 速率，停止后不再发批；②计量拆两口径——全程净 GiB（tenths）与 S4 累计正增量 MiB 分开显示互不覆盖，EAGAIN 保留采样置 partial_flags；③深度清理加 scope 确认闸（第一次点击显示「整个会话 cgroup/匿名页可能进 ZRAM/swap」双语提示，再按一次才执行）。
+- 三件套：check OK / 85·85 / build 成功；候选 c1d252ed… 单文件部署 /usr/bin/memreduct-zamak（pkexec 免密），替换前后哈希记录在 deploy-backup/，回退=拷回 memreduct-zamak.pre-deploy。
+- 残留：真机 GUI 点击验收（scope 闸+两口径显示）因窗口漂移未截到图——下次先 hyprctl 实测窗口坐标再操作。对照验收脚本 scripts/acceptance-prod-gui.sh 就绪，before 基线已采（acceptance-before-baseline.log）。
+- 检索词：S4 批处理 两口径 scope 闸 单文件部署 1527543
