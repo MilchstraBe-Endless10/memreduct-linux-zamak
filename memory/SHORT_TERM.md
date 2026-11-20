@@ -281,3 +281,28 @@
 - 三件套：check OK / 85·85 / build 成功；候选 c1d252ed… 单文件部署 /usr/bin/memreduct-zamak（pkexec 免密），替换前后哈希记录在 deploy-backup/，回退=拷回 memreduct-zamak.pre-deploy。
 - 残留：真机 GUI 点击验收（scope 闸+两口径显示）因窗口漂移未截到图——下次先 hyprctl 实测窗口坐标再操作。对照验收脚本 scripts/acceptance-prod-gui.sh 就绪，before 基线已采（acceptance-before-baseline.log）。
 - 检索词：S4 批处理 两口径 scope 闸 单文件部署 1527543
+
+## 2026-11-21 04:25 CI 追凶结案（Production UI 两 job）
+
+完整证据链（11 轮 CI、strace、artifact 下载）：
+
+1. 误诊史：以为 GUI 卡死。strace 证明 GUI 活跃：gtk_init 11 秒完成
+   （AT-SPI 警告）、X11 请求持续写入（CreatePixmap 批量渲染）、
+   glib 主循环 50ms 轮询 X11+dbus fd。
+2. 根因一（必然失败）：Q16 引入的 build-production-gui.sh 把
+   gui_test.c→gui_runtime_prod.c 替换，后者 mr_runtime_emit 是空 stub
+   → 生产二进制永不 emit CI_PRODUCTION_START → p2b 等 marker 必超时。
+   main 分支无此替换（直接 zam build）→ main 的同 job 是绿的。
+3. 根因二（窗口未 map）：GDK_BACKEND=x11 下窗口从未出现在 X server
+   （xdotool 300s 找不到；fd3 只发请求无事件回流）。本机"复现成功"
+   实际走的是 Wayland 后端（桌面 WAYLAND_DISPLAY 泄漏进环境），不是
+   真正的 X11 复现。X11 渲染路径在 Xvfb+openbox 下疑似卡在
+   CreatePixmap 批量后的某同步点——待下次会话用 xvfb-run 本机 X11-only
+   环境（env -i）复测确认。
+4. 已修复入库：60s/300s 窗口、dbus-x11+session bus、strace 取证、
+   ctor marker（gui_test.c，CI 二进制不含——在生产 stub 里）、
+   raw write(2) emit、ZAMAK_CACHE_DIR 每 run 独立缓存、测试期望更新。
+5. 未修（需 Codex 裁决）：生产 stub 吞 marker 与 p2b 等 marker 的
+   设计矛盾——p2b 应改为对 production 二进制等窗口出现而非 marker，
+   或生产 gate 改为仅保留 emit 不替换其它行为。X11-only 复现步骤：
+   env -i DISPLAY=:99 HOME=... GDK_BACKEND=x11 ./binary（无 WAYLAND_*）。
