@@ -1,5 +1,26 @@
 name: P2B production main window
 
+# WHAT THESE TWO JOBS PROVE, AND WHAT THEY CANNOT
+# -----------------------------------------------
+# Both jobs run the inert production binary (build-production-gui.sh swaps gui_test.c
+# for gui_runtime_prod.c and gui_window_ci.c for gui_window_prod.c). In that build
+# mr_runtime_emit() is an empty function and MR_GUI_PRODUCTION erases getenv/fprintf/
+# fputs/fflush, so the binary emits no CI_* marker and reads no MEMREDUCT_CI_* variable.
+# Every assertion written against that channel could only ever time out; that, not
+# flakiness, is why these jobs were red.
+#
+# The scripts now assert only what is observable from outside the process: the X11
+# toplevel exists, belongs to the launched pid, matches the geometry contract, actually
+# rendered pixels, survived a residency window, and exits 0 on WM_DELETE_WINDOW; the
+# Wayland client connects to our private Weston socket, creates wl_surface and
+# xdg_toplevel, and shows no protocol error.
+#
+# The interaction contract (menus, popups, layout, locale switching, injected sampling
+# failure, mock authorizer matrix) is NOT verified here. It cannot be, for the reason
+# above. Those checks live in scripts/ci/p2c-settings-xvfb.sh and the p3* scripts, which
+# run against the CI binary that does emit. Each job uploads not-run.txt listing exactly
+# what it does not cover.
+
 on:
   push:
     branches:
@@ -24,7 +45,7 @@ concurrency:
 
 jobs:
   production-x11:
-    name: Production UI (Xvfb / XTEST)
+    name: Production UI window under X11 (Xvfb)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -62,9 +83,15 @@ jobs:
         run: bash scripts/ci/build-production-gui.sh
       - name: Re-run the project native build entrypoint
         run: bash scripts/build-arch.sh
-      - name: Exercise production UI with isolated real X11 input
+      # Window liveness, geometry, render and clean shutdown under a private Xvfb.
+      # XTEST pointer/keyboard input is exercised against the CI binary by
+      # scripts/ci/p2c-settings-xvfb.sh, not here: this binary cannot report the
+      # interaction results, so claiming them from this lane would be false green.
+      - name: Run production UI under a private real X11 server
+        timeout-minutes: 15
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/p2b-x11
+          P2B_RESIDENCY_SECONDS: '20'
         run: bash scripts/ci/p2b-production-xvfb.sh "$RUNNER_TEMP/p2b-x11/memreduct-zamak-production"
       - name: Upload X11 screenshots and logs
         if: always()
@@ -76,7 +103,7 @@ jobs:
           retention-days: 14
 
   production-wayland:
-    name: Production UI lifecycle (Weston Headless / Pixman)
+    name: Production UI surface under Wayland (Weston Headless / Pixman)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -114,9 +141,13 @@ jobs:
         run: bash scripts/ci/build-production-gui.sh
       - name: Re-run the project native build entrypoint
         run: bash scripts/build-arch.sh
+      # Surface creation and residency only. The lane terminates the client itself
+      # because this binary has no bounded-exit timer to honour.
       - name: Run production UI on a private Weston socket
+        timeout-minutes: 15
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/p2b-wayland
+          P2B_RESIDENCY_SECONDS: '15'
         run: bash scripts/ci/p2b-production-wayland.sh "$RUNNER_TEMP/p2b-wayland/memreduct-zamak-production"
       - name: Upload Weston and client logs
         if: always()
