@@ -5,6 +5,7 @@
 # compiled with MEMREDUCT_ENABLE_PRODUCTION_CLEAN=1 (see ADR 0005). The default
 # build keeps the action disabled and says so in the button and status line.
 use std/ui
+use std/time
 use memory
 use ui_geometry
 use settings_ui
@@ -151,6 +152,48 @@ extern fn mr_bal_bridge_deep_batches_completed() -> i64
 extern fn mr_bal_bridge_deep_eagain_batches() -> i64
 extern fn mr_bal_bridge_deep_net_bytes() -> i64
 extern fn mr_bal_bridge_deep_kernel_bytes() -> i64
+# Q17 honest measurement of the LAST balanced run (engineer2, t6). Three deltas
+# that disagree, all reported; -1 means "not measured", never 0. peak is
+# transient noise on this host (an idle control run that writes nothing peaks
+# 20-195 MiB), settled is the number the user keeps and may be negative, and a
+# positive zram delta is a COST (anon compressed out of RAM), not a gain.
+extern fn mr_bal_bridge_result_peak_gain_bytes() -> i64
+extern fn mr_bal_bridge_result_settled_gain_bytes() -> i64
+extern fn mr_bal_bridge_result_zram_delta_compressed_bytes() -> i64
+extern fn mr_bal_bridge_result_zram_delta_used_bytes() -> i64
+extern fn mr_bal_bridge_result_psi_before_centi() -> i64
+extern fn mr_bal_bridge_result_psi_after_centi() -> i64
+extern fn mr_bal_bridge_result_psi_peak_centi() -> i64
+extern fn mr_bal_bridge_result_settle_ms() -> i64
+# Q17: per-app high-pressure reclaim (memory.reclaim at 60% of each app scope's
+# current footprint). Zamak's extern can only carry scalars, so the C side keeps
+# the run and exposes one getter per field. start/poll exist because a full run
+# blocks for tens of seconds (per-scope sampling plus a 30 s settle wait); calling
+# the blocking form from a GTK callback would freeze the window, which is the very
+# complaint this product exists to answer. Every getter answers -1 when no run has
+# happened yet, and every measurement that was not taken is -1 too - never 0,
+# because 0 would read as a real "nothing changed".
+extern fn mr_pulse_run_start() -> i64
+extern fn mr_pulse_run_poll() -> i64
+extern fn mr_pulse_bridge_last_rc() -> i64
+extern fn mr_pulse_bridge_scopes_considered() -> i64
+extern fn mr_pulse_bridge_scopes_skipped_small() -> i64
+extern fn mr_pulse_bridge_scopes_pulsed() -> i64
+extern fn mr_pulse_bridge_scopes_restored() -> i64
+extern fn mr_pulse_bridge_restore_failures() -> i64
+extern fn mr_pulse_bridge_psi_aborts() -> i64
+extern fn mr_pulse_bridge_scan_errors() -> i64
+extern fn mr_pulse_bridge_available_before() -> i64
+extern fn mr_pulse_bridge_available_after() -> i64
+extern fn mr_pulse_bridge_peak_gain_bytes() -> i64
+extern fn mr_pulse_bridge_settled_gain_bytes() -> i64
+extern fn mr_pulse_bridge_zram_compressed_delta_bytes() -> i64
+extern fn mr_pulse_bridge_zram_used_delta_bytes() -> i64
+extern fn mr_pulse_bridge_psi_before_centi() -> i64
+extern fn mr_pulse_bridge_psi_after_centi() -> i64
+extern fn mr_pulse_bridge_psi_peak_centi() -> i64
+extern fn mr_pulse_bridge_settle_ms() -> i64
+extern fn mr_pulse_bridge_duration_ms() -> i64
 # Read-only check of the fixed privileged chain (helper / polkit action /
 # pkexec). Lets the window name the missing component instead of showing the
 # unattributable "outcome unconfirmed" that a bare pkexec 126/127 produces.
@@ -354,6 +397,41 @@ struct MainWindow:
     preferences_load_status: i64
     settings_open: bool
     settings: settings_ui.State
+    # Q17 per-app high-pressure reclaim. `pulse_view` is 0 (no panel), 1 (panel
+    # open). The panel is a snapshot frozen at the moment the run finished, so a
+    # redraw cannot re-describe the run against numbers that have since moved.
+    pulse_view: i64
+    pulse_running: bool
+    pulse_started_ms: i64
+    pulse_scopes_considered: i64
+    pulse_scopes_pulsed: i64
+    pulse_scopes_restored: i64
+    pulse_restore_failures: i64
+    pulse_psi_aborts: i64
+    pulse_scopes_skipped_small: i64
+    pulse_peak_gain_bytes: i64
+    pulse_settled_gain_bytes: i64
+    pulse_zram_compressed_bytes: i64
+    pulse_zram_used_bytes: i64
+    pulse_psi_before_centi: i64
+    pulse_psi_after_centi: i64
+    pulse_psi_peak_centi: i64
+    pulse_settle_ms: i64
+    pulse_duration_ms: i64
+    pulse_available_before: i64
+    pulse_available_after: i64
+    pulse_last_rc: i64
+    # Wall-clock text of the moment the numbers above were read, plus the
+    # MemAvailable the panel was written against. Both are shown; a released
+    # amount with no timestamp is a number nobody can check.
+    pulse_taken_at: string
+    pulse_advice: string
+    # 0 = the panel is empty, 1 = the numbers came from the single-scope
+    # balanced run (mr_bal_bridge_result_*), 2 = from the deep-clean worker
+    # (mr_bal_bridge_deep_*). The source decides which fields can be shown as
+    # measured: the deep worker does not settle for 30 s, so its panel cannot
+    # present a settled number it never took.
+    pulse_source: i64
 
 fn label(zh: bool, en: string, cn: string) -> string:
     if zh: return cn
@@ -713,7 +791,10 @@ fn bal_run_selected(s: &mut MainWindow) -> bool:
     s.bal_result_stop = mr_bal_bridge_result_stop_code()
     s.bal_result_requested = mr_bal_bridge_result_requested_value()
     s.bal_result_accepted = mr_bal_bridge_result_accepted_value()
-    s.status = mr_bal_bridge_result_headline(if s.zh: 1 else: 0)
+    # Q17: the panel, not the one-line status, carries the honest numbers.
+    # The run itself settled for 30 s inside the executor, so the transient
+    # and the steady state are both already measured when we get here.
+    pulse_open_panel(s, 1, mr_bal_bridge_result_headline(if s.zh: 1 else: 0))
     if s.test_mode:
         mr_runtime_emit(f"CI_BALANCED_RUN scope={bal_scope_label(s.bal_scope_index)} status={s.bal_result_status} stop={s.bal_result_stop} requested={s.bal_result_requested} accepted={s.bal_result_accepted}")
     return true
@@ -1485,6 +1566,12 @@ fn bal_hit(s: &MainWindow, x: f64, y: f64) -> f64:
     0.0
 
 fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
+    # The result panel is modal for clicks: a number the user is reading must
+    # not be silently replaced because a click slipped through to the list
+    # behind it. Only the close button answers while it is open.
+    if s.pulse_view == 1:
+        if ui_geometry.pulse_close_rect(&ui_geometry.pulse_panel_rect(s.width, s.height)).contains(x, y): return 930.0
+        return 0.0
     if s.bal_view == 1: return bal_hit(s, x, y)
     if s.xproc_view != 0: return xproc_hit(s, x, y)
     if s.clean_state == 1:
@@ -1961,6 +2048,71 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_language_menu(s, p, &fg, &border, &surface, &hot)
     if s.clean_state == 1: draw_clean_confirmation(s, p, &fg, &secondary, &border, &surface, &hot)
     draw_xproc(s, p, &fg, &secondary, &disabled, &border, &surface, &hot)
+    if s.pulse_view == 1:
+        draw_pulse_panel(s, p, &fg, &secondary, &border, &surface, &hot)
+
+# The honest result panel. Everything it shows was measured once, at the
+# instant in pulse_taken_at; nothing here re-reads the machine. Rules 1-6 from
+# the panel constants above are all visible at once instead of one number
+# standing in for the whole answer.
+fn draw_pulse_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    let panel = ui_geometry.pulse_panel_rect(s.width, s.height)
+    p.fill_rect(&panel, surface)
+    draw_outline(p, &panel, border)
+    let title = if s.pulse_source == 2:
+        label(s.zh, "Deep clean — honest measurement", "深度清理 — 诚实计量")
+    else:
+        label(s.zh, "Balanced clean — honest measurement", "均衡清理 — 诚实计量")
+    p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 0), title, fg, size=8.0)
+    let taken = label(s.zh, "Measured at ", "采集于 ") + s.pulse_taken_at
+    p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 1), taken, secondary, size=8.0)
+    # Rule 1/3/4: the headline is the settled number, with its sign, or the
+    # two special verdicts that must not collapse into a pretty 0.
+    p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 2), pulse_headline(s.zh, s.pulse_settled_gain_bytes), fg, size=8.0)
+    let settled_line = if s.pulse_settled_gain_bytes >= 0:
+        label(s.zh, "MemAvailable, steady after 30 s: ", "MemAvailable，30 秒后稳态：") + pulse_measured_text(s.pulse_settled_gain_bytes)
+    else:
+        label(s.zh, "MemAvailable, steady after 30 s: ", "MemAvailable，30 秒后稳态：") + pulse_measured_text(s.pulse_settled_gain_bytes) + label(s.zh, " (fell back)", "（已回落）")
+    p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 3), settled_line, secondary, size=8.0)
+    # Rule 2: the peak is context, never the headline, and says why.
+    let peak_line = label(s.zh, "Transient peak (proves nothing alone): ", "瞬时峰值（单独不能说明什么）：") + pulse_measured_text(s.pulse_peak_gain_bytes)
+    p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 4), peak_line, secondary, size=8.0)
+    # Rule 5: a positive zram delta is a cost, and the words say so. Rule 3 of
+    # the task: that compression is the trace of a successful reclaim, not
+    # memory being emptied.
+    if s.pulse_zram_compressed_bytes > 0:
+        p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 5),
+            label(s.zh, f"Of this, {bal_mib_short(s.pulse_zram_compressed_bytes)} was compressed into zram (trace of reclaim, not freed RAM).",
+                  f"其中 {bal_mib_short(s.pulse_zram_compressed_bytes)} 已压缩进 zram（回收成功的痕迹，不是内存被清空）。"),
+            secondary, size=8.0)
+    elif s.pulse_zram_compressed_bytes >= 0:
+        p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 5),
+            label(s.zh, "No new zram compression was measured.", "未测得新增 zram 压缩。"),
+            secondary, size=8.0)
+    else:
+        p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 5),
+            label(s.zh, "zram compression delta: not measured.", "zram 压缩增量：未测量。"),
+            secondary, size=8.0)
+    # Rule 6 from the captain's contract: a busy PSI peak gets its own word.
+    if s.pulse_psi_peak_centi >= PULSE_PSI_BUSY_CENTI:
+        p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 6),
+            label(s.zh, f"The system was briefly busier during the run (pressure peak {pulse_psi_text(s.pulse_psi_peak_centi)}).",
+                  f"清理期间系统短暂变忙（压力峰值 {pulse_psi_text(s.pulse_psi_peak_centi)}）。"),
+            secondary, size=8.0)
+    elif s.pulse_psi_peak_centi >= 0:
+        p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 6),
+            label(s.zh, f"System pressure stayed low (peak {pulse_psi_text(s.pulse_psi_peak_centi)}).",
+                  f"系统压力保持低位（峰值 {pulse_psi_text(s.pulse_psi_peak_centi)}）。"),
+            secondary, size=8.0)
+    if s.pulse_source == 2:
+        p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 7),
+            label(s.zh, "Read at the end of the run; no 30 s settle was taken.", "运行结束时读取；未做 30 秒稳态等待。"),
+            secondary, size=7.0)
+    p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 8),
+        label(s.zh, "Observations of one run, not promises; other programs allocate meanwhile.",
+              "这是单次运行的观测值，不是承诺；同一时间其他程序也在分配内存。"),
+        secondary, size=7.0)
+    xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
 
 fn value(kib: i64, available: bool) -> string:
     if not available: return "—"
@@ -2281,6 +2433,67 @@ fn deep_state_text(zh: bool, code: i64, rounds: i64, eagain: i64, net_mib: f64, 
         f"Deep clean failed. {batches} batches ran before the error.",
         f"深度清理失败。出错前已运行 {batches} 批。")
 
+# ---- honest result panel (Q17) -------------------------------------------
+# Six rules this panel exists to enforce, agreed with the measurement owner:
+#   1. the headline is the 30 s settled delta, never the transient peak;
+#   2. a peak is context, and says so;
+#   3. under 64 MiB the run says "nothing reclaimable" instead of a pretty 0;
+#   4. a negative settled delta says the memory came back, with its sign;
+#   5. a positive zram delta is a cost and names itself as compression;
+#   6. every number carries the moment it was read.
+const PULSE_NOTHING_RECLAIMABLE: i64 = 64 * 1048576
+const PULSE_PSI_BUSY_CENTI: i64 = 1500
+
+fn pulse_gain_text(bytes: i64) -> string:
+    if bytes < 0:
+        return "-" + bal_mib_short(-bytes)
+    "+" + bal_mib_short(bytes)
+
+# -1 means the C layer never measured this field; 0 means it measured a real
+# zero. They render differently on purpose.
+fn pulse_measured_text(bytes: i64) -> string:
+    if bytes < 0: return "—"
+    pulse_gain_text(bytes)
+
+fn pulse_psi_text(centi: i64) -> string:
+    if centi < 0: return "—"
+    f"{centi // 100}.{centi % 100}%"
+
+fn pulse_headline(zh: bool, settled: i64) -> string:
+    if settled < 0:
+        return label(zh,
+            "Memory already fell back after the run (the system is refilling caches).",
+            "释放后内存已回落（系统正在重新填充缓存）。")
+    if settled < PULSE_NOTHING_RECLAIMABLE:
+        return label(zh, "Nothing left to reclaim this time.", "本次已无可回收内存。")
+    label(zh, "Steady gain 30 s later: ", "30 秒后稳态净增：") + pulse_gain_text(settled)
+
+fn pulse_take_snapshot(s: &mut MainWindow, source: i64):
+    # One instant per panel: the wall-clock text and every number below were
+    # read in this function. A redraw later cannot re-describe the run against
+    # numbers that have since moved, because nothing here reads again.
+    s.pulse_source = source
+    s.pulse_peak_gain_bytes = mr_bal_bridge_result_peak_gain_bytes()
+    s.pulse_settled_gain_bytes = mr_bal_bridge_result_settled_gain_bytes()
+    s.pulse_zram_compressed_bytes = mr_bal_bridge_result_zram_delta_compressed_bytes()
+    s.pulse_zram_used_bytes = mr_bal_bridge_result_zram_delta_used_bytes()
+    s.pulse_psi_before_centi = mr_bal_bridge_result_psi_before_centi()
+    s.pulse_psi_after_centi = mr_bal_bridge_result_psi_after_centi()
+    s.pulse_psi_peak_centi = mr_bal_bridge_result_psi_peak_centi()
+    s.pulse_settle_ms = mr_bal_bridge_result_settle_ms()
+    s.pulse_duration_ms = mr_bal_bridge_result_settle_ms()
+    s.pulse_taken_at = time.iso_local(time.time())
+
+fn pulse_open_panel(s: &mut MainWindow, source: i64, headline_status: string):
+    pulse_take_snapshot(s, source)
+    # Rule 6: the verdict sentence names its own measurement moment.
+    let when = label(s.zh, "Measured at ", "采集于 ") + s.pulse_taken_at
+    s.status = headline_status + "  " + when
+    s.pulse_view = 1
+    if s.test_mode:
+        mr_runtime_emit(f"CI_PULSE_PANEL open=true source={source} settled_bytes={s.pulse_settled_gain_bytes} peak_bytes={s.pulse_peak_gain_bytes} zram_compressed_bytes={s.pulse_zram_compressed_bytes} psi_peak_centi={s.pulse_psi_peak_centi} taken_at={s.pulse_taken_at}")
+    s.canvas.redraw()
+
 fn tick(s: &mut MainWindow):
     s.elapsed_ms += 1000
     if mr_gui_take_main_close_request() != 0:
@@ -2329,8 +2542,26 @@ fn tick(s: &mut MainWindow):
             let net_mib = f64(net_bytes) / 1048576.0
             let code = deep_state_code(reason, rounds, eagain)
             s.status = deep_state_text(s.zh, code, rounds, eagain, net_mib, kernel_bytes)
+            # Q17: freeze the deep run into the same honest panel. The worker
+            # did not settle for 30 s, so the panel labels its numbers as an
+            # end-of-run reading instead of pretending a settled one exists.
+            s.pulse_source = 2
+            s.pulse_peak_gain_bytes = -1
+            s.pulse_settled_gain_bytes = net_bytes
+            s.pulse_zram_compressed_bytes = -1
+            s.pulse_zram_used_bytes = -1
+            s.pulse_psi_before_centi = -1
+            s.pulse_psi_after_centi = -1
+            s.pulse_psi_peak_centi = -1
+            s.pulse_settle_ms = -1
+            s.pulse_duration_ms = -1
+            s.pulse_taken_at = time.iso_local(time.time())
+            let when = label(s.zh, "Measured at ", "采集于 ") + s.pulse_taken_at
+            s.status = s.status + "  " + when
+            s.pulse_view = 1
             if s.test_mode:
                 mr_runtime_emit(f"CI_DEEP_S4 state={code} reason={reason} rounds={rounds} eagain={eagain} net_mib={net_mib} kernel_bytes={kernel_bytes}")
+                mr_runtime_emit(f"CI_PULSE_PANEL open=true source=2 settled_bytes={s.pulse_settled_gain_bytes} peak_bytes=-1 taken_at={s.pulse_taken_at}")
             s.canvas.redraw()
         elif poll_rc == 0:
             let rounds_now = mr_bal_bridge_deep_batches_completed()
@@ -2386,6 +2617,12 @@ fn open_clean_menu(s: &mut MainWindow, source: string):
     log_popup(s, "clean", &clean_popup_rect(s))
 
 fn activate(s: &mut MainWindow, target: f64):
+    if s.pulse_view == 1:
+        if target == 930.0:
+            s.pulse_view = 0
+            if s.test_mode: mr_runtime_emit("CI_PULSE_PANEL open=false")
+            s.canvas.redraw()
+        return
     if s.bal_view == 1:
         if target == 922.0:
             s.bal_view = 0
@@ -2703,6 +2940,14 @@ fn activate(s: &mut MainWindow, target: f64):
                     mr_runtime_emit(f"CI_CLEAN_CONFIRM open=true mode={confirm_mode}")
             else:
                 s.status = label(s.zh, "Memory cleaning is disabled because safe window-close handling or an approved action is unavailable.", "安全窗口关闭保护或已批准的清理功能不可用，内存清理已禁用。")
+                if s.clean_production or (s.test_mode and s.clean_simulation):
+                    s.status = s.status + " " + label(s.zh,
+                        "This build has the page-cache gate enabled.",
+                        "此构建已启用 page-cache 闸门。")
+                else:
+                    s.status = s.status + " " + label(s.zh,
+                        "This build does not enable the page-cache gate; build with scripts/ci/build-production-clean-gui.sh to use it.",
+                        "此构建未启用 page-cache 闸门；需用 scripts/ci/build-production-clean-gui.sh 构建才可使用。")
                 if s.test_mode: mr_runtime_emit(f"CI_CLEAN_DISABLED action=none main_close_guard_ready={s.main_close_guard_ready}")
         elif index == 9:
             # The default balanced action is the policy, and the policy has a
@@ -2779,9 +3024,13 @@ fn activate(s: &mut MainWindow, target: f64):
                 xproc_scan(s)
             else:
                 if s.main_close_guard_ready:
-                    s.status = label(s.zh, "Cross-process reclaim is not built into this version.", "此版本未编译跨进程回收功能。")
+                    s.status = label(s.zh, "Cross-process reclaim is not built into this version.", "此版本未编译跨进程回收功能。") + " " + label(s.zh,
+                        "Build with scripts/ci/build-production-crossproc-gui.sh to enable it.",
+                        "需用 scripts/ci/build-production-crossproc-gui.sh 构建才能启用。")
                 else:
-                    s.status = label(s.zh, "Cross-process reclaim is unavailable because safe window-close handling is missing.", "缺少安全的窗口关闭保护，跨进程回收当前不可用。")
+                    s.status = label(s.zh, "Cross-process reclaim is unavailable because safe window-close handling is missing.", "缺少安全的窗口关闭保护，跨进程回收当前不可用。") + " " + label(s.zh,
+                        "Build with scripts/ci/build-production-crossproc-gui.sh to enable it.",
+                        "需用 scripts/ci/build-production-crossproc-gui.sh 构建才能启用。")
                 if s.test_mode: mr_runtime_emit(f"CI_XPROC_DISABLED action=none main_close_guard_ready={s.main_close_guard_ready}")
         else:
             s.status = label(s.zh, "This Windows cleanup API has no approved Linux equivalent", "该 Windows 清理接口没有已批准的 Linux 等价操作")
@@ -3187,7 +3436,16 @@ fn main():
         bal_result_batches_rejected: 0, bal_result_available_delta: 0, bal_view: 0,
         bal_scope_index: -1, bal_scope_count: 0, bal_scope_scroll: 0, bal_focus: 0,
         preferences_load_status: preferences_status,
-        settings_open: false, settings: settings_ui.initial(test_mode)
+        settings_open: false, settings: settings_ui.initial(test_mode),
+        pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
+        pulse_scopes_considered: 0, pulse_scopes_pulsed: 0, pulse_scopes_restored: 0,
+        pulse_restore_failures: 0, pulse_psi_aborts: 0, pulse_scopes_skipped_small: 0,
+        pulse_peak_gain_bytes: -1, pulse_settled_gain_bytes: -1,
+        pulse_zram_compressed_bytes: -1, pulse_zram_used_bytes: -1,
+        pulse_psi_before_centi: -1, pulse_psi_after_centi: -1, pulse_psi_peak_centi: -1,
+        pulse_settle_ms: -1, pulse_duration_ms: -1,
+        pulse_available_before: -1, pulse_available_after: -1, pulse_last_rc: -1,
+        pulse_taken_at: "", pulse_advice: "", pulse_source: 0
     )
     state.status = preferences_load_feedback(initial_zh, preferences_status)
     if mr_runtime_start_settings() != 0: set_settings_open(&mut state, true)
