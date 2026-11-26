@@ -1428,6 +1428,42 @@ fn clean_self_status_name(state: i64) -> string:
     if state == 22: return "failed"
     "not-started"
 
+# Capability text for the page-cache clean row. Mirrors xproc_preflight_text.
+#
+# Before this existed, a build with mr_production_clean_enabled() == 0 simply
+# disabled the row with no explanation, which reads as "this feature does not
+# exist" -- but the feature does exist; this particular build just did not
+# compile it in. Those are different facts and the user needs the right one.
+#
+# The three cases must stay separate:
+#   1. build did not compile the capability in   -> "this build does not include it"
+#   2. build has it, helper/polkit missing       -> "needs installation/authorization"
+#   3. build has it, kernel cannot do it         -> "this kernel does not support it"
+# Saying (1) when it is really (3) sends the user looking for a different package
+# that does not exist yet; saying (3) when it is really (1) hides that a rebuild
+# would fix it.
+fn clean_capability_text(zh: bool, built_in: i64, preflight: i64) -> string:
+    # 0 = this build did not compile the page-cache bridge in at all.
+    if built_in == 0:
+        return label(zh, "This build does not include page-cache cleaning.", "此构建未包含页缓存清理能力。")
+    # 1 = compiled in, but the fixed helper is absent.
+    if preflight == 1:
+        return label(zh, "Page-cache cleaning is available in this build, but the fixed helper is not installed.", "此构建包含页缓存清理，但固定的 helper 未安装。")
+    # 2 = compiled in, helper present, dedicated Polkit action absent.
+    if preflight == 2:
+        return label(zh, "Page-cache cleaning needs its Polkit action to be installed.", "页缓存清理需要安装对应的 Polkit action。")
+    # 3 = compiled in, everything installed, but pkexec itself is missing.
+    if preflight == 3:
+        return label(zh, "pkexec is not available, so the helper cannot be authorized.", "pkexec 不可用，无法授权 helper。")
+    # 4 = compiled in and installed, but the kernel refuses the operation.
+    if preflight == 4:
+        return label(zh, "This kernel does not support the page-cache operation.", "当前内核不支持页缓存清理操作。")
+    # 5 = compiled in and installed, but the helper speaks a different protocol.
+    if preflight == 5:
+        return label(zh, "The installed helper has an incompatible protocol; reinstall the matching version.", "已安装的 helper 协议不兼容，请重新安装匹配版本。")
+    # Ready: an empty string means "no limitation to report".
+    ""
+
 fn clean_self_status_text(zh: bool, state: i64) -> string:
     if state == 20: return label(zh, "This app's own memory was paged out", "已释放本程序自身内存")
     if state == 21: return label(zh, "This kernel cannot page out memory", "当前内核不支持释放内存")
@@ -3147,15 +3183,28 @@ fn activate(s: &mut MainWindow, target: f64):
                     let confirm_mode = if s.clean_simulation: "simulation" else: "production"
                     mr_runtime_emit(f"CI_CLEAN_CONFIRM open=true mode={confirm_mode}")
             else:
-                s.status = label(s.zh, "Memory cleaning is disabled because safe window-close handling or an approved action is unavailable.", "安全窗口关闭保护或已批准的清理功能不可用，内存清理已禁用。")
-                if s.clean_production or (s.test_mode and s.clean_simulation):
-                    s.status = s.status + " " + label(s.zh,
-                        "This build has the page-cache gate enabled.",
-                        "此构建已启用 page-cache 闸门。")
+                # Report the REASON this row is disabled, not a blanket "disabled".
+                # The old text bundled "safe window-close handling unavailable"
+                # together with the page-cache gate, so a user could not tell
+                # whether they needed a rebuild, an install, or nothing at all.
+                # The two conditions are independent and are now named separately.
+                if not s.main_close_guard_ready:
+                    s.status = label(s.zh,
+                        "Memory cleaning is disabled: the close guard for the main window did not initialize.",
+                        "内存清理已禁用：主窗口关闭保护未初始化。")
                 else:
-                    s.status = s.status + " " + label(s.zh,
-                        "This build does not enable the page-cache gate; build with scripts/ci/build-production-clean-gui.sh to use it.",
-                        "此构建未启用 page-cache 闸门；需用 scripts/ci/build-production-clean-gui.sh 构建才可使用。")
+                    # Built in? q18: mr_production_clean_enabled() answers 1 only in
+                    # builds from build-production-clean-gui.sh or the m0+m1
+                    # profile. Everything else is a build choice, not a missing
+                    # kernel feature -- clean_capability_text keeps them apart.
+                    let built_in = if s.clean_production or (s.test_mode and s.clean_simulation): 1 else: 0
+                    let cap = clean_capability_text(s.zh, built_in, 0)
+                    s.status = if cap == "":
+                        label(s.zh,
+                            "Memory cleaning is ready; the confirmation step was not reached.",
+                            "内存清理就绪；未进入确认步骤。")
+                    else:
+                        cap
                 if s.test_mode: mr_runtime_emit(f"CI_CLEAN_DISABLED action=none main_close_guard_ready={s.main_close_guard_ready}")
         elif index == 9:
             # The default balanced action is the policy, and the policy has a
