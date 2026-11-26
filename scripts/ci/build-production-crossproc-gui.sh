@@ -120,6 +120,26 @@ if strings "$binary" | grep -E 'MEMREDUCT_CI|MEMREDUCT_TEST|P2C_FONT_CANDIDATE' 
   printf 'Test-only environment hook leaked into production candidate.\n' >&2
   exit 1
 fi
+# ---------------------------------------------------------------------------
+# Gate disassembly proof (see the long note in build-production-clean-gui.sh and
+# docs/Q18-C-GATE-FORENSICS.md §6). nm proves presence; only disassembly proves the
+# function body actually returns the constant the profile claims.
+#
+# Expected states per profile:
+#   m1-opt-in-candidate : crossproc on, page-cache off
+#   m0+m1-candidate     : crossproc on, page-cache on
+# mr_crossproc_advise_enabled stays `unbuildable` in both: it needs a -D the
+# manifest cannot express, so no profile here may claim it.
+# ---------------------------------------------------------------------------
+if [[ "$profile" == "m0+m1-candidate" ]]; then
+  gate_spec='mr_production_clean_enabled=1,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=unbuildable'
+else
+  gate_spec='mr_production_clean_enabled=0,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=unbuildable'
+fi
+bash "$root/scripts/ci/verify-gate-disassembly.sh" "$binary" "$gate_spec" \
+  --output "$artifact_dir/gate-disassembly.txt" \
+  | tee -a "$artifact_dir/gate-selection.txt"
+
 sha256sum "$binary" | tee "$artifact_dir/binary-sha256.txt"
 printf 'Built profile=%s without test hooks; no install or reclaim request was run.\n' "$profile" \
   | tee "$artifact_dir/build-result.txt"

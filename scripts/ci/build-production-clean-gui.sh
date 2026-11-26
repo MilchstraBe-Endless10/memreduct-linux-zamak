@@ -83,6 +83,29 @@ if strings "$artifact_dir/memreduct-zamak-production-clean" | grep -Eq 'MEMREDUC
   echo 'test-only environment hook leaked into production-clean GUI' >&2
   exit 1
 fi
+# ---------------------------------------------------------------------------
+# Gate disassembly proof.
+#
+# The nm checks above only establish that the gate SYMBOLS exist. They cannot
+# distinguish "symbol present, function returns 1" from "symbol present, function
+# still returns 0" -- and Q17 was fooled by exactly that: a binary carrying
+# `T mr_production_clean_enabled` whose body was still `xor eax,eax; ret`.
+# See docs/Q18-C-GATE-FORENSICS.md §6. Disassembly is the only evidence that the
+# capability is actually compiled in, so the build now fails on it.
+#
+# Measured on this profile (2026-11-26): mr_production_clean_enabled compiles to
+# `mov $0x1,%eax; ret`.
+#
+# mr_crossproc_advise_enabled is marked `unbuildable`: it needs a
+# -DMEMREDUCT_ENABLE_PRODUCTION_ADVISE that zam.toml's [native] table has no field
+# to carry, so this profile genuinely cannot open it. The row records the observed
+# value instead of pretending the gate is available.
+# ---------------------------------------------------------------------------
+bash "$root/scripts/ci/verify-gate-disassembly.sh" \
+  "$artifact_dir/memreduct-zamak-production-clean" \
+  'mr_production_clean_enabled=1,mr_xproc_capability_enabled=0,mr_crossproc_advise_enabled=unbuildable' \
+  --output "$artifact_dir/gate-disassembly.txt"
+
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
    -o "$artifact_dir/memreduct-zamak-helper" native/memreduct_helper.c
