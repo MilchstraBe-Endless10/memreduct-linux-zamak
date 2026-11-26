@@ -95,6 +95,29 @@ int64_t mr_bal_bridge_result_stop_code(void);
 int64_t mr_bal_bridge_result_requested_value(void);
 int64_t mr_bal_bridge_result_accepted_value(void);
 
+/* ---- honest measurement of the last run (Q17 follow-up, 2026-11-26) ----
+ *
+ * Three deltas that disagree, all reported. Units are bytes; PSI is centi
+ * (avg10 * 100); time is milliseconds. Anything not measured is -1, never 0.
+ *
+ *   peak_gain_bytes     transient best. On this host an idle control run that
+ *                       writes nothing produces peaks of 20-195 MiB, so a peak
+ *                       below ~200 MiB proves nothing. Never the headline.
+ *   settled_gain_bytes  MemAvailable delta after settle_ms. MAY BE NEGATIVE
+ *                       and must be shown with its sign. This is the number
+ *                       that describes what the user actually has afterwards.
+ *   zram_delta_*        POSITIVE IS A COST (anon compressed out of RAM), not a
+ *                       gain. Must never be added to the two above.
+ */
+int64_t mr_bal_bridge_result_peak_gain_bytes(void);
+int64_t mr_bal_bridge_result_settled_gain_bytes(void);
+int64_t mr_bal_bridge_result_zram_delta_compressed_bytes(void);
+int64_t mr_bal_bridge_result_zram_delta_used_bytes(void);
+int64_t mr_bal_bridge_result_psi_before_centi(void);
+int64_t mr_bal_bridge_result_psi_after_centi(void);
+int64_t mr_bal_bridge_result_psi_peak_centi(void);
+int64_t mr_bal_bridge_result_settle_ms(void);
+
 /* Take one read-only snapshot, build a plan and publish it. Returns 1 when a
  * plan was produced, 0 when the evidence was insufficient. */
 int64_t mr_bal_bridge_plan_probe(void);

@@ -56,6 +56,12 @@ struct mr_bal_exec_config {
     /* The verified owning uid. A scope owned by anyone else is refused before
      * a single byte is written, even when the file happens to be writable. */
     uint32_t expected_uid;
+    /* How long to wait after the last write before reading the steady state,
+     * in milliseconds. 0 skips the wait, and then settled_gain_bytes comes
+     * back -1 (not measured) rather than 0 (measured nothing). Thirty seconds
+     * is the ADR-0009 number: the gain from a reclaim collapses within a
+     * minute, so anything shorter is still inside the spike. */
+    int64_t settle_ms;
 };
 
 struct mr_bal_exec_result {
@@ -78,6 +84,37 @@ struct mr_bal_exec_result {
     int64_t scope_anon_after;
     int64_t scope_file_before;
     int64_t scope_file_after;
+    /* ---- honest measurement (Q17 follow-up, 2026-11-26) ----
+     *
+     * A run reports THREE deltas, never one, because they disagree and only
+     * one of them is what the user keeps:
+     *
+     *   peak_gain_bytes    the best MemAvailable seen just after the writes.
+     *                      A transient. Measured on this host: an idle control
+     *                      run that writes nothing at all still produces peaks
+     *                      of 20-195 MiB, so a peak under ~200 MiB proves
+     *                      nothing on its own. Never present it as "freed".
+     *   settled_gain_bytes MemAvailable delta after settle_ms. This is the
+     *                      number that describes what is left. MAY BE
+     *                      NEGATIVE, and must be shown with its sign.
+     *   zram_delta_compressed_bytes / zram_delta_used_bytes
+     *                      what the run cost in compressed memory. A POSITIVE
+     *                      value is a COST (anon pages pushed into zram), not
+     *                      a gain, and must never be added to the two above.
+     *
+     * Units: bytes. An unmeasured field is -1, never 0, so a caller can never
+     * mistake "not measured" for "measured zero".
+     */
+    int64_t available_before;
+    int64_t available_after;
+    int64_t peak_gain_bytes;
+    int64_t settled_gain_bytes;
+    int64_t zram_delta_compressed_bytes;
+    int64_t zram_delta_used_bytes;
+    int64_t psi_before_centi;
+    int64_t psi_after_centi;
+    int64_t psi_peak_centi;
+    int64_t settle_ms;
 };
 
 /* Open one app scope directory read-only. Returns a directory fd, or -1 with

@@ -392,10 +392,25 @@ void mr_bal_run_config_for_budget(uint64_t request_bytes,
     if (request_bytes == 0) return;
     out->budget_bytes = request_bytes;
     /* Small batches, deliberately. Each one is a separate synchronous reclaim,
-     * so the loop can stop between them instead of inside a 512 MiB call. */
+     * so the loop can stop between them instead of inside a 512 MiB call.
+     * Live control on this host (2026-11-26): a 512 MiB batch moved PSI some
+     * avg10 by +3 points per batch while a 32 MiB batch moved it +0.7, so the
+     * stop check between batches would see the machine object up to half a
+     * GiB too late. The batch size stays at 32 MiB at every scope size; what
+     * scales is only how many of them the budget may need. */
     out->batch_bytes = 32ull * MIB;
     if (out->batch_bytes > out->budget_bytes) out->batch_bytes = out->budget_bytes;
-    out->max_batches = 32;
+    /* Cover the whole budget at 32 MiB granularity. A fixed 32 was measured
+     * to truncate real runs: the session cgroup holds 1.19-1.81 GiB of file
+     * pages (2.3 GiB in the ADR-0009 measurement), so 32 x 32 MiB silently
+     * stopped a session sweep at 1 GiB - 30-56% of what it was asked to
+     * reclaim - with no stop reason naming the ceiling. The loop still stops
+     * the honest way: remaining == 0, EAGAIN, or the PSI guard, whichever
+     * comes first. The absolute cap only bounds pathological budgets; the
+     * kernel, not the loop length, is the real limiter. */
+    uint64_t need = (out->budget_bytes + out->batch_bytes - 1) / out->batch_bytes;
+    if (need > 4096ull) need = 4096ull;
+    out->max_batches = (uint32_t)need;
     out->psi_stop_centi = 0; /* caller may set; 0 disables the PSI stop */
     out->stop_on_budget = 1;
 }

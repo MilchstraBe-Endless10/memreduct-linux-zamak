@@ -37,6 +37,10 @@ struct plan_state {
     int32_t evidence;
 };
 
+/* How long the executor waits after its last write before the steady-state
+ * MemAvailable delta is read. 30 s is the ADR-0009 window. */
+#define MR_BAL_BRIDGE_SETTLE_MS 30000
+
 struct result_state {
     int valid;
     int64_t status;
@@ -46,6 +50,17 @@ struct result_state {
     uint32_t batches_accepted;
     uint32_t batches_rejected;
     int64_t available_delta_bytes;
+    /* Three honest deltas, published beside the existing ones so a caller
+     * cannot present the peak as the result. See balance_exec.h. Each is -1
+     * when it was not measured. */
+    int64_t peak_gain_bytes;
+    int64_t settled_gain_bytes;
+    int64_t zram_delta_compressed_bytes;
+    int64_t zram_delta_used_bytes;
+    int64_t psi_before_centi;
+    int64_t psi_after_centi;
+    int64_t psi_peak_centi;
+    int64_t settle_ms;
 };
 
 static struct plan_state plan;
@@ -91,6 +106,15 @@ int64_t mr_bal_bridge_result_set(int64_t status, int64_t stop_reason,
     memset(&result, 0, sizeof(result));
     if (status < 0 || status > 5) return 0;
     if (accepted_bytes > requested_bytes) return 0;
+    /* "not measured" must read as -1, never as a measured zero. */
+    result.peak_gain_bytes = -1;
+    result.settled_gain_bytes = -1;
+    result.zram_delta_compressed_bytes = -1;
+    result.zram_delta_used_bytes = -1;
+    result.psi_before_centi = -1;
+    result.psi_after_centi = -1;
+    result.psi_peak_centi = -1;
+    result.settle_ms = 0;
     result.valid = 1;
     result.status = status;
     result.stop_reason = stop_reason;
@@ -164,6 +188,39 @@ const char *mr_bal_bridge_result_observed(int64_t zh)
                                   result.stop_reason, result.requested_bytes,
                                   result.accepted_bytes, result.batches_accepted,
                                   result.batches_rejected, result.available_delta_bytes);
+}
+
+int64_t mr_bal_bridge_result_peak_gain_bytes(void)
+{
+    return result.valid ? result.peak_gain_bytes : -1;
+}
+int64_t mr_bal_bridge_result_settled_gain_bytes(void)
+{
+    return result.valid ? result.settled_gain_bytes : -1;
+}
+int64_t mr_bal_bridge_result_zram_delta_compressed_bytes(void)
+{
+    return result.valid ? result.zram_delta_compressed_bytes : -1;
+}
+int64_t mr_bal_bridge_result_zram_delta_used_bytes(void)
+{
+    return result.valid ? result.zram_delta_used_bytes : -1;
+}
+int64_t mr_bal_bridge_result_psi_before_centi(void)
+{
+    return result.valid ? result.psi_before_centi : -1;
+}
+int64_t mr_bal_bridge_result_psi_after_centi(void)
+{
+    return result.valid ? result.psi_after_centi : -1;
+}
+int64_t mr_bal_bridge_result_psi_peak_centi(void)
+{
+    return result.valid ? result.psi_peak_centi : -1;
+}
+int64_t mr_bal_bridge_result_settle_ms(void)
+{
+    return result.valid ? result.settle_ms : -1;
 }
 
 int64_t mr_bal_bridge_result_meaningful(void)
@@ -440,6 +497,22 @@ static uint64_t scope_bounded_budget(int64_t index, uint64_t budget_bytes)
     return (uint64_t)scope_file < budget_bytes ? (uint64_t)scope_file : budget_bytes;
 }
 
+/* Copy one executor result's measurement into the published state. Written as
+ * a separate function because the local `result` in mr_bal_bridge_run shadows
+ * the module-level one, and an accidental `result.x = result.x` there would
+ * silently compile to a no-op. */
+static void publish_measurements(const struct mr_bal_exec_result *r)
+{
+    result.peak_gain_bytes = r->peak_gain_bytes;
+    result.settled_gain_bytes = r->settled_gain_bytes;
+    result.zram_delta_compressed_bytes = r->zram_delta_compressed_bytes;
+    result.zram_delta_used_bytes = r->zram_delta_used_bytes;
+    result.psi_before_centi = r->psi_before_centi;
+    result.psi_after_centi = r->psi_after_centi;
+    result.psi_peak_centi = r->psi_peak_centi;
+    result.settle_ms = r->settle_ms;
+}
+
 int64_t mr_bal_bridge_run(int64_t index, uint64_t budget_bytes,
                           uint64_t batch_bytes, uint32_t max_batches,
                           uint32_t psi_stop_centi)
@@ -477,6 +550,11 @@ int64_t mr_bal_bridge_run(int64_t index, uint64_t budget_bytes,
     config.max_batches = max_batches == 0 ? 16u : max_batches;
     config.psi_stop_centi = psi_stop_centi;
     config.expected_uid = (uint32_t)getuid();
+    /* Always take the steady-state reading. ADR-0009 measured the gain from a
+     * reclaim collapsing within a minute, so reporting only the transient
+     * would hand the GUI a number the user cannot spend. 30 s is the same
+     * window the measurements in that ADR used. */
+    config.settle_ms = MR_BAL_BRIDGE_SETTLE_MS;
 
     struct mr_bal_exec_result result;
     if (mr_bal_exec_run(scope_fd, &config, &result) != 0) {
@@ -492,6 +570,12 @@ int64_t mr_bal_bridge_run(int64_t index, uint64_t budget_bytes,
                                    result.accepted_bytes + result.observed_on_reject_bytes,
                                    result.batches_accepted, result.batches_rejected,
                                    available_delta);
+    /* Publish the three honest deltas alongside the counters. The local
+     * `result` shadows the module-level state struct, so each field is
+     * assigned through the global by its own name below. result_set() already
+     * reset them to -1, so anything not measured here stays unmeasured
+     * instead of inheriting the previous run's numbers. */
+    publish_measurements(&result);
     return 1;
 }
 
@@ -671,9 +755,19 @@ int64_t mr_bal_bridge_session_run(uint64_t budget_bytes)
      * PARTIAL. */
     int64_t status = exec.status == MR_BAL_EXEC_OK ? MR_BAL_EXEC_OK
                    : (exec.batches_accepted > 0 ? MR_BAL_EXEC_PARTIAL : MR_BAL_EXEC_REFUSED);
-    return mr_bal_bridge_result_set(status, exec.stop_reason, requested, accepted,
-                                    exec.batches_accepted, exec.batches_rejected,
-                                    0) == 1 ? 1 : 0;
+    int published = mr_bal_bridge_result_set(status, exec.stop_reason, requested, accepted,
+                                             exec.batches_accepted, exec.batches_rejected,
+                                             0) == 1;
+    if (published) {
+        /* Same publication duty as mr_bal_bridge_run(): the counters are in
+         * the module state now, so this run's three honest deltas must reach
+         * the same getters, or deep clean (whose S2/S3 come through here)
+         * would report them as -1 forever. The shadowed-name hazard does not
+         * apply — the local executor result is named exec, not result — but
+         * going through the helper keeps one copy path for both callers. */
+        publish_measurements(&exec);
+    }
+    return published ? 1 : 0;
 }
 
 int64_t mr_bal_bridge_result_status_code(void)

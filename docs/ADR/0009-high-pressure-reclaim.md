@@ -84,3 +84,71 @@ PSI some avg10 从 2.94 → 3.09（脉冲期间），桌面无可感知卡顿。
 - [ ] helper 增加 throttle 动作 + polkit
 - [ ] S2/S3 改造 + watchdog
 - [ ] 真机验收：MemAvailable 净增 ≥ 1 GiB，PSI avg10 峰值 < 20
+
+## 2026-11-26 追加：balance 路径净收益实测与三组诚实计量（Q17 follow-up，t6）
+
+日期：2026-11-26 18:49-18:56（本机真机，15.44 GiB RAM，无 root、无进程操作、
+未动 swap、未写 drop_caches——只写 `user@1000.service/memory.reclaim`，即产品
+自身的合法路径）。
+
+### 基线（18:49:29）
+
+- MemAvailable 1472788 kB ≈ 1.40 GiB；PSI some avg10 6.08（avg300 7.23）
+- `/sys/block/zram0/mm_stat`（字节）：orig 15100121088 / compr 4804032231 /
+  used 4909215744（≈ 14.07 GiB 原始数据压进 4.57 GiB 物理，压缩比 ~3.1:1）
+- 会话 cgroup memory.stat：anon 5.0 GiB / file 1.33 GiB
+
+### 实验 A：批大小对照（同一 scope，先小后大）
+
+| 档位 | 请求 | 结果 |
+|---|---|---|
+| A1：32 MiB × 1 批 | 32 MiB，0.1s，全收 | MemAvailable +83 MiB，PSI 4.35→5.05（每批 +0.7） |
+| A2：512 MiB × 4 批 | 2048 MiB，2.0s，全收（无 EAGAIN） | MemAvailable 仅 +14 MiB，PSI 3.86→6.79（每批 +3） |
+
+**结论**：大批并不更有效（内核全收但净收益反而小——高峰期工作集在持续分配），
+却让「批间 PSI 守卫」的检查粒度粗到半 GiB。批大小保持 32 MiB。
+
+### 实验 B：无写对照（意外的黄金数据）
+
+守卫在第 0 批即拦截（当时 PSI 12.06 ≥ 8.0），**一个字节都没写**；5 秒后
+MemAvailable 自然变化 +334 MiB、file +522 MiB。
+
+**结论**：这就是 `balance_exec.h` 里「空转对照也会产生 20-195 MiB 尖峰」的活体
+证据——单看峰值完全无法区分「回收成功」与「机器自己波动」，peak/settled 分离
+的三组计量是必要的，不是过度设计。
+
+### 实验 C：完整 session 回收（产品参数 + 30s settle）
+
+budget=会话 file 页（1073 MiB），batch 32 MiB × 34 批，写相 2.8s，0 EAGAIN，
+30 秒 settle 窗口持续采样：
+
+- **peak_gain_bytes：+457 MiB**（峰值采样——绝不能当结果展示）
+- **settled_gain_bytes：+257 MiB**（稳态，带符号——这是用户真正剩下的）
+- **zram_delta_compressed：+3 MiB / used：+3 MiB**（正=成本：本轮回收主要
+  释放 file 页，几乎没把 anon 压进 zram，成本可忽略）
+- PSI avg10 7.32→12.89（+5.6，相对增长未超 +8 守卫阈值，但在持续高压时段
+  已是重负载；PSI 是本轮的真正瓶颈，不是批数）
+- mm_stat（字节）：orig 14423→14394 MiB / compr 4588→4591 MiB /
+  used 4691→4694 MiB
+
+### 设计决定（mr_bal_run_config_for_budget）
+
+1. **batch_bytes 保持 32 MiB 不随 scope 分档**（实验 A：512 MiB 批 PSI 每批
+   +3，守卫粒度塌掉；32 MiB 批 +0.7）。
+2. **max_batches 从固定 32 改为 ceil(budget/batch_bytes)，上限 4096**。
+   固定 32 批 = 1 GiB 隐性上限：本机 session file 页实测 1.19-1.81 GiB
+   （ADR 早期记录 2.3 GiB），会**静默截断 30-56% 的预算**且 stop reason
+   不点名天花板。循环仍按老三样诚实停止：remaining==0 / EAGAIN / PSI 守卫，
+   三者任一先到。4096 上限只挡病态预算；真正的限制器是内核，不是循环长度。
+3. run_on_fd（无 settle 字段的入口）的 settled_gain_bytes 保持 -1：立即可读的
+   差值是瞬时尖峰，把它标成 settled 正是三组计量要防止的「把峰值当结果」。
+   run_on_fd 的调用方 mr_bal_bridge_session_run（deep clean S2/S3 走这里）
+   已补 publish_measurements，其计量经同一组 getter 对外。
+
+### 对 t6 三件事的回应
+
+1. 三组计量在 balance_exec/balance_bridge 已由前任实现并接通（峰值净增 /
+   30s 稳态净增 / zram 压缩字节增量），本轮补齐了两处缺口：run_on_fd 的
+   settled 语义矛盾、session_run 不发布计量。
+2. budget/batch 分档决策：实测后**不分档批大小，只放开批数**，证据如上。
+3. 真机数字已落盘（本节）。验收数字：485→(见 commit message) 全绿。

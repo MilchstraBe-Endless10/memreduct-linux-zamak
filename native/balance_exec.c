@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "balance_exec.h"
@@ -224,6 +225,71 @@ static uint32_t read_psi_some_centi(void)
     return whole * 100u + frac;
 }
 
+/* ---- honest-measurement readers (Q17 follow-up) -------------------------
+ *
+ * TODO(measurement): these mirror the readers in balance_pulse.c, which is
+ * where the algorithm was first worked out. They are duplicated rather than
+ * shared because balance_pulse.c is a separate translation unit that the
+ * product path does not call, and moving the readers into a new header would
+ * widen this change beyond the reclaim executor. When someone decides what to
+ * do with balance_pulse.c (see docs/ADR/0009 addendum), the two copies should
+ * collapse into one shared header.
+ */
+
+/* /proc/meminfo field in bytes, or -1. meminfo is kB; convert once here. */
+static int64_t mr_exec_meminfo_bytes(const char *key)
+{
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char text[4096];
+    ssize_t got = read(fd, text, sizeof(text) - 1);
+    (void)close(fd);
+    if (got <= 0) return -1;
+    text[got] = '\0';
+    size_t n = strlen(key);
+    /* Match "<key>:" at a line start, so "Cached" cannot match "SwapCached". */
+    for (char *line = text; line != NULL && *line != '\0'; ) {
+        if (strncmp(line, key, n) == 0 && line[n] == ':') {
+            const char *p = line + n + 1;
+            while (*p == ' ' || *p == '\t') p++;
+            int64_t value = 0;
+            int digits = 0;
+            while (*p >= '0' && *p <= '9') {
+                value = value * 10 + (*p - '0');
+                p++;
+                digits++;
+            }
+            return digits > 0 ? value * 1024 : -1;
+        }
+        char *nl = strchr(line, '\n');
+        line = nl == NULL ? NULL : nl + 1;
+    }
+    return -1;
+}
+
+/* zram0's (orig_data_size, compr_data_size, mem_used_total), in bytes.
+ * Returns 0 and fills all three, or -1 when any is unavailable. */
+static int mr_exec_zram_read(int64_t *orig, int64_t *compr, int64_t *used)
+{
+    int fd = open("/sys/block/zram0/mm_stat", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char text[512];
+    ssize_t got = read(fd, text, sizeof(text) - 1);
+    (void)close(fd);
+    if (got <= 0) return -1;
+    text[got] = '\0';
+    long long a = 0, b = 0, c = 0;
+    if (sscanf(text, "%lld %lld %lld", &a, &b, &c) != 3) return -1;
+    *orig = (int64_t)a; *compr = (int64_t)b; *used = (int64_t)c;
+    return 0;
+}
+
+static int64_t mr_exec_zram_delta(int64_t after, int64_t before)
+{
+    if (after < 0 || before < 0) return -1;
+    return after - before;
+}
+
 /* ---- session target ------------------------------------------------------ */
 
 /* Walk /proc/self/cgroup up to the `user@<uid>.service` component. The balanced
@@ -323,15 +389,61 @@ int64_t mr_bal_exec_run_on_fd(int fd, const struct mr_bal_run_config *config,
     out->scope_anon_after = -1;
     out->scope_file_before = -1;
     out->scope_file_after = -1;
+    out->available_before = -1;
+    out->available_after = -1;
+    out->peak_gain_bytes = -1;
+    out->settled_gain_bytes = -1;
+    out->zram_delta_compressed_bytes = -1;
+    out->zram_delta_used_bytes = -1;
+    out->psi_before_centi = -1;
+    out->psi_after_centi = -1;
+    out->psi_peak_centi = -1;
+    out->settle_ms = 0;
     if (fd < 0 || config->budget_bytes == 0) return -1;
 
     /* Snapshot BEFORE the first probe, so nothing a probe does can hide in the
      * delta. This ordering was a real bug once: a run reported file pages
      * dropping while claiming nothing had been accepted. */
     out->scope_file_before = mr_bal_exec_session_file_bytes(fd);
+    /* Same three deltas as mr_bal_exec_run(). This entry point takes a
+     * mr_bal_run_config, which has no settle field, so it measures the
+     * transient only and leaves settled_gain_bytes at -1 (not measured)
+     * rather than 0 (measured nothing). */
+    out->available_before = mr_exec_meminfo_bytes("MemAvailable");
+    out->psi_before_centi = (int64_t)read_psi_some_centi();
+    int64_t zram_orig_before = -1, zram_compr_before = -1, zram_used_before = -1;
+    (void)mr_exec_zram_read(&zram_orig_before, &zram_compr_before,
+                            &zram_used_before);
+    int64_t avail_peak = out->available_before;
+
     struct mr_bal_run_result run;
     if (mr_bal_reclaim_run(fd, config, &run) != 0) return -1;
     out->scope_file_after = mr_bal_exec_session_file_bytes(fd);
+
+    {
+        int64_t a = mr_exec_meminfo_bytes("MemAvailable");
+        if (a > avail_peak) avail_peak = a;
+        out->available_after = a;
+    }
+    out->psi_after_centi = (int64_t)read_psi_some_centi();
+    out->psi_peak_centi = out->psi_after_centi > out->psi_before_centi
+                              ? out->psi_after_centi : out->psi_before_centi;
+    {
+        int64_t zram_orig_after = -1, zram_compr_after = -1, zram_used_after = -1;
+        (void)mr_exec_zram_read(&zram_orig_after, &zram_compr_after,
+                                &zram_used_after);
+        out->zram_delta_compressed_bytes =
+            mr_exec_zram_delta(zram_compr_after, zram_compr_before);
+        out->zram_delta_used_bytes =
+            mr_exec_zram_delta(zram_used_after, zram_used_before);
+    }
+    if (out->available_before >= 0 && avail_peak >= 0)
+        out->peak_gain_bytes = avail_peak - out->available_before;
+    /* settled_gain_bytes stays -1 here. This entry point has no settle window,
+     * and the comment above the run is the contract: a delta read immediately
+     * after the writes is the transient, not the steady state. Publishing it
+     * under the settled name is exactly the peak-as-result mistake the three
+     * deltas exist to prevent. */
 
     out->requested_bytes = run.requested_bytes;
     out->accepted_bytes = run.accepted_bytes;
@@ -358,6 +470,16 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
     out->scope_anon_after = -1;
     out->scope_file_before = -1;
     out->scope_file_after = -1;
+    out->available_before = -1;
+    out->available_after = -1;
+    out->peak_gain_bytes = -1;
+    out->settled_gain_bytes = -1;
+    out->zram_delta_compressed_bytes = -1;
+    out->zram_delta_used_bytes = -1;
+    out->psi_before_centi = -1;
+    out->psi_after_centi = -1;
+    out->psi_peak_centi = -1;
+    out->settle_ms = 0;
     if (scope_fd < 0 || config->budget_bytes == 0 || config->batch_bytes == 0 ||
         config->batch_bytes > config->budget_bytes || config->max_batches == 0) {
         return 0;
@@ -370,6 +492,17 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
      * file 151552 -> 4096 bytes while the result reported accepted=0. */
     snapshot_scope(scope_fd, &out->scope_current_before,
                    &out->scope_anon_before, &out->scope_file_before);
+
+    /* Baseline for the three honest deltas. Taken before the probe for the
+     * same reason the cgroup snapshot is: the probe writes a zero-byte
+     * request, and anything the kernel does during it must not be invisible. */
+    out->available_before = mr_exec_meminfo_bytes("MemAvailable");
+    out->psi_before_centi = (int64_t)read_psi_some_centi();
+    int64_t zram_orig_before = -1, zram_compr_before = -1, zram_used_before = -1;
+    (void)mr_exec_zram_read(&zram_orig_before, &zram_compr_before,
+                            &zram_used_before);
+    int64_t avail_peak = out->available_before;
+    int64_t psi_peak = out->psi_before_centi;
 
     int64_t probe = mr_bal_exec_probe(scope_fd, config->expected_uid);
     if (probe != MR_BAL_EXEC_OK) {
@@ -425,6 +558,17 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
         if (current_before >= 0 && current_after >= 0 && current_after < current_before)
             took = (uint64_t)(current_before - current_after);
 
+        /* Sample the transient right after each write. Recorded, never
+         * reported as the result: on this host an idle control run that writes
+         * nothing produces peaks of the same size (see the header note on
+         * peak_gain_bytes). */
+        {
+            int64_t a = mr_exec_meminfo_bytes("MemAvailable");
+            if (a > avail_peak) avail_peak = a;
+            int64_t pu = (int64_t)read_psi_some_centi();
+            if (pu > psi_peak) psi_peak = pu;
+        }
+
         if (call_ok) {
             out->batches_accepted++;
             /* The bytes the kernel took, capped by what was asked for: a
@@ -458,6 +602,48 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
     snapshot_scope(scope_fd, &out->scope_current_after,
                    &out->scope_anon_after, &out->scope_file_after);
     out->stop_reason = stop_reason;
+
+    /* ---- settle the three honest deltas ----
+     *
+     * The scope's own file/anon counters above say what happened inside the
+     * cgroup. These say what the machine has afterwards, which is the only
+     * thing a user can spend. They are allowed to disagree, and when they do
+     * both are still reported. */
+    if (config->settle_ms > 0) {
+        int64_t deadline = (int64_t)time(NULL) * 1000 + config->settle_ms;
+        for (;;) {
+            int64_t a = mr_exec_meminfo_bytes("MemAvailable");
+            if (a > avail_peak) avail_peak = a;
+            int64_t pu = (int64_t)read_psi_some_centi();
+            if (pu > psi_peak) psi_peak = pu;
+            int64_t now = (int64_t)time(NULL) * 1000;
+            if (now >= deadline) break;
+            int64_t left = deadline - now;
+            struct timespec ts = { .tv_sec = left / 1000,
+                                   .tv_nsec = (left % 1000) * 1000000L };
+            (void)nanosleep(&ts, NULL);
+        }
+        out->settle_ms = config->settle_ms;
+    }
+
+    out->available_after = mr_exec_meminfo_bytes("MemAvailable");
+    out->psi_after_centi = (int64_t)read_psi_some_centi();
+    if (out->psi_after_centi > psi_peak) psi_peak = out->psi_after_centi;
+    out->psi_peak_centi = psi_peak;
+
+    int64_t zram_orig_after = -1, zram_compr_after = -1, zram_used_after = -1;
+    (void)mr_exec_zram_read(&zram_orig_after, &zram_compr_after,
+                            &zram_used_after);
+
+    if (out->available_before >= 0 && avail_peak >= 0)
+        out->peak_gain_bytes = avail_peak - out->available_before;
+    if (out->available_before >= 0 && out->available_after >= 0)
+        out->settled_gain_bytes = out->available_after - out->available_before;
+    out->zram_delta_compressed_bytes =
+        mr_exec_zram_delta(zram_compr_after, zram_compr_before);
+    out->zram_delta_used_bytes =
+        mr_exec_zram_delta(zram_used_after, zram_used_before);
+
     if (out->batches_accepted == 0) out->status = MR_BAL_EXEC_STOPPED;
     else if (stopped) out->status = MR_BAL_EXEC_PARTIAL;
     else out->status = MR_BAL_EXEC_OK;
