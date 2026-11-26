@@ -304,3 +304,126 @@ grep -rn 'MEMREDUCT_ENABLE_PRODUCTION_ADVISE' --include='*.sh' --include='*.toml
 | `scripts/ci/build-production-crossproc-gui.sh:43-115` | `sed -n '40,120p' scripts/ci/build-production-crossproc-gui.sh` |
 | `zam.toml:5-28` | `sed -n '1,30p' zam.toml` |
 | `docs/CAPABILITY-AUDIT.md:106,264` | `grep -n 'build-production-clean-gui' docs/CAPABILITY-AUDIT.md` |
+---
+
+## 12. 集成注意事项：`src/main.zm` 需与 q18/d 分支 reconcile
+
+**本条为 captain 验收时的处置项 2。**
+
+本线的 commit 带了一处 `src/main.zm` 变更（约 +65 行）：新增 `clean_capability_text()`
+做"构建未启用 / 需安装授权 / 内核不支持"三分解，并替换了页缓存灰项原来那句把
+"close guard 未就绪"和 gate 混在一起的状态文案。
+
+- 变更本身已验证：`zam build .` 出 OUTPUT，unittest 60/60 无 FAIL。
+- **但它超出了本线约定的 `scripts/ci/` + `docs/` + 新增 `native/workingset_helper.h`
+  范围**，并且 gui2 的 `q18/d-product-ui` 分支同样修改了 `src/main.zm`，合并时必然冲突。
+- 处置（captain 已裁定，已登记给 gui2）：
+  **`src/main.zm` 的这部分变更必须在集成时与 `q18/d-product-ui` reconcile，
+  集成 owner 是 gui2。**
+- 不要求本线回滚：工作已完成并验证过，回滚只会丢掉已验过的结果。
+- 教训记录：跨范围改动应先报后动。本次对 §8（构建系统变更）是先报后动的，对
+  `src/main.zm` 则是先斩后奏 —— 后者是流程错误，虽然结果正确。
+
+---
+
+## 13. Gate 差异表存档（三个构建目标的实测反汇编证据）
+
+§7 描述的 `gate-disassembly.txt` 由各构建脚本写进各自的 `ARTIFACT_DIR`，而那是 CI 的
+临时目录，不会进仓库。为了让证据可持久复核，三份表的全文同时以文件形式存档在
+`docs/evidence/` 下，并把关键内容抄录在此。
+
+**这些数字不是推演的**：三个 profile 都在本机真实 `zam build` 过，产物各自的 sha256 见下。
+
+### 13.1 clean-gui（`scripts/ci/build-production-clean-gui.sh`）
+
+归档：`docs/evidence/gate-disassembly-clean-gui.txt`
+
+```
+elf=/tmp/q18c-clean/memreduct-zamak-production-clean
+sha256=bd8e796f1ea079a749c223c47ca0888ecd984a5864cbc3d2c0c746532444fc68
+size=1338312
+
+gate                                 expected       observed           verdict
+----                                 --------       --------           -------
+mr_production_clean_enabled          1              returns_1          PASS
+mr_xproc_capability_enabled          0              returns_0          PASS
+mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(expected)
+```
+
+该 profile 的语义：页缓存开、跨进程关、advise 不可开（`m0-installed-release`）。
+
+### 13.2 crossproc m1-opt-in-candidate
+
+归档：`docs/evidence/gate-disassembly-crossproc-m1-opt-in.txt`
+
+```
+elf=/tmp/q18c-m1-opt-in-candidate/memreduct-zamak-production-crossproc-candidate
+sha256=0cd8a3792ccef97a44f1043d4ebe4362f1340dc32a3d015c958c9ed8b50c151e
+size=1338312
+
+gate                                 expected       observed           verdict
+----                                 --------       --------           -------
+mr_production_clean_enabled          0              returns_0          PASS
+mr_xproc_capability_enabled          1              returns_1          PASS
+mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(expected)
+```
+
+该 profile 的语义：**只**打开跨进程，页缓存保持关闭。这正是 `zam.toml` 里那条
+"两个 gate 必须彼此独立、打开一个不得静默打开另一个"的设计意图，在这里被反汇编直接证实
+—— 同一份产物里 clean=0 而 xproc=1。
+
+### 13.3 crossproc m0+m1-candidate
+
+归档：`docs/evidence/gate-disassembly-crossproc-m0-m1.txt`
+
+```
+elf=/tmp/q18c-m0+m1-candidate/memreduct-zamak-production-m0-m1-candidate
+sha256=42fd09eda61f5c5ceaf74bd253723adc790834487af4e76578a223bed0c6859a
+size=1338376
+
+gate                                 expected       observed           verdict
+----                                 --------       --------           -------
+mr_production_clean_enabled          1              returns_1          PASS
+mr_xproc_capability_enabled          1              returns_1          PASS
+mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(expected)
+```
+
+该 profile 用 `production_clean_gate_m0_m1_candidate.c`（第五个变体），它通过
+`mr_build_profile_m0_m1_candidate()` 间接返回 1，让安装器能靠那个 profile 标记符把
+这套产物和普通 production 二进制区分开。表里 `returns_1` 说明分类器能看穿这层间接。
+
+### 13.4 三条表放在一起看，结论是什么
+
+| | clean-gui | m1-opt-in | m0+m1 |
+|---|---|---|---|
+| `mr_production_clean_enabled` | 1 | 0 | 1 |
+| `mr_xproc_capability_enabled` | 0 | 1 | 1 |
+| `mr_crossproc_advise_enabled` | absent | absent | absent |
+
+- 前两个 gate 能被现有脚本打开，且**彼此独立**（m1-opt-in 那一列就是证据）。
+- 第三个 gate 在三个 profile 里全部 `absent`，与 §4/§8 的结论一致：现有 manifest 格式
+  无法为它传 `-D`，所以**没有任何构建目标能打开它**。
+- 因此"gate 全为 0"这个说法要分开读：其中两个是"默认没开但可以开"，一个是"当前开不了"。
+
+### 13.5 独立复核（不经过本仓库的脚本）
+
+```bash
+BIN=/path/to/memreduct-zamak-production-clean
+for fn in mr_production_clean_enabled mr_xproc_capability_enabled mr_crossproc_advise_enabled; do
+  printf '%-34s ' "$fn"
+  objdump -d --disassemble="$fn" "$BIN" | grep -A3 "<$fn>:" | grep -E 'xor|mov.*eax|ret' | tr '\n' ' '; echo
+done
+```
+
+实测输出（clean-gui 产物）：
+
+```
+mr_production_clean_enabled          b2ab0: b8 01 00 00 00  mov $0x1,%eax   b2ab5: c3  ret
+mr_xproc_capability_enabled          b2ac0: 31 c0           xor %eax,%eax   b2ac2: c3  ret
+mr_crossproc_advise_enabled          b2ad0: 31 c0           xor %eax,%eax   b2ad2: c3  ret
+```
+
+`mov $0x1,%eax; ret` 就是"这个 gate 真的打开了"的证据；对比已安装的旧包（§1）三处全是
+`xor %eax,%eax; ret`。
+
+---

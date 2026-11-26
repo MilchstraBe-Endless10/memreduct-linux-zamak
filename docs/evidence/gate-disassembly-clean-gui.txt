@@ -1,0 +1,9 @@
+elf=/tmp/q18c-clean/memreduct-zamak-production-clean
+sha256=bd8e796f1ea079a749c223c47ca0888ecd984a5864cbc3d2c0c746532444fc68
+size=1338312
+
+gate                                 expected       observed           verdict 
+----                                 --------       --------           ------- 
+mr_production_clean_enabled          1              returns_1          PASS    
+mr_xproc_capability_enabled          0              returns_0          PASS    
+mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(expected)
