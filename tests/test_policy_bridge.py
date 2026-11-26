@@ -105,6 +105,8 @@ class PolicyBridgeTest(unittest.TestCase):
                                                              ctypes.c_int64]
         self.lib.mr_bal_bridge_test_set_policy_memory.argtypes = [ctypes.c_int64,
                                                            ctypes.c_int64]
+        self.lib.mr_bal_bridge_test_set_policy_cancel.argtypes = [ctypes.c_int32]
+        self.lib.mr_bal_bridge_test_set_policy_swapin.argtypes = [ctypes.c_int64]
 
         self._tmp = tempfile.mkdtemp(prefix="mr-policy-")
         self._root = os.path.join(self._tmp, "app.slice")
@@ -126,6 +128,15 @@ class PolicyBridgeTest(unittest.TestCase):
         # Scarcity, so the policy reaches the enrollment and trigger decisions
         # the tests are about, independent of how much RAM the CI runner has.
         self.lib.mr_bal_bridge_test_set_policy_memory(8 * 1024**3, 2 * 1024**3)
+        # Pin the pressure evidence too (Q18-B lesson): the baseline stop reads
+        # the live PSI, and a busy CI runner (this host has hit 18% while other
+        # agents ran) would otherwise leak into the fixtures and turn every
+        # "actionable" expectation into pressure_baseline. 900 = 9.00%: above
+        # the 5% trigger, below the 15% baseline ceiling. Also pin swap-in to
+        # none and no cancel, so no host state reaches the policy at all.
+        self.lib.mr_bal_bridge_test_set_policy_pressure(900, 5000)
+        self.lib.mr_bal_bridge_test_set_policy_swapin(0)
+        self.lib.mr_bal_bridge_test_set_policy_cancel(0)
 
     def tearDown(self):
         self.lib.mr_bal_bridge_test_set_scope_root(None)

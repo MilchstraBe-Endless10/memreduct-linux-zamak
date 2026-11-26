@@ -100,6 +100,10 @@ class ActionRecordTest(unittest.TestCase):
         lib.mr_bal_bridge_test_set_policy_memory.restype = None
         lib.mr_bal_bridge_test_set_policy_clock.argtypes = [ctypes.c_int64]
         lib.mr_bal_bridge_test_set_policy_clock.restype = None
+        lib.mr_bal_bridge_test_set_policy_cancel.argtypes = [ctypes.c_int32]
+        lib.mr_bal_bridge_test_set_policy_cancel.restype = None
+        lib.mr_bal_bridge_test_set_policy_swapin.argtypes = [ctypes.c_int64]
+        lib.mr_bal_bridge_test_set_policy_swapin.restype = None
         for name in ("policy_plan", "policy_run_batch", "policy_continue",
                      "policy_stop", "policy_batches_issued", "policy_finish"):
             getattr(lib, "mr_bal_bridge_" + name).restype = ctypes.c_int64
@@ -141,6 +145,14 @@ class ActionRecordTest(unittest.TestCase):
     def setUp(self):
         self.lib = ctypes.CDLL(self._libpath)
         self._bind(self.lib)
+        # Q18-B: pin the pressure family, not just PSI. The baseline/peak and
+        # swap-in stops read live host state; on a busy machine (this host has
+        # hit 18% PSI and constant pswpin from concurrent agents) that leaks
+        # into the fixture and turns "refused for scope reasons" into
+        # "refused for machine reasons", which is not what these tests pin.
+        self.lib.mr_bal_bridge_test_set_policy_pressure(900, 5000)
+        self.lib.mr_bal_bridge_test_set_policy_swapin(0)
+        self.lib.mr_bal_bridge_test_set_policy_cancel(0)
         self._tmp = tempfile.mkdtemp(prefix="mr-q16-")
         self._root = os.path.join(self._tmp, "app.slice")
         os.makedirs(self._root)
@@ -552,6 +564,10 @@ class ExportWiringTest(unittest.TestCase):
         self.lib = ctypes.CDLL(self._libpath)
         ActionRecordTest._bind(self.lib)
         self.lib.mr_bal_bridge_action_export_error.restype = ctypes.c_char_p
+        # Q18-B: pin the pressure family here too (see the first setUp).
+        self.lib.mr_bal_bridge_test_set_policy_pressure(900, 5000)
+        self.lib.mr_bal_bridge_test_set_policy_swapin(0)
+        self.lib.mr_bal_bridge_test_set_policy_cancel(0)
         self.state = tempfile.mkdtemp(prefix="q16-export-")
         self._saved = os.environ.get("XDG_STATE_HOME")
         os.environ["XDG_STATE_HOME"] = self.state

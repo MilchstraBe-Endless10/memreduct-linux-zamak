@@ -2465,7 +2465,7 @@ fn pulse_headline(zh: bool, settled: i64) -> string:
             "Memory already fell back after the run (the system is refilling caches).",
             "释放后内存已回落（系统正在重新填充缓存）。")
     if settled < PULSE_NOTHING_RECLAIMABLE:
-        return label(zh, "Nothing left to reclaim this time.", "本次已无可回收内存。")
+        return label(zh, "No measurable gain this round.", "本轮未观察到明显可用内存增量。")
     label(zh, "Steady gain 30 s later: ", "30 秒后稳态净增：") + pulse_gain_text(settled)
 
 fn pulse_take_snapshot(s: &mut MainWindow, source: i64):

@@ -61,7 +61,14 @@ enum mr_pol_stop {
     MR_POL_STOP_COOLDOWN = 6,         /* this scope refaulted recently */
     MR_POL_STOP_NO_TRIGGER = 7,       /* one of the three preconditions failed */
     MR_POL_STOP_BUDGET_SPENT = 8,     /* the per-round batch ceiling is reached */
-    MR_POL_STOP_NO_TARGET = 9         /* nothing enrolled, or nothing suitable */
+    MR_POL_STOP_NO_TARGET = 9,        /* nothing enrolled, or nothing suitable */
+    /* Q18-B additions. Each one is a stop the interface must be able to name:
+     * a cleaner that cannot say WHY it stopped will be pressed to continue
+     * exactly when continuing is the harmful choice. */
+    MR_POL_STOP_PRESSURE_BASELINE = 10, /* PSI was already high before we did anything */
+    MR_POL_STOP_PRESSURE_PEAK = 11,     /* the PSI peak rose past the baseline band */
+    MR_POL_STOP_SWAPPING = 12,          /* pages are being swapped IN right now */
+    MR_POL_STOP_NO_GAIN = 13            /* the machine gave back nothing measurable */
 };
 
 /* What the policy decided the round is about. Reported so the interface can
@@ -98,6 +105,16 @@ struct mr_pol_evidence {
     uint64_t pressure_seen_ms;
     /* Seconds since the last round in this process, 0 when none. */
     uint64_t since_last_run_ms;
+    /* Q18-B: whole-machine swap-IN pages since the previous sample (pswpin
+     * delta). A positive delta means the machine is busy pulling pages BACK
+     * from swap - the opposite of a good moment to take more away. 0 is the
+     * honest "no swap-in observed"; a source that cannot be read reports 0
+     * with readable=0 semantics upstream, never a made-up activity number. */
+    uint64_t swapin_pages;
+    /* Q18-B: the user asked to cancel. Named in the evidence so the policy -
+     * the only layer allowed to answer "may the next batch go out" - is also
+     * the layer that sees the request. */
+    int32_t cancelled;
 };
 
 /* Conservative defaults. Every one of these is a placeholder chosen so the
@@ -116,6 +133,12 @@ struct mr_pol_config {
     uint64_t max_request_bytes;      /* per-round request ceiling */
     uint32_t cold_fraction_centi;    /* share of inactive_file we may ask for */
     uint32_t refault_budget_centi;   /* refault/file ratio that marks a scope hot */
+    /* Q18-B calibration knobs. All three implement one principle measured on
+     * this host: high pressure is a reason to do LESS, never a licence to do
+     * more. */
+    uint32_t psi_baseline_centi;     /* at/above this, refuse to start (15%=1500) */
+    uint32_t psi_peak_rise_centi;    /* peak over baseline this big stops (8pp=800) */
+    uint32_t refault_penalty_centi;  /* cold-score discount per refault ratio unit */
 };
 
 /* Per-scope memory the caller owns. Nothing here is global, so two windows
@@ -165,6 +188,31 @@ int mr_pol_continue(const struct mr_pol_config *config,
                     uint64_t refaulted, uint64_t avail_after,
                     uint32_t psi_after,
                     struct mr_pol_decision *out);
+
+/* Q18-B: the batch-to-batch stop check with a peak, swap-in and gain
+ * transcript. Same contract as mr_pol_continue, plus three inputs the old
+ * signature could not carry:
+ *   psi_peak_centi - the highest PSI seen since the round started. The
+ *     between-batch average can stay flat while one write spiked the machine;
+ *     t6's live run (PSI 7.32 -> 12.89 within one batch window) is the reason
+ *     this input exists. A peak rising past the configured band above the
+ *     round's own baseline is a conservative stop, and high PSI NEVER widens
+ *     what we may do next - it only ends the run sooner.
+ *   swapin_pages   - whole-machine pswpIN delta since the last batch. Swap-in
+ *     is the machine pulling pages back: the exact opposite of a good moment
+ *     to take more away, and it is I/O the user is already paying for.
+ *   observed_gain_bytes - what the machine actually gave back so far this
+ *     round (scoped file delta, the honest measure). Zero or negative after a
+ *     full batch is "no marginal benefit": continuing would only generate
+ *     EAGAINs and pressure, so the round ends with that named reason. */
+int mr_pol_continue_ex(const struct mr_pol_config *config,
+                       struct mr_pol_state *state,
+                       const struct mr_pol_evidence *evidence,
+                       const struct mr_pol_scope *scopes, uint32_t scope_count,
+                       uint64_t refaulted, uint64_t avail_after,
+                       uint32_t psi_after, uint32_t psi_peak_centi,
+                       uint64_t swapin_pages, int64_t observed_gain_bytes,
+                       struct mr_pol_decision *out);
 
 /* Mark a scope as refaulting so the next round leaves it alone until the
  * cooldown expires. Also the hook a caller uses when it observes a healthy
