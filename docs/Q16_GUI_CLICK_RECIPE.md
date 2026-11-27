@@ -18,7 +18,7 @@ export HYPRLAND_INSTANCE_SIGNATURE=$SIG
 export YDOTOOL_SOCKET=/run/user/1000/.ydotool_socket
 export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1
 
-nohup <binary> > /tmp/g.log 2>&1 &
+nohup <binary> > <tmpdir>/g.log 2>&1 &
 sleep 7
 
 # 1) 查窗口落在哪个工作区

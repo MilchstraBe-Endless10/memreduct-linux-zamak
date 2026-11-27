@@ -1,7 +1,7 @@
 # 产品现状：能做什么、做不到什么（PRODUCT-STATUS）
 
 状态：汇总验收稿（t5，auditor2）。汇总 t1-t7 的真实结果与本机实测，回答四个问题：现在能做什么 / 和 Windows 原版差多少 / 清理能力到极限了吗 / 产品定位是什么。
-基线：worktree `/home/arlune_innersea/.codex/worktrees/q16-clean`，分支 `feat/q17-high-pressure-reclaim`，HEAD `ff17827`（写作时工作树干净）。
+基线：worktree `<q16-audit-worktree>`，分支 `feat/q17-high-pressure-reclaim`，HEAD `ff17827`（写作时工作树干净）。
 写作时刻：2026-11-26 19:44（Asia/Shanghai）。
 数据来源：t1 审计（`docs/CAPABILITY-AUDIT.md`，commit 97d510c）、t6 真机实测（`docs/ADR/0009-high-pressure-reclaim.md` 88-154 行）、t7 GUI 接线与冒烟（commit ff17827）、t4 CI 修复（commit cb5fb93）、本机 `/proc/meminfo`、`/proc/swaps`、`/sys/block/zram0/mm_stat`、`/proc/pressure/*`、`/proc/*/smaps_rollup` 实时快照。
 
