@@ -41,6 +41,7 @@ replacements = {
     '"native/async_privileged.c"': '"native/async_privileged_production.c"',
     '"native/gui_window_ci.c"': '"native/gui_window_prod.c"',
     '"native/production_crossproc_gate_default.c"': '"native/production_crossproc_gate_enabled.c"',
+    '"native/production_advise_gate_default.c"': '"native/production_advise_gate_enabled.c"',
 }
 for old, new in replacements.items():
     assert text.count(old) == 1, f"expected exactly one {old} entry"
@@ -57,10 +58,12 @@ path.write_text(text)
 PY
 cp "$work/zam.toml" "$artifact_dir/zam.toml"
 grep -q 'production_crossproc_gate_enabled.c' "$artifact_dir/zam.toml"
+grep -q 'production_advise_gate_enabled.c' "$artifact_dir/zam.toml"
 grep -q 'gui_runtime_prod.c' "$artifact_dir/zam.toml"
 grep -q 'async_privileged_production.c' "$artifact_dir/zam.toml"
 grep -q 'gui_window_prod.c' "$artifact_dir/zam.toml"
 ! grep -q 'gui_test.c' "$artifact_dir/zam.toml"
+! grep -q 'production_advise_gate_default.c' "$artifact_dir/zam.toml"
 pagecache_gate=default-disabled
 if [[ "$profile" == "m0+m1-candidate" ]]; then
   grep -q 'production_clean_gate_m0_m1_candidate.c' "$artifact_dir/zam.toml"
@@ -72,7 +75,7 @@ else
   ! grep -q 'production_clean_gate_m0_m1_candidate.c' "$artifact_dir/zam.toml"
   ! grep -q 'production_clean_gate_enabled.c' "$artifact_dir/zam.toml"
 fi
-printf 'profile=%s\ncrossproc_gate=enabled\npagecache_gate=%s\nruntime=production-no-test-hooks\n' \
+printf 'profile=%s\ncrossproc_gate=enabled\nadvise_gate=enabled\npagecache_gate=%s\nruntime=production-no-test-hooks\n' \
   "$profile" "$pagecache_gate" | tee "$artifact_dir/gate-selection.txt"
 
 cd "$work"
@@ -128,13 +131,15 @@ fi
 # Expected states per profile:
 #   m1-opt-in-candidate : crossproc on, page-cache off
 #   m0+m1-candidate     : crossproc on, page-cache on
-# mr_crossproc_advise_enabled stays `unbuildable` in both: it needs a -D the
-# manifest cannot express, so no profile here may claim it.
+# mr_crossproc_advise_enabled is enabled in both profiles since 2026-11-27:
+# the capability switch is the production_advise_gate_enabled.c translation
+# unit (owner-approved, Q18-C-GATE-FORENSICS.md §8); run-time approval remains
+# the second gate.
 # ---------------------------------------------------------------------------
 if [[ "$profile" == "m0+m1-candidate" ]]; then
-  gate_spec='mr_production_clean_enabled=1,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=unbuildable'
+  gate_spec='mr_production_clean_enabled=1,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=1'
 else
-  gate_spec='mr_production_clean_enabled=0,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=unbuildable'
+  gate_spec='mr_production_clean_enabled=0,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=1'
 fi
 bash "$root/scripts/ci/verify-gate-disassembly.sh" "$binary" "$gate_spec" \
   --output "$artifact_dir/gate-disassembly.txt" \

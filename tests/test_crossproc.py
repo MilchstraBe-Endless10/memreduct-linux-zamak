@@ -645,9 +645,9 @@ class TestErrnoClassification(CrossProcessTestCase):
         target = cls.work / 'liberrno.so'
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                         '-shared', '-fPIC', '-DMEMREDUCT_TESTING',
-                        '-DMEMREDUCT_ENABLE_PRODUCTION_ADVISE',
                         str(ROOT / 'native/crossproc_plan.c'),
                         str(ROOT / 'native/crossproc_advise.c'),
+                        str(ROOT / 'native/production_advise_gate_enabled.c'),
                         '-o', str(target)], check=True)
         cls.library = ctypes.CDLL(str(target))
         cls.library.mr_crossproc_set_pidfd_hook.argtypes = [ctypes.c_void_p]
@@ -769,27 +769,28 @@ class TestAdviceIsDoubleGated(CrossProcessTestCase):
     def test_default_build_has_no_writable_path(self):
         library = self.build_library(
             'libadvise-default.so', ('-DMEMREDUCT_TESTING',),
-            (str(ROOT / 'native/crossproc_plan.c'), str(ROOT / 'native/crossproc_advise.c')))
+            (str(ROOT / 'native/crossproc_plan.c'), str(ROOT / 'native/crossproc_advise.c'),
+             str(ROOT / 'native/production_advise_gate_default.c')))
         library.mr_crossproc_advise_enabled.restype = ctypes.c_int64
         self.assertEqual(library.mr_crossproc_advise_enabled(), 0,
                          'a default build must not contain the writable half')
         library.mr_crossproc_arm_approval.argtypes = [ctypes.c_void_p]
         library.mr_crossproc_arm_approval.restype = ctypes.c_int64
         self.assertEqual(library.mr_crossproc_arm_approval(None), 0,
-                         'arming must be impossible without the build flag')
+                         'arming must be impossible while the build gate is shut')
         library.mr_crossproc_advise.restype = ctypes.c_int64
         self.assertEqual(library.mr_crossproc_advise(), A_DISABLED)
 
     def test_opt_in_build_still_refuses_without_run_time_approval(self):
         library = self.build_library(
-            'libadvise-optin.so',
-            ('-DMEMREDUCT_TESTING', '-DMEMREDUCT_ENABLE_PRODUCTION_ADVISE'),
-            (str(ROOT / 'native/crossproc_plan.c'), str(ROOT / 'native/crossproc_advise.c')))
+            'libadvise-optin.so', ('-DMEMREDUCT_TESTING',),
+            (str(ROOT / 'native/crossproc_plan.c'), str(ROOT / 'native/crossproc_advise.c'),
+             str(ROOT / 'native/production_advise_gate_enabled.c')))
         library.mr_crossproc_advise_enabled.restype = ctypes.c_int64
         self.assertEqual(library.mr_crossproc_advise_enabled(), 1)
         library.mr_crossproc_advise.restype = ctypes.c_int64
         self.assertEqual(library.mr_crossproc_advise(), A_NOT_APPROVED,
-                         'the build flag alone must not run anything')
+                         'compile-time enablement alone must not run anything')
 
     def test_approval_is_consumed_and_never_covers_a_second_run(self):
         source = (ROOT / 'native/crossproc_advise.c').read_text()
@@ -802,14 +803,16 @@ class TestAdviceIsDoubleGated(CrossProcessTestCase):
 
     def test_a_write_capable_build_is_a_compile_time_decision(self):
         library = self.build_library(
-            'libgate.so',
-            ('-DMEMREDUCT_TESTING',),
-            (str(ROOT / 'native/crossproc_plan.c'), str(ROOT / 'native/crossproc_advise.c')))
+            'libgate.so', ('-DMEMREDUCT_TESTING',),
+            (str(ROOT / 'native/crossproc_plan.c'), str(ROOT / 'native/crossproc_advise.c'),
+             str(ROOT / 'native/production_advise_gate_default.c')))
         library.mr_crossproc_advise_enabled.restype = ctypes.c_int64
-        # No environment variable appears in the gate: a user machine cannot
-        # turn the capability on by exporting something.
+        # The gate is a translation unit, not a runtime branch: the writable
+        # half cannot even consult an environment variable, and the enabling
+        # definition does not exist in a default binary at all.
         source = (ROOT / 'native/crossproc_advise.c').read_text()
-        gate = source.split('int64_t mr_crossproc_advise_enabled(void)')[1].split('\n}\n')[0]
+        self.assertNotIn('int64_t mr_crossproc_advise_enabled(void)', source)
+        gate = (ROOT / 'native/production_advise_gate_default.c').read_text()
         self.assertNotIn('getenv', gate)
         self.assertEqual(library.mr_crossproc_advise_enabled(), 0)
 
@@ -860,9 +863,9 @@ class TestBackendInjection(CrossProcessTestCase):
         target = cls.work / name
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                         '-shared', '-fPIC', '-DMEMREDUCT_TESTING',
-                        '-DMEMREDUCT_ENABLE_PRODUCTION_ADVISE',
                         str(ROOT / 'native/crossproc_plan.c'),
                         str(ROOT / 'native/crossproc_advise.c'),
+                        str(ROOT / 'native/production_advise_gate_enabled.c'),
                         '-o', str(target)], check=True)
         return ctypes.CDLL(str(target))
 

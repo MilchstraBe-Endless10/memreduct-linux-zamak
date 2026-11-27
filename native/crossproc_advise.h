@@ -12,8 +12,9 @@
  * planned target. It exists to be reviewed and tested, not to be used.
  *
  * Two independent gates, both required:
- *   1. build time  — MEMREDUCT_ENABLE_PRODUCTION_ADVISE must be defined or the
- *                    whole writable implementation compiles to a stub;
+ *   1. build time  — the default build links production_advise_gate_default.c
+ *                    (mr_crossproc_advise_enabled() -> 0); the crossproc
+ *                    production script swaps in production_advise_gate_enabled.c.
  *   2. run time    — mr_crossproc_arm_approval() must have been called for this
  *                    exact plan before any advice is issued. Nothing in the
  *                    application calls it today.

@@ -96,14 +96,17 @@ fi
 # Measured on this profile (2026-11-26): mr_production_clean_enabled compiles to
 # `mov $0x1,%eax; ret`.
 #
-# mr_crossproc_advise_enabled is marked `unbuildable`: it needs a
-# -DMEMREDUCT_ENABLE_PRODUCTION_ADVISE that zam.toml's [native] table has no field
-# to carry, so this profile genuinely cannot open it. The row records the observed
-# value instead of pretending the gate is available.
-# ---------------------------------------------------------------------------
+# mr_crossproc_advise_enabled was marked `unbuildable` until 2026-11-27: the
+# -DMEMREDUCT_ENABLE_PRODUCTION_ADVISE it needed has no field in zam.toml's
+# [native] table, so this profile could not open it. The switch is now a
+# translation-unit choice (production_advise_gate_{default,enabled}.c) like the
+# other two gates; the CLEAN profile keeps the default gate, so this binary
+# still answers 0 here. The crossproc production script swaps in the enabled
+# gate instead (owner-approved, Q18-C-GATE-FORENSICS.md §8). The row now
+# records returns_0, which disassembly can actually prove.
 bash "$root/scripts/ci/verify-gate-disassembly.sh" \
   "$artifact_dir/memreduct-zamak-production-clean" \
-  'mr_production_clean_enabled=1,mr_xproc_capability_enabled=0,mr_crossproc_advise_enabled=unbuildable' \
+  'mr_production_clean_enabled=1,mr_xproc_capability_enabled=0,mr_crossproc_advise_enabled=0' \
   --output "$artifact_dir/gate-disassembly.txt"
 
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
