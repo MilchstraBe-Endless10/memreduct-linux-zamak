@@ -1,7 +1,7 @@
 # 能力审计：Windows Mem Reduct 3.5.2 vs 本仓库当前实现
 
 状态：能力审计稿。本文件只记录「代码和二进制里实际是什么」，不做产品结论，不代替验收。
-审计对象：worktree `/home/arlune_innersea/.codex/worktrees/q16-clean`，分支 `feat/q17-high-pressure-reclaim`，HEAD `95907ee`。
+审计对象：worktree `<q16-audit-worktree>`，分支 `feat/q17-high-pressure-reclaim`，HEAD `95907ee`。
 审计时刻：2026-11-26。
 上游基准：Henry++ Mem Reduct tag `v.3.5.2` = commit `2f5c55d15f69a2c88859e036b16c6f4c971e1968`。
 
@@ -90,9 +90,9 @@
 | 产物 | `mr_production_clean_enabled` | `mr_xproc_capability_enabled` | `mr_crossproc_advise_enabled` |
 |---|---|---|---|
 | `build/memreduct_zamak-cff4209…` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
-| `/tmp/p2b-art/memreduct-zamak-production` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
-| `/tmp/q16-integ-art/memreduct-zamak-production` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
-| `/tmp/q17-prod/memreduct-zamak-production` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
+| `<tmpdir>/p2b-art/memreduct-zamak-production` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
+| `<tmpdir>/q16-integ-art/memreduct-zamak-production` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
+| `<tmpdir>/q17-prod/memreduct-zamak-production` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
 | `/usr/bin/memreduct-zamak` | `xor eax,eax; ret` | `xor eax,eax; ret` | `xor eax,eax; ret` |
 
 源码侧对应关系：
@@ -261,7 +261,7 @@
 | `R_MEMORY_INFO` 结构体（`physical_memory` / `page_file` / `system_cache` 三组的字段定义与计算方式） | 定义在上游 `routine` 库（henrypp/routine），本次只取了 memreduct 主仓库的 5 个文件 |
 | `_r_app_runasadmin()` 的具体重启实现 | 同上，在 routine 库 |
 | Windows 托盘图标的绘制与菜单构建完整实现 | 只确认了 `IDM_TRAY_*` 常量与 `_r_tray_setinfoformat` 调用点，未逐行核托盘窗口过程 |
-| `build-production-clean-gui.sh` / `build-production-crossproc-gui.sh` 两个脚本的实际产出物 | 本次审计的工作树里没有它们的编译产物，只反汇编了 `build/*` 与 `/tmp/{p2b-art,q16-integ-art,q17-prod}` 五个 production 产物 |
+| `build-production-clean-gui.sh` / `build-production-crossproc-gui.sh` 两个脚本的实际产出物 | 本次审计的工作树里没有它们的编译产物，只反汇编了 `build/*` 与 `<tmpdir>/{p2b-art,q16-integ-art,q17-prod}` 五个 production 产物 |
 | 真实 Wayland 会话下 `process_madvise` / `memory.reclaim` 的实测效果 | 本任务是能力面审计，不含现场压力测试。硬件与实测数据另有记录 |
 | `memory.high` 脉冲这条路最终会不会接进 UI | 审计期间工作区里有一份**别人未提交**的 `native/balance_pulse.h` 改动（见下），已经声明了 `mr_pulse_run_bridge()` 等一整组桥接接口与 `MR_PULSE_SETTLE_MS` 等常量。但 `native/balance_pulse.c` 在 HEAD 与工作区里都没有实现这些符号，`src/*.zm` 也没有引用它们。这是"设计已经写了、代码还没写"的中间态，不能当成已实现，也不能当成永久放弃 |
 

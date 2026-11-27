@@ -158,7 +158,7 @@ MEMREDUCT-BALANCED id=8 scopes=0 target=unavailable writes=0 reason=no_scope
 
 - 一句人话摘要（`mr_bal_bridge_action_summary()`），例如
   `请求 ID 7：向 com.google.Chrome 写入 28 字节「33554432 swappiness=0」；内核返回 -1（errno=11，eagain）。`
-- 一行 `可复制：/home/<user>/.local/state/memreduct/balanced-last.txt MEMREDUCT-BALANCED id=7 ...`
+- 一行 `可复制：<user-state-dir>/memreduct/balanced-last.txt MEMREDUCT-BALANCED id=7 ...`
 
 文件里的内容就是那行 `MEMREDUCT-BALANCED ...` 本身（不含 GREP 前缀、不含路径、恰好一个换行）。
 

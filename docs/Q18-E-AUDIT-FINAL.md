@@ -66,8 +66,8 @@ nm + objdump --disassemble：
 | 产物 | sha256 | 说明 |
 |---|---|---|
 | q18/d 默认构建 memreduct_zamak-0e5dc298… | a953bfe2f8ecc50508463bdd0a6983c56303c4616b19470c85fbffd3624cc7c8 | 本审计现场构建（be5c348），三 gate=0 复证 |
-| q18/c clean-gui 候选 /tmp/q18c-clean/…production-clean | bd8e796f1ea079a749c223c47ca0888ecd984a5864cbc3d2c0c746532444fc68 | 产物仍在 /tmp，可复核；**临时目录寿命有限，合入集成前应迁入受管产物区** |
-| q18/c crossproc m1 候选 /tmp/q18c-m1-opt-in-candidate/…candidate | 0cd8a3792ccef97a44f1043d4ebe4362f1340dc32a3d015c958c9ed8b50c151e | 同上 |
+| q18/c clean-gui 候选 <tmpdir>/q18c-clean/…production-clean | bd8e796f1ea079a749c223c47ca0888ecd984a5864cbc3d2c0c746532444fc68 | 产物仍在 /tmp，可复核；**临时目录寿命有限，合入集成前应迁入受管产物区** |
+| q18/c crossproc m1 候选 <tmpdir>/q18c-m1-opt-in-candidate/…candidate | 0cd8a3792ccef97a44f1043d4ebe4362f1340dc32a3d015c958c9ed8b50c151e | 同上 |
 | docs/evidence/gate-disassembly-clean-gui.txt | 059741f563ed02c0753067c22f0cdbcd4d254c4514ae22fdce5c9f7ba5f355cf | C 线证据文件 |
 | docs/evidence/gate-disassembly-crossproc-m0-m1.txt | 28e3128c7d0aa63a58594e8e899c95df32c2c46cad648e18e43c8df61ec26a6d | 同 |
 | docs/evidence/gate-disassembly-crossproc-m1-opt-in.txt | 91b47c5abbebfb370e95a9f008d7307b1cf151054e84bd789a03047f349d3396 | 同 |
@@ -145,7 +145,7 @@ t12 已定性并被本审计复核：**9.3 / 9.7 / 11.6 GiB 三个口径全部�
 | 5 | 全机 drop_caches 生产 gate=0（三产物反汇编复证恒 0） | CI/生产恒不可达；UI 六因文案已就位，等 gate 构建 ADR 放行或永久标注 | owner 决策二一并裁（同一构建系统问题） |
 | 6 | test_balance_exec 全量 discover 段错误（Python 3.14 ctypes 收尾，基线复现，13 测试本身全过） | 环境缺陷非产品缺陷 | 留 CI 环境（旧 Python）跑全量；本机逐模块跑 |
 | 7 | 真机端到端效果对照无 B 线新策略数据 | 未知（§6） | 独立真机实验任务（走 Q18 红线审批），不在本审计内做 |
-| 8 | 四分支的 docs 各含 2 处本机路径（PRODUCT-STATUS/CAPABILITY-AUDIT 基线行的 `/home/arlune_innersea/.codex/worktrees/q16-clean` 引用）+ C 线证据文件头含 /tmp 产物路径 | 文档自引用，无凭据无敏感数据，但属本机路径 | 公开前统一脱敏（路径→相对描述）；留 owner 决策 |
+| 8 | 四分支的 docs 各含 2 处本机路径（PRODUCT-STATUS/CAPABILITY-AUDIT 基线行的 `<q16-audit-worktree>` 引用）+ C 线证据文件头含 /tmp 产物路径 | 文档自引用，无凭据无敏感数据，但属本机路径 | 公开前统一脱敏（路径→相对描述）；留 owner 决策 |
 | 9 | C 线两个候选产物存于 /tmp（tmpfs，重启即失） | 哈希已落 docs/evidence | 集成时重建或迁入受管产物区 |
 | 10 | D 线四步流程的取消/部分写/遥测缺失三态无 GUI 级端到端测试（fixture 层已覆盖） | 测试深度缺口 | 集成后补 p2c 式裸 Xvfb 中间态冒烟 |
 
