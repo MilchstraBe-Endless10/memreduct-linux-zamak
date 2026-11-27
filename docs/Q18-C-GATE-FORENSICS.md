@@ -155,7 +155,7 @@ grep -rn 'build-production-clean-gui\|build-production-crossproc-gui' --include=
 
 `docs/CAPABILITY-AUDIT.md:264` 也承认这一点：
 
-> 本次审计的工作树里没有它们的编译产物，只反汇编了 `build/*` 与 `/tmp/{p2b-art,q16-integ-art,q17-prod}` 五个 production 产物
+> 本次审计的工作树里没有它们的编译产物，只反汇编了 `build/*` 与 `<tmpdir>/{p2b-art,q16-integ-art,q17-prod}` 五个 production 产物
 
 **后果**：这套"换 gate"的逻辑从未在 CI 里跑通过一次，因此它是否真的有效，没有证据。这是取证链里最该补的一环。
 
@@ -339,7 +339,7 @@ grep -rn 'MEMREDUCT_ENABLE_PRODUCTION_ADVISE' --include='*.sh' --include='*.toml
 归档：`docs/evidence/gate-disassembly-clean-gui.txt`
 
 ```
-elf=/tmp/q18c-clean/memreduct-zamak-production-clean
+elf=<tmpdir>/q18c-clean/memreduct-zamak-production-clean
 sha256=bd8e796f1ea079a749c223c47ca0888ecd984a5864cbc3d2c0c746532444fc68
 size=1338312
 
@@ -357,7 +357,7 @@ mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(ex
 归档：`docs/evidence/gate-disassembly-crossproc-m1-opt-in.txt`
 
 ```
-elf=/tmp/q18c-m1-opt-in-candidate/memreduct-zamak-production-crossproc-candidate
+elf=<tmpdir>/q18c-m1-opt-in-candidate/memreduct-zamak-production-crossproc-candidate
 sha256=0cd8a3792ccef97a44f1043d4ebe4362f1340dc32a3d015c958c9ed8b50c151e
 size=1338312
 
@@ -377,7 +377,7 @@ mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(ex
 归档：`docs/evidence/gate-disassembly-crossproc-m0-m1.txt`
 
 ```
-elf=/tmp/q18c-m0+m1-candidate/memreduct-zamak-production-m0-m1-candidate
+elf=<tmpdir>/q18c-m0+m1-candidate/memreduct-zamak-production-m0-m1-candidate
 sha256=42fd09eda61f5c5ceaf74bd253723adc790834487af4e76578a223bed0c6859a
 size=1338376
 

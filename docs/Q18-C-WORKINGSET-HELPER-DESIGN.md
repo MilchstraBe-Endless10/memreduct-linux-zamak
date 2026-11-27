@@ -183,7 +183,7 @@ PSI:    some avg10=3.83 avg60=6.01 avg300=7.88
 
 ```bash
 # 头文件自包含、类型正确、无实现
-cc -std=c11 -Wall -Wextra -Werror -pedantic -I native -x c - -o /tmp/hdr \
+cc -std=c11 -Wall -Wextra -Werror -pedantic -I native -x c - -o <tmpdir>/hdr \
    <<< '#include "workingset_helper.h"
 int main(void){struct mr_workingset_request r={0};(void)r;return MR_WORKINGSET_PROTOCOL_VERSION;}'
 
