@@ -64,7 +64,7 @@ session cgroup user@1000.service（当日 resident ~7 GiB）。三档真机读�
 |---|---|---|---|
 | 1 | 10:08:47 | `refuse stop=swapping verdict=idle` | pswpin delta>0：机器正把页拉回来。同窗 5 分钟 pswpin +5,788,513 页（约 22 GiB）、pswpout +5,845,992 页 |
 | 2 | 10:28:26 | `refuse stop=swapping verdict=idle` | 同上；quiet-check 600 s 内 pswpin 从未低于 1190 页/s |
-| 3 | 10:46:15 | `refuse stop=no_target verdict=anon_bound` | swap-in 静了但 file 侧候选不达水线（scope[6] hifox=active_working_set、[2]/[4]=no_cold_pages），瓶颈在 anon 侧——file-first 契约：不碰 anon，宁可不动 |
+| 3 | 10:46:15 | `refuse stop=no_target verdict=anon_bound` | swap-in 静了但 file 侧候选不达水线（RUN-LOG scope[2]/[4] 为 file=-1.0 MiB 的 dsh-desktop、eligible=0，skip reason[2]/[4]=no_cold_pages，scope[6] hifox file 仅 13 MiB 不达候选水线），瓶颈在 anon 侧——file-first 契约：不碰 anon，宁可不动 |
 
 对第 3 轮 skip-reason 名单（begin 后采样）：
 `candidate / candidate / no_cold_pages / candidate / no_cold_pages`。
