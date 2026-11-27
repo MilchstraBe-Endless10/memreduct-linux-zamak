@@ -136,18 +136,20 @@ t12 已定性并被本审计复核：**9.3 / 9.7 / 11.6 GiB 三个口径全部�
 
 ## 8. 未实现清单（逐条，不许美化）
 
-| # | 未达项 | 状态 | 建议 |
+> 收尾终验（audit-finish，2026-11-27 12:41-12:55）对下表逐条复验并改判状态，完整命令与输出见 §11；状态判据：**已闭环** = 本审计列出的缺口在复验时刻已有可取证的新证据；**仍开放** = 缺口仍在或验收路径尚未建立；**结构性不可达** = 在当前默认构建下按设计恒不可达（打开与否是 owner 决策，不是缺口）。
+
+| # | 未达项 | 状态（终验改判） | 建议 |
 |---|---|---|---|
-| 1 | capacity_ledger 未接入 D 线 GUI——A 分支有账本+预算门，D 分支四步流程直接消费 result getter，两条线尚未汇合（D 产物 `capacity` 字符串计数=0 为证） | 分离状态，t14 已自declared「另起任务接」 | 集成任务：A 的 zam.toml/sources + native 文件并入集成分支，面板接 `mr_cap_budget_query` |
-| 2 | memory.high 脉冲（balance_pulse）仍零调用者 | B 线审计定性「值得缓接线」，5 项接线条件已列（PULSE-WIP-AUDIT.md） | 上层决策：按 5 条件逐项满足后再接，或明确搁置并移出编译清单 |
-| 3 | workingset_helper 只有头文件+设计稿（211 行设计，无 .c 实现、无安装路径） | 设计阶段 | 与 owner 决策三挂钩（§9.3） |
-| 4 | crossproc_advise gate 的构建开关问题：它是 `-DMEMREDUCT_ENABLE_PRODUCTION_ADVISE` 宏开关而非 TU 选择，C 线证据标 unbuildable（单独构建不了） | 构建系统缺口 | owner 决策二（§9.2） |
-| 5 | 全机 drop_caches 生产 gate=0（三产物反汇编复证恒 0） | CI/生产恒不可达；UI 六因文案已就位，等 gate 构建 ADR 放行或永久标注 | owner 决策二一并裁（同一构建系统问题） |
-| 6 | test_balance_exec 全量 discover 段错误（Python 3.14 ctypes 收尾，基线复现，13 测试本身全过） | 环境缺陷非产品缺陷 | 留 CI 环境（旧 Python）跑全量；本机逐模块跑 |
-| 7 | 真机端到端效果对照无 B 线新策略数据 | 未知（§6） | 独立真机实验任务（走 Q18 红线审批），不在本审计内做 |
-| 8 | 四分支的 docs 各含 2 处本机路径（PRODUCT-STATUS/CAPABILITY-AUDIT 基线行的 `<q16-audit-worktree>` 引用）+ C 线证据文件头含 /tmp 产物路径 | 文档自引用，无凭据无敏感数据，但属本机路径 | 公开前统一脱敏（路径→相对描述）；留 owner 决策 |
-| 9 | C 线两个候选产物存于 /tmp（tmpfs，重启即失） | 哈希已落 docs/evidence | 集成时重建或迁入受管产物区 |
-| 10 | D 线四步流程的取消/部分写/遥测缺失三态无 GUI 级端到端测试（fixture 层已覆盖） | 测试深度缺口 | 集成后补 p2c 式裸 Xvfb 中间态冒烟 |
+| 1 | capacity_ledger 未接入 D 线 GUI——A 分支有账本+预算门，D 分支四步流程直接消费 result getter，两条线尚未汇合（D 产物 `capacity` 字符串计数=0 为证） | **已闭环**（t16 接线）：q18/d @ 8d56996 的 zam.toml sources 已含 capacity_ledger.c+capacity_gui.c；src/main.zm:47-52 已声明 6 个 mr_cap_gui_* extern；ledger 两文件与 q18/a @ 0f5ce46 版本 sha256 byte-identical（4ca33d96…/96282584…）。字符串计数=0 的证据属 be5c348 旧产物，已被 8d56996 推翻 | 已由 t16 落实，无需再动 |
+| 2 | memory.high 脉冲（balance_pulse）仍零调用者 | **仍开放**：q18/d @ 8d56996 中 `grep -rn "balance_pulse\|memory\.high" src/` 零命中；balance_pulse.c 仍在 zam.toml 编译清单，未按原建议移出 | 5 项条件未满足，维持缓接线 |
+| 3 | workingset_helper 只有头文件+设计稿（211 行设计，无 .c 实现、无安装路径） | **仍开放**：q18/c @ 4ca5200 的 native/ 仍只有 workingset_helper.h，无 .c | 与 owner 决策三挂钩（§9.3） |
+| 4 | crossproc_advise gate 的构建开关问题：它是 `-DMEMREDUCT_ENABLE_PRODUCTION_ADVISE` 宏开关而非 TU 选择，C 线证据标 unbuildable（单独构建不了） | **仍开放**：宏开关仍存在于 zam.toml 与 scripts/ci/build-production-clean-gui.sh，构建机制未统一 | owner 决策二（§9.2）未裁 |
+| 5 | 全机 drop_caches 生产 gate=0（三产物反汇编复证恒 0） | **结构性不可达**（默认产物按设计恒 0）：三份反汇编证据文件仍在且 sha256 复验一致（059741f5…/28e3128c…/91b47c5a…）；「gate 构建 ADR 放行」路径仍待 owner | owner 决策二一并裁 |
+| 6 | test_balance_exec 全量 discover 段错误（Python 3.14 ctypes 收尾，基线复现，13 测试本身全过） | **仍开放（缓解路径已复验）**：本机逐模块 `python3 tests/test_balance_exec.py` = 14 tests OK (skipped=1) exit 0（终验 12:43 复跑）；ABI 镜像测试单跑 OK 未触发 skip；CI 旧 Python 全量环境仍未建立 | 维持：CI 环境跑全量，本机逐模块 |
+| 7 | 真机端到端效果对照无 B 线新策略数据 | **已闭环（部分）**：t15（q18/b @ 769046e）交付真机三轮停止枚举（swapping×2、no_target+anon_bound×1）+ 预算门三档读数，三轮零 memory.reclaim 写入；但 run_batch 最后一跳因无平静窗仍未走到（VALIDATION.md §6/§8 自述），且 RUN-LOG 仅存第 3 轮逐采样原文（见 §11 发现 3） | 平静窗口重跑同一脚本补最后一跳 |
+| 8 | 四分支的 docs 各含 2 处本机路径（PRODUCT-STATUS/CAPABILITY-AUDIT 基线行的 `<q16-audit-worktree>` 引用）+ C 线证据文件头含 /tmp 产物路径 | **大部分已闭环，1 处残留**：t18 替换已落盘（占位符命中 a/b/d 各 8、c 13、e 11，与清单 §2 计数吻合）；a/c/d 敏感路径 0 命中。残留：q18/b RUN-LOG.md:4（769046e 新增文件、晚于脱敏 commit）含 1 处本机 worktree 路径（目录自引用、无凭据）；q18/e 的 4 处 arlune_innersea/.codex 命中全部位于豁免的 DESENSITIZATION-CHECKLIST.md 自身 | b 线该行补一次同款占位符替换即可闭环 |
+| 9 | C 线两个候选产物存于 /tmp（tmpfs，重启即失） | **仍开放（产物仍存活）**：两个候选 2026-11-27 12:46 复验仍在且 sha256 与 §3 一致（bd8e796f…/0cd8a379…） | 集成时重建或迁入受管产物区 |
+| 10 | D 线四步流程的取消/部分写/遥测缺失三态无 GUI 级端到端测试（fixture 层已覆盖） | **仍开放**：终验未发现新 GUI 级测试；不在本轮范围 | 集成后补 p2c 式裸 Xvfb 中间态冒烟 |
 
 ---
 
@@ -167,7 +169,72 @@ t12 已定性并被本审计复核：**9.3 / 9.7 / 11.6 GiB 三个口径全部�
 
 ---
 
-## 11. 本审计的边界
+## 11. Q18 收尾终验记录（audit-finish，t19）
+
+- 复验时刻：2026-11-27T12:41:21+08:00 起（`date -Is` 真值），窗口 12:41-12:55。
+- 环境：内核 `7.2.15-1-omarchy`（uname -r）；Python `3.14.8`（python3 --version）；zam `0.2.0`（node@26.8.2 经 mise PATH 前置）。
+- 方法：不采信任何前序结论，逐项命令取证；五 worktree 只读，写入仅发生在本文件（q18/e-audit-ci）。
+- worktree 布局（`git worktree list`）：q18-a=bb371eb、q18-b=769046e、q18-c=4ca5200、q18-d=8d56996、q18-e=650881f（复验起点）。a/b/c/d 三分支 HEAD 与任务卡预期一致；q18-a 的 0f5ce46 是 `git log -- native/capacity_ledger.c` 的账本 commit，bb371eb 其上另有后续提交。
+
+### 11.1 四项复验结果与命令
+
+**① t15 真机文档一致性 + 脚本可编译性（q18-b @ 769046e）——PASS（附 1 处文档内不一致）**
+- `git log -1` = 769046e docs(q18b) real-machine validation (t15)。
+- `python3 -m py_compile scripts/q18b_realmachine_validate.py` → exit 0（仅语法验证，未真跑真机轮）。
+- 两文档逐项核对一致的数据：MemTotal 基线 avail=952.06 MiB（RUN-LOG:5）、对照漂移 +370.71 MiB（RUN-LOG:7 ↔ VALIDATION §3）、预算门 allow@6.98% total_safe=789.35/file_safe=656/zram_room=11033（RUN-LOG:130 ↔ VALIDATION §2 第 3 行）、PSI 4.30→3.63→2.90 与 t+30/t+300 delta +205.93/+321.82、zram compr -31.19 MiB（RUN-LOG:160-161 ↔ VALIDATION §5）、停止枚举 swapping×2 + no_target+anon_bound×1（RUN-LOG:147 ↔ VALIDATION §4）、skip-reason 序列 candidate/candidate/no_cold_pages/candidate/no_cold_pages（RUN-LOG:148-152 ↔ VALIDATION §4）。PSI 百分比口径两处换算一致（1212 centi=12.12%、227=2.27%、698=6.98%）。
+- **不一致 1 处**：VALIDATION.md:67 称第 3 轮「scope[6] hifox=active_working_set、[2]/[4]=no_cold_pages」，但 RUN-LOG:133/135 明示 scope[2]/[4] 是 file=-1.0 MiB 的 deepseek dsh-desktop（eligible=0，非 no_cold_pages），且 RUN-LOG 全文无 active_working_set 字样（grep 0 命中）；skip-reason[0]/[1]/[3]=candidate（RUN-LOG:148-152）。判定：VALIDATION.md:67 的归类句与原始日志不符，属文档转写误差（不影响停止枚举与零写入结论）。`active_working_set` 本身是真实代码词（q18-b native/balance_policy.c:568、tests/test_policy_bridge.py:265）。
+
+**② t16 GUI 接线与只读薄桥（q18-d @ 8d56996）——PASS**
+- `git log -1` = 8d56996 gui(q18-d): wire the capacity ledger into the four-step flow risk page。
+- `sha256sum native/capacity_ledger.c native/capacity_ledger.h`：q18-d 与 q18-a **byte-identical**（c=4ca33d963e7754bbd416010a2189b4062dc06e8ec3311ca49b835a80ebfbc76d、h=9628258442cd0e04fdf05ee73f1535eb24c5c3ecea523877b35ed524d013d28f）。
+- `grep -nE "write\(|spawn|system\(|popen|fork|exec" native/capacity_gui.c` → 唯一命中第 17 行，为块注释行（` * … performs no writes, spawns`）；排除注释前缀后重扫 0 命中（exit 1）。代码行无任何写/派生调用。
+
+**③ t17 workingset-gates 测试（q18-c @ 4ca5200）——PASS**
+- `git log -1` = 4ca5200 ci(p2b): keep the production lane honest with five negative scenes。
+- `python3 tests/test_balance_exec.py` → **Ran 14 tests … OK (skipped=1)**，exit 0；-v 模式确认 skip 仅属 RealScopeTest（`skipUnless MEMREDUCT_REAL_CGROUP_TEST=1`，测试环境正确跳过）。
+- `test_struct_mirrors_match_the_c_abi` 存在（tests/test_balance_exec.py:175），单跑 `python3 -m unittest tests.test_balance_exec.ExecTest.test_struct_mirrors_match_the_c_abi -v` → **OK**（0.442s，断言真实执行、未触发 skip）。历史教训覆盖在位：ctypes 镜像与 C ABI 尺寸比对防越界写。
+- `bash scripts/ci/p2b-negative-selftest.sh` → **total=5 passed=5 failed=0，exit 0**（ci-binary-as-production/production-missing/blank-render/wrong-geometry/wrong-title 五负向场景全数被真 lane 以声明理由拒绝）。
+- 无内存波动导致的用例失败，无需重跑，未挑结果。
+
+**④ t18 脱敏终扫（以 q18-e docs/DESENSITIZATION-CHECKLIST.md 为基线）——PASS（附 1 处残留）**
+- 命令：`grep -rn --include='*.md' -e '<q16-audit-worktree>' -e '<user-state-dir>' -e '<tmpdir>' <wt>/docs/ | grep -v DESENSITIZATION-CHECKLIST | wc -l` 与 `grep -rn --include='*.md' -e 'arlune_innersea' -e '/mnt/Server_' -e '\.codex' <wt>/docs/`（首轮扫描因 `--` 参数顺序产生误导性报错，已用正确语法重扫取证，以重扫为准）。
+- 占位符（排除基线清单自身）：a=8 / b=8 / c=13 / d=8 / e=11 处，涉及文件数与清单 §2「23 文件」逐一吻合。
+- 敏感路径：q18-a / q18-c / q18-d **全部 0 命中**；q18-e 的 4 处命中（arlune_innersea/.codex 各 4）**全部位于豁免文件 DESENSITIZATION-CHECKLIST.md 自身**（其映射表必须原文记录被替换内容）。
+- **残留 1 处**：q18-b docs/Q18-B-REALMACHINE-RUN-LOG.md:4 含 1 处本机 worktree 绝对路径（`/mnt/Server_…`）。取证：该文件由 769046e（t15）新增，晚于脱敏 commit be64c5d（`git show be64c5d:docs/Q18-B-REALMACHINE-VALIDATION.md` 不存在），属脱敏扫描窗口外的新文件。性质：目录自引用，无凭据无用户名。
+
+### 11.2 §8 未达清单改判依据摘要
+
+| # | 改判 | 关键证据 |
+|---|---|---|
+| 1 | 已闭环 | q18-d zam.toml:28 sources 含 capacity_ledger.c+capacity_gui.c；src/main.zm:47-52 六个 mr_cap_gui_* extern；ledger sha256 两侧一致（见 11.1②） |
+| 2 | 仍开放 | `grep -rn "balance_pulse\|memory\.high" src/`（q18-d）零命中 |
+| 3 | 仍开放 | q18-c native/ 仅 workingset_helper.h，无 .c |
+| 4 | 仍开放 | 宏开关仍在 zam.toml 与 scripts/ci/build-production-clean-gui.sh |
+| 5 | 结构性不可达 | 三份 gate 反汇编证据 sha256 复验一致：059741f5…/28e3128c…/91b47c5a…（docs/evidence/） |
+| 6 | 仍开放（缓解复验） | 逐模块 14 tests OK exit 0；ABI 单跑 OK；CI 旧 Python 全量环境未建 |
+| 7 | 已闭环（部分） | t15 三轮停止枚举+预算门三档+零写入（11.1①）；run_batch 未走到、RUN-LOG 仅第 3 轮全文（VALIDATION §8 自述） |
+| 8 | 大部分闭环，1 处残留 | 11.1④：五分支占位符计数吻合；q18-b RUN-LOG.md:4 残留 |
+| 9 | 仍开放（产物存活） | /tmp/q18c-clean/、/tmp/q18c-m1-opt-in-candidate/ 12:46 仍在，sha256=bd8e796f…/0cd8a379… 与 §3 一致 |
+| 10 | 仍开放 | 未见新 GUI 级中间态测试 |
+
+### 11.3 复验涉及 commit 哈希表
+
+| 分支 | 复验时 HEAD | 任务卡预期 | 相关 commit |
+|---|---|---|---|
+| q18/a-capacity-ledger | bb371eb | （文件版本 0f5ce46） | 0f5ce46 q18a: capacity ledger + budget/refusal gate (t12) |
+| q18/b-file-reclaim | 769046e | 769046e ✔ | c60853c（策略）/ be64c5d（t18 脱敏）/ 769046e（t15 文档+脚本） |
+| q18/c-workingset-gates | 4ca5200 | 4ca5200 ✔ | 4ca5200（p2b 负向五场景） |
+| q18/d-product-ui | 8d56996 | 8d56996 ✔ | 8d56996（GUI 接线 t16） |
+| q18/e-audit-ci | 650881f → 本轮终验 commit | 650881f（复验起点） | dcd954c（CI-AUDIT）/ be64c5d…650881f（t18 脱敏） |
+
+### 11.4 终验遗留（按优先级）
+
+1. q18-b docs/Q18-B-REALMACHINE-RUN-LOG.md:4 的 1 处本机路径残留——补一次占位符替换即可闭环（本轮不动 q18-b 分支，留归口任务）。
+2. VALIDATION.md:67 的 skip-reason 归属句与 RUN-LOG 不符——改文字或补注，属 B 线文档修订（本轮不动 q18-b 分支）。
+3. run_batch 最后一跳、refault 真机证据：待平静窗口重跑 `scripts/q18b_realmachine_validate.py`（命令不变）。
+4. zam check（q18-e，文档改动后复验）：`zam check .` → CHECK OK memreduct_zamak（0.2.0，node@26.8.2 mise PATH）。文档改动不触及代码，语法层验证通过。
+
+## 12. 本审计的边界
 
 - 未跑 Wayland lane（本机无 weston）——沿用 CI-AUDIT 结论。
 - 未做任何真机回收实验、未写任何 /proc/sys、未触碰 cgroup 控制文件——本审计全程只读 + mock。
