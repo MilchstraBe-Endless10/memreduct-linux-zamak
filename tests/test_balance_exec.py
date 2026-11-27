@@ -24,16 +24,88 @@ STOP = {"none": 0, "no_cold_pages": 1, "stall": 2, "error": 3, "budget_met": 4}
 
 
 class ExecConfig(ctypes.Structure):
+    """Mirror of struct mr_bal_exec_config in native/balance_exec.h.
+
+    settle_ms was added after this mirror was written. Leaving it out here is
+    not fatal the way a short ExecResult is -- the C side only reads this
+    struct -- but the read would run past the end of the object, so the value
+    the kernel-facing code sees would be stack garbage rather than "0, skip
+    the wait".
+    """
+
     _fields_ = [
         ("budget_bytes", ctypes.c_uint64),
         ("batch_bytes", ctypes.c_uint64),
         ("max_batches", ctypes.c_uint32),
         ("psi_stop_centi", ctypes.c_uint32),
         ("expected_uid", ctypes.c_uint32),
+        ("settle_ms", ctypes.c_int64),
     ]
 
 
+def c_struct_sizes(cache={}):
+    """Ask the compiler for sizeof() of the two structs mirrored above.
+
+    Returns {"mr_bal_exec_config": n, "mr_bal_exec_result": n}. Compiled on
+    demand and memoised, because the answer can only come from the header --
+    writing the numbers down by hand is how the mirror drifted in the first
+    place. Returns {} when no compiler is available; the caller skips rather
+    than inventing a pass.
+    """
+    if "sizes" not in cache:
+        source = (
+            "#define _GNU_SOURCE\n"
+            "#include <stdio.h>\n"
+            '#include "balance_exec.h"\n'
+            "int main(void) {\n"
+            '    printf("mr_bal_exec_config %zu\\n",'
+            " sizeof(struct mr_bal_exec_config));\n"
+            '    printf("mr_bal_exec_result %zu\\n",'
+            " sizeof(struct mr_bal_exec_result));\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        tmp = tempfile.mkdtemp(prefix="memreduct-abi-")
+        try:
+            src = os.path.join(tmp, "sizes.c")
+            exe = os.path.join(tmp, "sizes")
+            with open(src, "w") as handle:
+                handle.write(source)
+            built = subprocess.run(
+                ["cc", "-std=c11", "-I", NATIVE, src, "-o", exe],
+                capture_output=True, text=True)
+            if built.returncode != 0:
+                cache["sizes"] = {}
+                return {}
+            ran = subprocess.run([exe], capture_output=True, text=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        sizes = {}
+        for line in ran.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                sizes[parts[0]] = int(parts[1])
+        cache["sizes"] = sizes
+    return cache["sizes"]
+
+
 class ExecResult(ctypes.Structure):
+    """Mirror of struct mr_bal_exec_result in native/balance_exec.h.
+
+    This must list EVERY field, in order. mr_bal_exec_run starts with
+    memset(out, 0, sizeof(*out)), so a mirror that is shorter than the C
+    struct does not merely read the wrong offsets -- it hands the C side a
+    license to zero bytes past the end of this Python object. That is a real
+    heap corruption, and it is why the suite used to pass every assertion and
+    then die with SIGSEGV inside the interpreter's final GC pass: the damage
+    was already done, it only surfaced when CPython walked the heap.
+
+    The measurement fields below (available_* through settle_ms) were added in
+    the Q17 honest-measurement follow-up; the mirror was never extended, which
+    made the C struct 192 bytes against this object's 112. Keep the two in
+    sync -- Q18-C's CI lane asserts the sizes match.
+    """
+
     _fields_ = [
         ("status", ctypes.c_int64),
         ("stop_reason", ctypes.c_int64),
@@ -50,6 +122,17 @@ class ExecResult(ctypes.Structure):
         ("scope_anon_after", ctypes.c_int64),
         ("scope_file_before", ctypes.c_int64),
         ("scope_file_after", ctypes.c_int64),
+        # ---- honest measurement block (must mirror the C struct exactly) ----
+        ("available_before", ctypes.c_int64),
+        ("available_after", ctypes.c_int64),
+        ("peak_gain_bytes", ctypes.c_int64),
+        ("settled_gain_bytes", ctypes.c_int64),
+        ("zram_delta_compressed_bytes", ctypes.c_int64),
+        ("zram_delta_used_bytes", ctypes.c_int64),
+        ("psi_before_centi", ctypes.c_int64),
+        ("psi_after_centi", ctypes.c_int64),
+        ("psi_peak_centi", ctypes.c_int64),
+        ("settle_ms", ctypes.c_int64),
     ]
 
 
@@ -88,6 +171,24 @@ class ExecTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_struct_mirrors_match_the_c_abi(self):
+        """The ctypes mirrors must be the same size as the C structs.
+
+        This is the regression test for the SIGSEGV that used to close every
+        full-suite run: ExecResult was 112 bytes against the C struct's 192,
+        and mr_bal_exec_run memsets sizeof(*out) before reading anything. The
+        write ran 80 bytes past the Python object, the heap was quietly
+        corrupted, and the interpreter died in its final GC pass -- long after
+        every assertion in this file had passed.
+        """
+        sizes = c_struct_sizes()
+        if not sizes:
+            self.skipTest("no working C compiler to ask for sizeof()")
+        self.assertEqual(ctypes.sizeof(ExecConfig), sizes["mr_bal_exec_config"],
+                         "ExecConfig does not match struct mr_bal_exec_config")
+        self.assertEqual(ctypes.sizeof(ExecResult), sizes["mr_bal_exec_result"],
+                         "ExecResult does not match struct mr_bal_exec_result")
 
     def make_scope(self, name="app-test.App-1234.scope", owner_scopes=True):
         root = tempfile.mkdtemp(prefix="scoperoot-", dir=self.tmp)
