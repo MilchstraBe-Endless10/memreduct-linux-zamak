@@ -44,6 +44,76 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Guard the guard.
+  #
+  # The two jobs below claim they cannot go green falsely. That claim was verified
+  # by hand once, in 2026-11-26; nothing kept it true afterwards. This job runs
+  # scripts/ci/p2b-negative-selftest.sh, which points the REAL X11 lane at five
+  # targets that are each wrong in exactly one way and asserts the lane rejects
+  # every one of them, for the stated reason:
+  #
+  #   1. a CI test build          -> must be refused as "not the production build"
+  #   2. a missing executable     -> must exit 2, a setup error, not a verdict
+  #   3. a window that never draws -> must fail the render check
+  #   4. a window of the wrong width -> must fail the geometry check
+  #   5. a window with the wrong title -> must fail the window lookup
+  #
+  # The failures are produced by the target, never by relaxing the lane's own
+  # expectations. There is no environment variable that can widen a band or skip
+  # a check -- a bypass switch would be exactly the hole this job closes.
+  #
+  # Why its own job rather than a lane inside p2b-production-xvfb.sh: it needs the
+  # opposite of that lane (a wrong binary), so folding it in would mean two modes
+  # in one script, and a broken self-test would then be indistinguishable from a
+  # broken product lane. Separate jobs keep each red line attributable.
+  #
+  # It needs no Zamak build and no production binary: only a compiler, GTK3 headers
+  # and Xvfb. Measured locally at ~90 s, of which ~60 s is scene 5 sitting out the
+  # lane's own window-search deadline.
+  # ---------------------------------------------------------------------------
+  negative-selftest:
+    name: The production lane still rejects what it claims to reject
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+      - name: Update APT indexes (negative self-test runner)
+        timeout-minutes: 10
+        env:
+          APT_DIAGNOSTICS_DIR: ${{ runner.temp }}/p2b-negative
+        run: |
+          mkdir -p "$APT_DIAGNOSTICS_DIR"
+          sudo env \
+            "APT_DIAGNOSTICS_DIR=$APT_DIAGNOSTICS_DIR" \
+            "ImageOS=${ImageOS:-unknown}" \
+            "ImageVersion=${ImageVersion:-unknown}" \
+            bash scripts/ci/apt-diagnostics.sh update
+      - name: Install the tools the self-test needs to build false targets
+        timeout-minutes: 30
+        env:
+          APT_DIAGNOSTICS_DIR: ${{ runner.temp }}/p2b-negative
+        run: |
+          mkdir -p "$APT_DIAGNOSTICS_DIR"
+          sudo env \
+            "APT_DIAGNOSTICS_DIR=$APT_DIAGNOSTICS_DIR" \
+            "ImageOS=${ImageOS:-unknown}" \
+            "ImageVersion=${ImageVersion:-unknown}" \
+            bash scripts/ci/apt-diagnostics.sh install build-essential libgtk-3-dev pkg-config xvfb xdotool x11-utils x11-xserver-utils imagemagick
+      - name: Assert the production lane rejects a deliberately wrong target
+        timeout-minutes: 15
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/p2b-negative
+        run: bash scripts/ci/p2b-negative-selftest.sh
+      - name: Upload negative self-test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, Node 24
+        with:
+          name: p2b-negative-selftest
+          path: ${{ runner.temp }}/p2b-negative
+          if-no-files-found: warn
+          retention-days: 14
+
   production-x11:
     name: Production UI window under X11 (Xvfb)
     runs-on: ubuntu-24.04
