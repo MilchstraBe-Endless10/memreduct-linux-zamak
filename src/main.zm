@@ -37,6 +37,22 @@ extern fn mr_bal_bridge_scope_root() -> string
 extern fn mr_bal_bridge_scan_scopes() -> i64
 extern fn mr_bal_bridge_session_available() -> i64
 extern fn mr_bal_bridge_session_file_bytes() -> i64
+
+# Q18-A capacity ledger (task t16), shown as the SECOND evidence source on the
+# four-step flow's scope & risk page. One refresh samples /proc, /sys/fs/cgroup
+# and /sys/block/zram0 through the read-only ledger; every getter then reads
+# that same snapshot, so the whole risk page draws one instant. It displays the
+# refuse/throttle/allow verdict; the existing Zam-side gate stays the one that
+# stops a run. A refresh failure shows as "verdict unavailable", never allow.
+extern fn mr_cap_gui_refresh() -> i64
+extern fn mr_cap_gui_class() -> i64
+extern fn mr_cap_gui_refuse_reason_bits() -> i64
+extern fn mr_cap_gui_total_safe_bytes() -> i64
+extern fn mr_cap_gui_file_safe_bytes() -> i64
+extern fn mr_cap_gui_slab_safe_bytes() -> i64
+extern fn mr_cap_gui_class_name(zh: i64) -> string
+extern fn mr_cap_gui_refuse_reason_text(zh: i64) -> string
+extern fn mr_cap_gui_class_report(zh: i64) -> string
 extern fn mr_bal_bridge_session_run(budget_bytes: i64) -> i64
 extern fn mr_bal_bridge_plan_probe() -> i64
 extern fn mr_bal_bridge_plan_state_code() -> i64
@@ -442,6 +458,11 @@ struct MainWindow:
     flow_step: i64
     flow_risk_ok: bool
     flow_psi_centi: i64
+    flow_cap_class: i64
+    flow_cap_reason_bits: i64
+    flow_cap_total_bytes: i64
+    flow_cap_file_bytes: i64
+    flow_cap_slab_bytes: i64
     flow_avail_kib: i64
     flow_file_kib: i64
 
@@ -2210,6 +2231,24 @@ fn flow_refresh_risk(s: &mut MainWindow):
     s.flow_psi_centi = psi
     s.flow_avail_kib = s.mem_available
     s.flow_file_kib = s.page_cache_estimate
+    # Second evidence source: the Q18-A capacity ledger, sampled ONCE here so
+    # the whole risk page draws the same instant. It only DISPLAYS the
+    # refuse/throttle/allow verdict with its reasons; the Zam-side gate below
+    # stays the stopper, and a failed refresh shows as "unavailable", never
+    # as an allow.
+    let cap_rc = mr_cap_gui_refresh()
+    if cap_rc == 0:
+        s.flow_cap_class = mr_cap_gui_class()
+        s.flow_cap_reason_bits = mr_cap_gui_refuse_reason_bits()
+        s.flow_cap_total_bytes = mr_cap_gui_total_safe_bytes()
+        s.flow_cap_file_bytes = mr_cap_gui_file_safe_bytes()
+        s.flow_cap_slab_bytes = mr_cap_gui_slab_safe_bytes()
+    else:
+        s.flow_cap_class = -2
+        s.flow_cap_reason_bits = 0
+        s.flow_cap_total_bytes = 0
+        s.flow_cap_file_bytes = 0
+        s.flow_cap_slab_bytes = 0
     # The risk gate is honest arithmetic on what step 2 is showing: under real
     # pressure (avg10 >= 15%) with less than 64 MiB of file pages to give, the
     # run is not offered. Anything else lets the user decide with the numbers
@@ -2219,7 +2258,7 @@ fn flow_refresh_risk(s: &mut MainWindow):
     s.flow_risk_ok = not (psi_high and file_low)
     if s.test_mode:
         let ok = if s.flow_risk_ok: "true" else: "false"
-        mr_runtime_emit(f"CI_FLOW_RISK psi_centi={psi} avail_kib={s.flow_avail_kib} file_kib={s.flow_file_kib} run_offered={ok}")
+        mr_runtime_emit(f"CI_FLOW_RISK psi_centi={psi} avail_kib={s.flow_avail_kib} file_kib={s.flow_file_kib} run_offered={ok} cap_class={s.flow_cap_class} cap_total_bytes={s.flow_cap_total_bytes} cap_reason_bits={s.flow_cap_reason_bits}")
 
 fn flow_advance_to_scope(s: &mut MainWindow):
     flow_refresh_risk(s)
@@ -2301,12 +2340,33 @@ fn draw_flow_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui
         else:
             label(s.zh, "System pressure: unknown (unreadable).", "系统压力：未知（无法读取）。")
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 4), risk_line, secondary, size=8.0)
+        # Second evidence source: the capacity ledger's verdict (task t16),
+        # sampled in the same refresh as the rows above. Unknown is never
+        # shown as allow.
+        let cap_zh = if s.zh: 1 else: 0
+        let cap_line = if s.flow_cap_class == 0:
+            label(s.zh, "Budget gate: refuse", "预算门：拒绝")
+        elif s.flow_cap_class == 1:
+            label(s.zh, "Budget gate: throttle (file pages only)", "预算门：限流（仅文件页）")
+        elif s.flow_cap_class == 2:
+            label(s.zh, "Budget gate: allow", "预算门：允许")
+        else:
+            label(s.zh, "Budget gate: verdict unavailable", "预算门：判定不可用")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 5), cap_line, secondary, size=8.0)
+        if s.flow_cap_class == 0:
+            let reasons = mr_cap_gui_refuse_reason_text(cap_zh)
+            let shown = if reasons == "": label(s.zh, "Reason: unstated by the gate.", "原因：预算门未给出。") else: reasons
+            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 6), shown, fg, size=8.0)
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7),
+            label(s.zh, f"Safe budget now: {bal_mib_short(s.flow_cap_total_bytes)} (file {bal_mib_short(s.flow_cap_file_bytes)} + slab {bal_mib_short(s.flow_cap_slab_bytes)}).",
+                f"当前安全预算：{bal_mib_short(s.flow_cap_total_bytes)}（文件页 {bal_mib_short(s.flow_cap_file_bytes)} + slab {bal_mib_short(s.flow_cap_slab_bytes)}）。"),
+            secondary, size=7.0)
         if not s.flow_risk_ok:
-            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 5),
+            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8),
                 label(s.zh, "Under this pressure with so few file pages, a run is not offered.", "在此压力下且文件页这么少，不提供执行。"),
                 fg, size=8.0)
         else:
-            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 5),
+            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8),
                 label(s.zh, "Observations, not promises: other programs allocate meanwhile.", "这是观测值，不是承诺；其他程序同时在分配。"),
                 secondary, size=7.0)
     elif s.flow_step == 3:
@@ -3708,6 +3768,8 @@ fn main():
         pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
         flow_view: 0, flow_step: 0, flow_risk_ok: false,
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,
+        flow_cap_class: -2, flow_cap_reason_bits: 0, flow_cap_total_bytes: 0,
+        flow_cap_file_bytes: 0, flow_cap_slab_bytes: 0,
         pulse_scopes_considered: 0, pulse_scopes_pulsed: 0, pulse_scopes_restored: 0,
         pulse_restore_failures: 0, pulse_psi_aborts: 0, pulse_scopes_skipped_small: 0,
         pulse_peak_gain_bytes: -1, pulse_settled_gain_bytes: -1,
