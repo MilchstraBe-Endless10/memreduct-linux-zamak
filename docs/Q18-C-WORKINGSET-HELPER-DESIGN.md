@@ -3,8 +3,8 @@
 > 对应接口：`native/workingset_helper.h`。那是一个**只有声明、没有定义**的头文件。
 > 本文说明它为什么这么设计、拒绝做什么、以及在什么条件下会主动停手。
 >
-> **状态：设计稿。本树内没有任何 .c 实现，没有安装，没有改 polkit。**
-> 分支 `q18/c-workingset-gates`，基线 `c361227`，2026-11-26。
+> **状态：已实现（本树内未安装、未改 polkit、未接 GUI）。**
+> 分支 `q18/c-workingset-gates`，基线 `c361227`，设计 2026-11-26；实现 2026-11-27（HEAD `05a3659` 之后的工作树提交）。
 
 ---
 
@@ -179,33 +179,73 @@ PSI:    some avg10=3.83 avg60=6.01 avg300=7.88
 
 ---
 
-## 10. 复核清单
+## 10. 复核清单（2026-11-29 实测）
 
 ```bash
-# 头文件自包含、类型正确、无实现
+# 头文件自包含、类型正确、无实现 —— PASS
 cc -std=c11 -Wall -Wextra -Werror -pedantic -I native -x c - -o <tmpdir>/hdr \
    <<< '#include "workingset_helper.h"
 int main(void){struct mr_workingset_request r={0};(void)r;return MR_WORKINGSET_PROTOCOL_VERSION;}'
 
-# 确认本树内只有 .h，没有 .c 实现
-ls native/workingset_helper.*
+# 实现编译（测试钩子构建）—— PASS，零警告
+cc -std=c11 -Wall -Wextra -Werror -pedantic -DMEMREDUCT_TESTING -shared -fPIC \
+   -I native native/workingset_helper.c -o <tmpdir>/check.so
+
+# 生产编译（无任何测试钩子）—— PASS，且产物零测试符号
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -fstack-protector-strong \
+   -D_FORTIFY_SOURCE=2 -I native native/workingset_main.c native/workingset_helper.c \
+   -o <tmpdir>/ws-prod
+
+# 测试套件 —— PASS：35 tests OK (skipped=1，设计内门控的真机自靶测试)
+TMPDIR=<短路径> python3 -m unittest tests.test_workingset_helper -v
+
+# crossproc 回归 —— PASS：35 tests OK (skipped=1)
+TMPDIR=<短路径> python3 -m unittest tests.test_crossproc
+
+# 构建脚本语法 —— PASS
+bash -n scripts/ci/build-production-crossproc-gui.sh
 
 # 确认没有安装、没有 setcap、没有 polkit 改动
 git status --short | grep -E 'polkit|install.*sh' || echo "(无安装/polkit 改动)"
 
-# 确认 MGLRU 本机缺失（决定 probe 必须报 UNSUPPORTED）
+# 确认 MGLRU 本机缺失（决定 probe 必须报 UNSUPPORTED）—— 实测返回 0 (UNSUPPORTED)
 ls /sys/kernel/mm/mglru 2>&1
 ```
 
+实现过程中的三处真实缺陷与修复（测试全绿前逐个消掉的）：
+1. `read_start_time` off-by-one：stat 解析收 19 个 token 取 `fields[18]` 读到的是 field 21，
+   正确的 start_time 在 field 22（token 19）。用真机 `/proc/self/stat` 对照校准后修正，
+   并把注释里的字段索引推导写清。
+2. `scan_maps` 的 `sscanf` 返回值判断错误：两个 `%*` 抑制转换不计入返回值，
+   合法行返回 4 而不是 5，原判断永远不成立 → 0 个 range → digest 恒为 FNV offset。
+3. `/proc/swaps` 的设备路径是 `/dev/zram0`，sysfs 键是 basename：拼
+   `sys/block/%s/mm_stat` 前必须先取 basename，否则 gate 1 永远读不到 mm_stat。
+另有一处测试自身缺陷（非产品缺陷）：ctypes backend 签名用
+`POINTER(c_void_p)` 解不出 iovec 长度，改为镜像结构体 `POINTER(IovecMirror)`；
+pidfd hook 补 `use_errno=True` 让 `set_errno(ESRCH)` 能传进 C。
+
 ---
 
-## 11. 本文没做的事（诚实边界）
+## 11. 诚实边界：已做 / 未做
 
-- 没有实现任何 helper 函数。
-- 没有安装、没有 setcap、没有 chown root。
-- 没有改 polkit。
-- 没有给 GUI 任何特权。
-- 没有调用或修改 `native/memreduct_helper.c`。
-- 没有触发真实的 `MADV_PAGEOUT`。
-- 没有打开 `mr_crossproc_advise_enabled`（见 §8）。
+已做（本树内，全部本地验证）：
+
+- `native/workingset_helper.c`：核心实现（TOCTOU 五步、四压力门、预算强制、
+  MGLRU 探测桩、SHA-256/FNV-1a 自包含、测试注入点全在 `#ifdef MEMREDUCT_TESTING` 内）。
+- `native/workingset_main.c`：单请求入口（argv 固定形状、stdin 读定长结构、跑完即退）。
+- `tests/test_workingset_helper.py`：35 项（ABI 尺寸守卫 + 夹具化全路径覆盖）。
+- `scripts/ci/build-production-crossproc-gui.sh`：helper staging 编译与 sha256 记录接线。
+- 本文状态行与 §10/§11 更新。
+
+仍未做（每一项都需要 owner 单独批准，见 §9）：
+
+- 没有安装：没有 chown root、没有 setcap、没有写入 /usr*、没有装进系统路径。
+- 没有改 polkit、没有新增 polkit action。
+- 没有接 GUI：主二进制不知道这个 helper 存在。
+- 没有触发对其它进程的真实 `MADV_PAGEOUT`（真机自靶测试在
+  `MEMREDUCT_REAL_WORKINGSET_TEST=1` 门控下，本轮未跑）。
+- SCOPE 动作的结构校验已实现，但 cgroup `memory.reclaim` 写通道按零写纪律
+  未实现：结构合法的 SCOPE 请求返回 `MR_WS_NOT_DELEGATED`。
+- `mr_crossproc_advise_enabled` 已按 owner 批准以翻译单元选择打开（§8 方案 C，
+  2026-11-27），运行时审批门保持不变。
 - 阈值的具体数值是**建议值**，未经真机压力实验校准——因为那需要 §9 的批准。

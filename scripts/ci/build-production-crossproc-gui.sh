@@ -146,5 +146,18 @@ bash "$root/scripts/ci/verify-gate-disassembly.sh" "$binary" "$gate_spec" \
   | tee -a "$artifact_dir/gate-selection.txt"
 
 sha256sum "$binary" | tee "$artifact_dir/binary-sha256.txt"
+
+# Q18-C: stage the workingset helper binary next to the GUI candidate. Same
+# discipline as the memreduct-zamak-helper staging in build-production-clean-gui.sh:
+# compile only, install nothing, no setcap, no polkit. The helper core and the
+# thin entry point are separate translation units so tests can link the core
+# alone; the shipped binary is main + core.
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
+   -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+   -o "$artifact_dir/memreduct-zamak-workingset-helper" \
+   native/workingset_main.c native/workingset_helper.c
+sha256sum "$artifact_dir/memreduct-zamak-workingset-helper" \
+  | tee -a "$artifact_dir/binary-sha256.txt"
+
 printf 'Built profile=%s without test hooks; no install or reclaim request was run.\n' "$profile" \
   | tee "$artifact_dir/build-result.txt"
