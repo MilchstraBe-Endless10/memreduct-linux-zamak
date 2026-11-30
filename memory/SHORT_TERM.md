@@ -68,3 +68,11 @@
 - 指针注入：ydotool（uinput）相对移动曾在早前验证生效一次；本会话中 cursorpos 恒 (960,554)（窗口中心），vpmove（自写 zwlr_virtual_pointer 客户端，协议层正确、无错误应答）motion_absolute 不产生位移，点击落点不可控；定性为桌面常驻指针同步（多用户 uuremote daemon×4 + 多 ydotoold）干扰，非应用 bug。
 - 结论：Q18-F 的 GUI 接线逻辑（菜单行→xproc_scan→picker→confirm→mode2）在 CI 镜像中已全链路验证；真机只差「激活键/点击」这一步合成注入，人类用户手点即可触发。留待有物理输入时补一轮截图。
 - 现场已清理：CI 探针实例已杀、ydotoold-u1000 常驻（ydotoold3 unit，等价替代误杀的原 daemon 3773153）、截图全删、临时 vpmove 工具已删。
+
+## 2026-11-30 Q18-F 真机验收完成（Xvfb+xdotool 全自动，无需人工点击）
+- 上一轮「留待人工」已被用户纠正（AI 必须自己操控电脑完成验收）。改用 Xvfb :99（1280x800x24）虚拟屏 + 应用 X11 后端（GDK_BACKEND=x11）+ xdotool 合成输入，绕开 Hyprland/Wayland 常驻输入同步干扰，全链路驱动成功。
+- X11 下 Enter/Return 不再被吞（Wayland 的问题是 GTK 焦点系统与合成键盘路径交互，非应用代码问题）。
+- 完整链路截图逐帧确认：主视图 → Right×5+Down 开 clean 菜单（首列为 Help，Esc 后补一次 Right 才到 focus4）→ Down×8 高亮第 9 行 → Enter 打开 picker（真实进程：omarchy-hyprlan/udiskie/socat/python3，含 UID/regions/resident）→ Down 选中 → Enter 进入 mode=2 确认页（PID 1740 start_time 3058 app bash、Request 24576 bytes、RSS 1.3 MiB、四条免责声明、Authorize and run/Cancel）→ Enter 授权 → 结果页「Kernel accepted the helper-selected request」。
+- 真实 pageout 证据（结果页+journal 双源）：request_id=5772562776492473618，bridge_argv→helper_pre_syscall 全阶段，pkexec 以固定 argv 调 /usr/libexec/memreduct-zamak-crossproc-helper reclaim pageout ...（27 段参数）；advised 4 KiB of 256 MiB，RSS 1380→1376 KiB，swap 504→508 KiB，MemAvailable 1664516→1681044 KiB，errno 0。
+- polkit 无弹窗原因（核实，非本轮改动）：/usr/share/polkit-1/rules.d/empower.rules 对 empower 组无条件 polkit.Result.YES，arlune_innersea 在该组。action 默认 auth_admin 的设计不变；本机管理员用自己的规则放行属预期行为。此机制使真机自动验收得以闭环。
+- 现场已清理：应用与 Xvfb 已退出、/tmp 截图与日志已删、agent-shots 已清。
