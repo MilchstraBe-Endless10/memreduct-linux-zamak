@@ -1,0 +1,9 @@
+elf=/tmp/q18c-m0+m1-candidate/memreduct-zamak-production-m0-m1-candidate
+sha256=42fd09eda61f5c5ceaf74bd253723adc790834487af4e76578a223bed0c6859a
+size=1338376
+
+gate                                 expected       observed           verdict 
+----                                 --------       --------           ------- 
+mr_production_clean_enabled          1              returns_1          PASS    
+mr_xproc_capability_enabled          1              returns_1          PASS    
+mr_crossproc_advise_enabled          unbuildable    returns_0          ABSENT(expected)

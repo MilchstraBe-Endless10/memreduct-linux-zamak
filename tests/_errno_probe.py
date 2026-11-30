@@ -25,9 +25,9 @@ def main(argv):
     lib = work / 'probe.so'
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                     '-shared', '-fPIC', '-DMEMREDUCT_TESTING',
-                    '-DMEMREDUCT_ENABLE_PRODUCTION_ADVISE',
                     str(ROOT / 'native/crossproc_plan.c'),
                     str(ROOT / 'native/crossproc_advise.c'),
+                    str(ROOT / 'native/production_advise_gate_enabled.c'),
                     '-o', str(lib)], check=True)
     d = ctypes.CDLL(str(lib))
 

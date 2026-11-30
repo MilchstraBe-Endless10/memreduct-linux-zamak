@@ -6,8 +6,11 @@
  * This file is the complete, auditable process_madvise() implementation and it
  * refuses to run by default. Two independent gates must both be open:
  *
- *   1. build time: without MEMREDUCT_ENABLE_PRODUCTION_ADVISE the only thing
- *      compiled is a stub that answers MR_CROSSPROC_ADVISE_DISABLED.
+ *   1. build time: the default build links production_advise_gate_default.c,
+ *      so mr_crossproc_advise_enabled() answers 0 and every entry point
+ *      answers MR_CROSSPROC_ADVISE_DISABLED. The crossproc production script
+ *      swaps in production_advise_gate_enabled.c instead (owner-approved
+ *      translation-unit choice, 2026-11-27, Q18-C-GATE-FORENSICS.md §8).
  *   2. run time: mr_crossproc_arm_approval() must have armed the plan that is
  *      about to run, and the arm is consumed by that single run. No application
  *      code arms it; only tests do, against their own throwaway child.
@@ -111,18 +114,19 @@ static long call_process_madvise(int pidfd, struct iovec *iov, size_t vlen,
 static int run_in_progress;
 static int approval_armed;
 
-int64_t mr_crossproc_advise_enabled(void)
-{
-#ifdef MEMREDUCT_ENABLE_PRODUCTION_ADVISE
-    return 1;
-#else
-    return 0;
-#endif
-}
+/* The capability answer itself lives in its own translation unit:
+ * production_advise_gate_default.c (default builds) or
+ * production_advise_gate_enabled.c (crossproc production script). This file
+ * only consults it; the former MEMREDUCT_ENABLE_PRODUCTION_ADVISE ifdef is
+ * gone because zam's [native] table has no defines field. */
 
 int64_t mr_crossproc_arm_approval(const struct mr_crossproc_plan *plan)
 {
-#ifdef MEMREDUCT_ENABLE_PRODUCTION_ADVISE
+    if (!mr_crossproc_advise_enabled()) {
+        (void)plan;
+        approval_armed = 0;
+        return 0;
+    }
     if (plan == NULL || plan->targets == 0 ||
         (plan->status != MR_CROSSPROC_OK &&
          plan->status != MR_CROSSPROC_BUDGET_EXHAUSTED)) {
@@ -133,11 +137,6 @@ int64_t mr_crossproc_arm_approval(const struct mr_crossproc_plan *plan)
      * pidfds here would duplicate the planner; the run re-checks them anyway. */
     approval_armed = 1;
     return 1;
-#else
-    (void)plan;
-    approval_armed = 0;
-    return 0;
-#endif
 }
 
 int64_t mr_crossproc_clear_approval(void)
