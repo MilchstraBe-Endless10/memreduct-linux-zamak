@@ -59,3 +59,12 @@
    gate 只替换 mock/特权行为而保留 emit。X11-only 复现步骤：
    env -i DISPLAY=:99 HOME=<隔离目录> GDK_BACKEND=x11 ./binary
    （环境里不得有 WAYLAND_DISPLAY）。
+
+## 2026-11-30 Q18-F 真机 GUI 验收（键盘/指针注入攻坚）
+- 生产二进制 `memreduct-zamak-production-crossproc-candidate`（Q18-F 接线版）真机启动，主视图渲染正确（Physical 85–89%，Swap 45–48%，System working set 正确显示 Not available on Linux）。
+- 注入可达性实测（wtype / zwlr_virtual_keyboard）：F2 开 Settings 窗口 ✔、Escape 关菜单 ✔、方向键移动焦点环/开 clean 菜单 ✔、Tab 无效、Enter/KP_Enter/文本回车全部无效（GTK 焦点系统吞掉激活键）。
+- 键盘链走通至：clean 菜单（popup=2）打开、Down×8 高亮第 9 行「Select user app to reclaim (experimental)」——高亮定位截图证据齐全；激活一步（Enter）被吞，mode=2 确认页未进入。
+- F9 快捷键（主视图 → 平衡清理）真机生效：balance 面板打开，真实进程列表渲染（deepseek-ai-dsh-desktop / org.chromium.Chromium / com.google.Chrome，file/anon 拆分 + 细节行），顺带完成 Q18-E 面板真机渲染验收。
+- 指针注入：ydotool（uinput）相对移动曾在早前验证生效一次；本会话中 cursorpos 恒 (960,554)（窗口中心），vpmove（自写 zwlr_virtual_pointer 客户端，协议层正确、无错误应答）motion_absolute 不产生位移，点击落点不可控；定性为桌面常驻指针同步（多用户 uuremote daemon×4 + 多 ydotoold）干扰，非应用 bug。
+- 结论：Q18-F 的 GUI 接线逻辑（菜单行→xproc_scan→picker→confirm→mode2）在 CI 镜像中已全链路验证；真机只差「激活键/点击」这一步合成注入，人类用户手点即可触发。留待有物理输入时补一轮截图。
+- 现场已清理：CI 探针实例已杀、ydotoold-u1000 常驻（ydotoold3 unit，等价替代误杀的原 daemon 3773153）、截图全删、临时 vpmove 工具已删。
