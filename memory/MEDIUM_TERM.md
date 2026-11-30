@@ -377,3 +377,16 @@ PR #7 的 Xvfb/XTEST + Weston run `40284909745` 两项通过，Windows native ba
 - ADR 修正覆盖：预 rename 失败保持旧目标；rename 成功后新名已可见；目录 fsync 失败为 `VISIBLE_DURABILITY_UNCERTAIN`，安全回读协调 UI；普通保存锁内重读并拒绝覆盖损坏、不可读、future schema 或不安全配置；Reset/未来 schema 降级需要不同确认和备份；XDG/HOME 根 symlink 目录以已校验 dirfd 为锚，app/叶节点 no-follow；稳定 `preferences.lock` 校验 UID/mode/nlink，释放不 unlink。
 - 推荐默认 `zh-CN + light` 仍待所有者确认。范围仍只有语言、应用主题；12 项上游简中来源差异保持 `DECISION_REQUIRED`。
 - 最新集成快照和五 PR 状态/检查链接、#4 probe 保留和 memory 冲突规则、PR #6 内存失败重绘 evidence 与拟回复已更新到 `docs/PR_INTEGRATION_READINESS.md`。当前 PR #6 thread `discussion_r4371210356` 仍 unresolved/non-outdated；现有 exact-head Xvfb 证据已核验，但本轮未回复或关闭线程。
+
+## 2026-11-30 阶段表对齐现实（以当前代码与真机证据为准）
+- 阶段表下方的「P2–P6 未开始」行已过时，实际进度：P3 核心（特权隔离回收）已由 Q16–Q18 完成并真机验证；P1/P2A/P2B/P2C 保持原状（UI 高保真像素 1:1 仍 NOT PASS，等真实 Windows 截图与 12 项简中来源差异决策）。
+- Q18 六线状态（全部远端已推）：
+  - A 容量账本（capacity_ledger + 五维预算门 refuse/throttle/allow）：完成，22 项测试。
+  - B 文件回收守卫（换入哨兵/PSI/冷页枚举）：完成；真机四轮拒绝零写入为正面证据；run_batch 最后一跳（放行分支）待平静窗补验。
+  - C gate 取证 + advise gate：完成；方案 C（翻译单元对）2026-11-27 owner 批准落地，生产候选反汇编 returns_1；NOT gate 需真机 peace-window 验证一次 advise 路线。
+  - D 产品 UI（回收选项/预算门显示/确认流）：完成，真机 Xvfb+xdotool 全链路验收（menu→picker→mode2→authorize→结果页），PAGEOUT errno 0。
+  - E 审计：完成（Q18-E-AUDIT-FINAL.md，§9 十项未达/§10 两路径）；三项 owner 决策 ①②③ 已于 2026-11-27/30 全部落地核验。
+  - F workingset GUI 接线：完成（b1910b1+64ff46c），helper 已装（sha256 一致），真机验收闭环。
+- 集成：q18/full-integration（64ff46c + b 线合并 + 8ac496a installer SOH 修复）→ Draft PR #15。安装器曾带 0x01 字节致 workingset 协议检查恒失败，已修复并补测试夹具。
+- 待办排序：PR #15 复审/合并 → 脱敏（§9 #8）→ run_batch 平静窗补验 → P4（设置持久化 F-04 / 自动模式 F-05 默认关）→ 托盘/SNI → PKGBUILD/release（P6）。
+- MEDIUM_TERM 阶段表原行保留作历史，不再更新；后续进度以本节与 SHORT_TERM 为准。
