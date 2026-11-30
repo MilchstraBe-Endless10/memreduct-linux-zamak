@@ -32,6 +32,15 @@ void mr_pol_config_default(struct mr_pol_config *out)
     out->max_request_bytes = 256ull * MIB;
     out->cold_fraction_centi = 2500;   /* ask about at most 25% of inactive */
     out->refault_budget_centi = 1000;  /* >10% refaulted/file = hot scope */
+    /* Q18-B. The baseline stop is the live lesson from t6: a run started at
+     * PSI 7.32 and its own writes carried the peak to 12.89 - on an already
+     * busy machine that is degradation, not "zero harm", so the honest
+     * baseline answer is not to start. The peak band keeps that measured
+     * excursion (+5.6pp) inside the tolerable range while stopping the
+     * pattern that would repeat it worse. */
+    out->psi_baseline_centi = 1500;    /* 15.00% some-stall: do not start here */
+    out->psi_peak_rise_centi = 800;    /* peak over round start >= +8pp: stop */
+    out->refault_penalty_centi = 5000; /* full 50% discount at 100% refault ratio */
 }
 
 void mr_pol_state_init(struct mr_pol_state *state)
@@ -95,26 +104,44 @@ static int scope_is_candidate(const struct mr_pol_config *config,
     return 1;
 }
 
-/* Pick the enrolled scope with the most inactive file pages. Largest first
- * because one round issues one batch at a time: the biggest cold source gives
- * the most information per stop-decision. Ties break toward the lower index so
- * the choice is deterministic. */
+/* Pick the enrolled scope with the best cold score. The score is the scope's
+ * cold estimate (inactive file) discounted by its own refault history: a scope
+ * whose workingset_refault_file is large relative to its file charge has
+ * already shown that what looks cold on its inactive list comes straight back,
+ * so its "cold" pages are worth less - down to half credit at the penalty
+ * cap. Choosing by raw inactive_file alone was the Q14 shape and it ranked a
+ * refaulting 70 MiB scope above a quiet 60 MiB one; the discount is what makes
+ * "cold" mean measured-cold instead of list-labeled-cold. Ties and
+ * refault-free scopes keep the old largest-first order, so the Q14 pin
+ * (largest cold source wins, all else equal) still holds. */
 static int64_t pick_scope(const struct mr_pol_config *config,
                           const struct mr_pol_scope *scopes, uint32_t count,
                           const struct mr_pol_evidence *evidence,
                           uint64_t *cold_out)
 {
     int64_t best = -1;
-    uint64_t best_cold = 0;
+    uint64_t best_score = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint64_t cold = 0;
         if (!scope_is_candidate(config, &scopes[i], evidence, &cold)) continue;
-        if (best < 0 || cold > best_cold) {
+        uint64_t score = cold;
+        if (config->refault_penalty_centi > 0 && scopes[i].file_bytes > 0) {
+            uint64_t ratio_num = scopes[i].refault_file;
+            uint64_t ratio_den = scopes[i].file_bytes;
+            if (ratio_num > ratio_den) ratio_num = ratio_den; /* cap at 1.0 */
+            uint64_t discount = percent_of(ratio_num,
+                                           config->refault_penalty_centi);
+            uint64_t penalty = percent_of(cold, 10000u);
+            if (discount < penalty) penalty = discount;
+            if (penalty > score) penalty = score;
+            score = cold - penalty;
+        }
+        if (best < 0 || score > best_score) {
             best = (int64_t)i;
-            best_cold = cold;
+            best_score = score;
         }
     }
-    if (best >= 0) *cold_out = best_cold;
+    if (best >= 0 && cold_out != NULL) *cold_out = scopes[best].inactive_file;
     return best;
 }
 
@@ -197,7 +224,46 @@ int mr_pol_begin(const struct mr_pol_config *config,
     out->stop = MR_POL_STOP_NONE;
     out->verdict = MR_POL_VERDICT_IDLE;
 
+    /* The user's cancel outranks everything, including missing telemetry: a
+     * refusal to act on bad telemetry still respects "stop", but continuing
+     * after an explicit cancel never does. Q18-B gave this stop a real branch
+     * here; before, only its name existed. */
+    if (evidence != NULL && evidence->cancelled != 0) {
+        out->verdict = MR_POL_VERDICT_IDLE;
+        out->stop = MR_POL_STOP_CANCELLED;
+        state->running = 0;
+        return 0;
+    }
+
+    /* Swap-IN is the machine pulling pages back from swap right now. Taking
+     * more away during swap-in competes directly with the I/O the user is
+     * already paying for, and the pages we drop would likely be the next ones
+     * pulled. This is an I/O-activity stop, not a pressure reading: it fires
+     * on evidence of incoming page traffic even when PSI looks calm. */
+    if (evidence != NULL && evidence->swapin_pages > 0) {
+        out->verdict = MR_POL_VERDICT_IDLE;
+        out->stop = MR_POL_STOP_SWAPPING;
+        state->running = 0;
+        return 0;
+    }
+
     if (!preconditions_met(config, evidence, out)) return 0;
+
+    /* Q18-B, the explicit rule the instruction demands: high PSI is never a
+     * licence to increase force. At or above the baseline ceiling the policy
+     * does not start at all - it reduces to doing nothing, by definition the
+     * minimum. The trigger precondition (psi_trigger_centi) asks for pressure
+     * to justify acting; the baseline ceiling answers the opposite direction:
+     * past this line the pressure itself is the problem and our writes would
+     * add to it (measured on this host: starting at 7.32, our own batch drove
+     * the peak to 12.89). Only down, never up. */
+    if (config->psi_baseline_centi > 0 &&
+        evidence->psi_some_centi >= config->psi_baseline_centi) {
+        out->verdict = MR_POL_VERDICT_IDLE;
+        out->stop = MR_POL_STOP_PRESSURE_BASELINE;
+        state->running = 0;
+        return 0;
+    }
 
     /* Per-process round spacing. Not the per-scope cooldown: this is the one
      * that stops a caller from looping the whole policy. */
@@ -342,6 +408,137 @@ int mr_pol_continue(const struct mr_pol_config *config,
     return 1;
 }
 
+/* The Q18-B batch-to-batch check. Order matters and is deliberate: the
+ * cheapest, most irreversible reasons come first, and the Q14 checks keep
+ * their original precedence inside this list so every old stop still fires in
+ * the same cases it did before. */
+int mr_pol_continue_ex(const struct mr_pol_config *config,
+                       struct mr_pol_state *state,
+                       const struct mr_pol_evidence *evidence,
+                       const struct mr_pol_scope *scopes, uint32_t scope_count,
+                       uint64_t refaulted, uint64_t avail_after,
+                       uint32_t psi_after, uint32_t psi_peak_centi,
+                       uint64_t swapin_pages, int64_t observed_gain_bytes,
+                       struct mr_pol_decision *out)
+{
+    if (config == NULL || state == NULL || out == NULL) return 0;
+    memset(out, 0, sizeof(*out));
+    out->scope_index = -1;
+    out->stop = MR_POL_STOP_NONE;
+    out->verdict = MR_POL_VERDICT_IDLE;
+
+    /* The user outranks the machine. An explicit cancel ends the round before
+     * any of the telemetry reasons are even evaluated. */
+    if (evidence != NULL && evidence->cancelled != 0) {
+        out->stop = MR_POL_STOP_CANCELLED;
+        state->running = 0;
+        return 0;
+    }
+
+    /* Missing telemetry. A guard that cannot see must not act; this is the
+     * same refusal mr_pol_continue makes, kept at the same precedence. */
+    if (evidence == NULL) {
+        out->verdict = MR_POL_VERDICT_UNKNOWN;
+        out->stop = MR_POL_STOP_TELEMETRY_MISSING;
+        state->running = 0;
+        return 0;
+    }
+
+    /* Swap-in during the round. Pages flowing back in while we are taking
+     * more away means the machine is fighting itself; our next write would
+     * add a third competitor for the same I/O. */
+    if (swapin_pages > 0) {
+        out->stop = MR_POL_STOP_SWAPPING;
+        state->running = 0;
+        return 0;
+    }
+
+    /* Q18-B peak rule, the direct answer to the t6 measurement (PSI 7.32 ->
+     * 12.89 inside one batch window). The between-batch AVERAGE can look
+     * stable while individual writes spike the machine; only the peak sees
+     * that. The threshold is configurable (psi_peak_rise_centi over the
+     * round's own start reading) and it is one-directional by construction:
+     * exceeding it stops the run, and no pressure reading anywhere in this
+     * file ever widens the request, the batch count, or the budget. High
+     * pressure only ever reduces what we do, never increases it. */
+    if (config->psi_peak_rise_centi > 0 &&
+        psi_peak_centi >= state->psi_at_start &&
+        psi_peak_centi - state->psi_at_start >= config->psi_peak_rise_centi) {
+        out->stop = MR_POL_STOP_PRESSURE_PEAK;
+        state->running = 0;
+        return 0;
+    }
+
+    /* No marginal benefit. A full batch that leaves the machine with nothing
+     * measurable to show has answered the question "is there more where that
+     * came from" - no. Continuing would only generate EAGAINs, heat, and the
+     * appearance of progress. The zero-write controls measured on this host
+     * drift +14..+260 MiB on their own, so this deliberately requires the
+     * scoped delta, not the whole-machine available reading, to say "nothing
+     * came back". A negative gain (the machine ended up fuller) stops for the
+     * same reason with the same name. */
+    if (observed_gain_bytes <= 0 && state->batches_issued > 0) {
+        out->stop = MR_POL_STOP_NO_GAIN;
+        state->running = 0;
+        return 0;
+    }
+
+    /* Everything below this line is the Q14 continue contract, unchanged:
+     * target, refault, worsening average pressure, ceilings, next target. */
+    uint64_t high = percent_of(evidence->mem_total, config->high_water_centi);
+    out->water_mark_bytes = high;
+    if (high != 0 && avail_after >= high) {
+        out->stop = MR_POL_STOP_TARGET_MET;
+        state->running = 0;
+        return 0;
+    }
+
+    if (refaulted > 0) {
+        out->stop = MR_POL_STOP_REFAULT;
+        state->running = 0;
+        return 0;
+    }
+
+    if (psi_after >= config->psi_worse_centi || psi_after > state->psi_at_start) {
+        out->stop = MR_POL_STOP_PRESSURE_WORSE;
+        state->running = 0;
+        return 0;
+    }
+
+    if (state->batches_issued >= config->max_batches) {
+        out->stop = MR_POL_STOP_BUDGET_SPENT;
+        state->running = 0;
+        return 0;
+    }
+    if (state->requested_this_round >= config->max_request_bytes) {
+        out->stop = MR_POL_STOP_BUDGET_SPENT;
+        state->running = 0;
+        return 0;
+    }
+
+    uint64_t cold = 0;
+    int64_t index = pick_scope(config, scopes, scope_count, evidence, &cold);
+    if (index < 0) {
+        out->stop = MR_POL_STOP_NO_TARGET;
+        state->running = 0;
+        return 0;
+    }
+
+    uint64_t request = request_for(config, state, cold);
+    if (request == 0) {
+        out->stop = MR_POL_STOP_BUDGET_SPENT;
+        state->running = 0;
+        return 0;
+    }
+
+    out->verdict = MR_POL_VERDICT_RECLAIM;
+    out->scope_index = index;
+    out->request_bytes = request;
+    out->cold_file_bytes = cold;
+    out->anon_bytes = scopes[index].anon_bytes;
+    return 1;
+}
+
 void mr_pol_cool_scope(struct mr_pol_scope *scope, uint64_t now_ms,
                        uint64_t cooldown_ms)
 {
@@ -385,6 +582,10 @@ const char *mr_pol_stop_name(int64_t stop)
     case MR_POL_STOP_NO_TRIGGER: return "no_trigger";
     case MR_POL_STOP_BUDGET_SPENT: return "budget_spent";
     case MR_POL_STOP_NO_TARGET: return "no_target";
+    case MR_POL_STOP_PRESSURE_BASELINE: return "pressure_baseline";
+    case MR_POL_STOP_PRESSURE_PEAK: return "pressure_peak";
+    case MR_POL_STOP_SWAPPING: return "swapping";
+    case MR_POL_STOP_NO_GAIN: return "no_gain";
     default: return "invalid";
     }
 }

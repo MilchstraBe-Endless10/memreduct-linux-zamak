@@ -56,6 +56,10 @@ class Scope(ctypes.Structure):
 
 
 class Evidence(ctypes.Structure):
+    """Mirror of struct mr_pol_evidence. Q18-B grew it (swapin_pages,
+    cancelled); a short mirror would let the C side write past the Python
+    buffer and corrupt the stack - the segfault this once caused."""
+
     _fields_ = [
         ("now_ms", ctypes.c_uint64),
         ("mem_total", ctypes.c_uint64),
@@ -63,10 +67,15 @@ class Evidence(ctypes.Structure):
         ("psi_some_centi", ctypes.c_uint32),
         ("pressure_seen_ms", ctypes.c_uint64),
         ("since_last_run_ms", ctypes.c_uint64),
+        ("swapin_pages", ctypes.c_uint64),
+        ("cancelled", ctypes.c_int32),
     ]
 
 
 class Config(ctypes.Structure):
+    """Mirror of struct mr_pol_config. Q18-B added the three calibration
+    knobs (psi_baseline, psi_peak_rise, refault_penalty)."""
+
     _fields_ = [
         ("low_water_centi", ctypes.c_uint32),
         ("high_water_centi", ctypes.c_uint32),
@@ -79,6 +88,9 @@ class Config(ctypes.Structure):
         ("max_request_bytes", ctypes.c_uint64),
         ("cold_fraction_centi", ctypes.c_uint32),
         ("refault_budget_centi", ctypes.c_uint32),
+        ("psi_baseline_centi", ctypes.c_uint32),
+        ("psi_peak_rise_centi", ctypes.c_uint32),
+        ("refault_penalty_centi", ctypes.c_uint32),
     ]
 
 
@@ -516,7 +528,7 @@ class PolicyTest(unittest.TestCase):
     # ---- names --------------------------------------------------------
 
     def test_every_stop_has_a_stable_name(self):
-        names = [self.lib.mr_pol_stop_name(v).decode() for v in range(0, 11)]
+        names = [self.lib.mr_pol_stop_name(v).decode() for v in range(0, 15)]
         self.assertEqual(len(set(names)), len(names),
                          "two stops sharing a name would be unreportable")
         self.assertIn("invalid", names)

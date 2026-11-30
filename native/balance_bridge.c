@@ -1330,6 +1330,25 @@ static int64_t policy_dwell_override = -1;
  * — the fixture chooses values, the policy still decides with its own rules. */
 static int64_t policy_mem_total_override = -1;
 static int64_t policy_mem_available_override = -1;
+/* Q18-B fixture pins, same shape as the PSI/memory ones: -1 means "read the
+ * host" (for swapin) or 0 (for cancel, which has no host reader yet). The
+ * fixture chooses values, the policy still decides with its own rules; the
+ * production binary never calls these setters. */
+static int32_t policy_cancel_override = 0;
+static int64_t policy_swapin_override = -1;
+/* The highest PSI seen anywhere in the open round: the start reading, every
+ * between-batch sample, and each continue check's own sample. The t6 live run
+ * (average 7.32, peak 12.89 inside one batch window) is why this exists - the
+ * average can sit still while a single write spikes the machine, and only the
+ * peak sees that. Reset when a round opens. */
+static uint32_t policy_read_psi_centi(void);
+static uint32_t policy_round_peak_centi;
+static uint32_t policy_round_psi_peak(void)
+{
+    uint32_t live = policy_read_psi_centi();
+    if (live > policy_round_peak_centi) policy_round_peak_centi = live;
+    return policy_round_peak_centi;
+}
 
 /* The scratch arrays a decision is computed from. Sized like the enrolled list
  * so a fixture with many scopes still fits. */
@@ -1522,6 +1541,41 @@ static uint64_t policy_read_mem_total(void)
     return value;
 }
 
+/* Whole-machine pswpin, cumulative, from /proc/vmstat. The DELTA between two
+ * calls is what the policy consumes; a single reading is meaningless. Returns
+ * -1 when vmstat is unreadable, which the caller reports as "no swap-in
+ * observed" rather than inventing activity - a missing counter must never
+ * look like swap traffic. */
+static int64_t policy_read_pswpin(void)
+{
+    FILE *f = fopen("/proc/vmstat", "r");
+    if (f == NULL) return -1;
+    char key[32];
+    long long val = 0;
+    int64_t cur = -1;
+    while (fscanf(f, "%31s %lld", key, &val) == 2) {
+        if (strcmp(key, "pswpin") == 0) { cur = (int64_t)val; break; }
+    }
+    (void)fclose(f);
+    return cur;
+}
+
+/* Delta since the previous call, mirroring mr_pressure_swap_delta()'s
+ * zero-on-first-sample shape so both directions of page traffic get the same
+ * windowing. -1 from the reader (no vmstat) maps to 0: no evidence of swap-in,
+ * which is the honest reading, never a fabricated one. */
+static uint64_t policy_swapin_delta(void)
+{
+    static int64_t last = -1;
+    int64_t cur = policy_read_pswpin();
+    if (cur < 0) return 0;
+    if (last < 0) { last = cur; return 0; }
+    if (cur < last) { last = cur; return 0; }  /* counter reset: treat as fresh */
+    int64_t d = cur - last;
+    last = cur;
+    return (uint64_t)d;
+}
+
 /* Build the evidence struct from the live machine, then let a fixture override
  * the two fields that cannot be produced on demand (clock and pressure). */
 static void policy_fill_evidence(struct mr_pol_evidence *out)
@@ -1536,6 +1590,17 @@ static void policy_fill_evidence(struct mr_pol_evidence *out)
         : mr_mem_available_bytes();
     out->mem_available = avail > 0 ? (uint64_t)avail : 0;
     out->psi_some_centi = policy_read_psi_centi();
+    /* Q18-B: swap-in delta since the previous evidence fill. The pin IS the
+     * delta the policy should see; without one the host reader is sampled,
+     * zeroed on its first call like every other delta window here. */
+    if (policy_swapin_override >= 0)
+        out->swapin_pages = (uint64_t)policy_swapin_override;
+    else
+        out->swapin_pages = policy_swapin_delta();
+    /* Cancellation has no host reader (the flag lives in the caller's UI);
+     * the fixture pins it, and a later integration step wires the bridge's
+     * own cancel flag here. Zero means "no cancel seen", never "impossible". */
+    out->cancelled = policy_cancel_override;
     if (policy_dwell_override >= 0) {
         out->pressure_seen_ms = (uint64_t)policy_dwell_override;
     } else {
@@ -1590,6 +1655,10 @@ int64_t mr_bal_bridge_policy_plan(void)
     policy_batches_issued = 0;
     policy_observed_bytes = 0;
     policy_round_open = 1;
+    /* Q18-B: a new round resets the peak tracker so the peak-band stop in
+     * continue_ex judges THIS round's writes against THIS round's start, not
+     * against whatever an earlier round spiked. */
+    policy_round_peak_centi = policy_read_psi_centi();
 
     struct mr_pol_evidence evidence;
     policy_fill_evidence(&evidence);
@@ -1669,11 +1738,20 @@ int64_t mr_bal_bridge_policy_continue(void)
     int64_t avail = mr_mem_available_bytes();
     uint64_t avail_after = avail > 0 ? (uint64_t)avail : 0;
     uint32_t psi_after = policy_read_psi_centi();
+    /* Q18-B transcript inputs. The peak is tracked across the whole round in
+     * policy_decision-time (see the peak update after each batch); swap-in is
+     * a fresh delta window; the gain is what the machine actually returned,
+     * which is the observed counter the round has been accumulating. */
+    uint32_t psi_peak = policy_round_psi_peak();
+    uint64_t swapin = policy_swapin_override >= 0
+        ? (uint64_t)policy_swapin_override : policy_swapin_delta();
+    int64_t gain = policy_observed_bytes;
 
     struct mr_pol_decision decision;
-    int rc = mr_pol_continue(&policy_config, &policy_state, &evidence,
-                             policy_scopes, (uint32_t)count, refaulted,
-                             avail_after, psi_after, &decision);
+    int rc = mr_pol_continue_ex(&policy_config, &policy_state, &evidence,
+                                policy_scopes, (uint32_t)count, refaulted,
+                                avail_after, psi_after, psi_peak, swapin,
+                                gain, &decision);
 
     /* A scope that refaulted goes on cooldown, so the next round leaves the
      * healthy cache it is rebuilding alone. */
@@ -1754,6 +1832,21 @@ void mr_bal_bridge_test_set_policy_memory(int64_t total_bytes,
 {
     policy_mem_total_override = total_bytes < 0 ? -1 : total_bytes;
     policy_mem_available_override = available_bytes < 0 ? -1 : available_bytes;
+}
+
+/* Q18-B fixture pins for the new stop reasons. cancel: 0 = no cancel seen,
+ * 1 = the evidence carries an explicit user cancel. swapin: -1 = read the
+ * host, anything >= 0 is the delta the next evidence fill reports. These
+ * exist so the new stops are testable without a GUI or real page traffic,
+ * exactly like the clock/psi/memory pins before them. */
+void mr_bal_bridge_test_set_policy_cancel(int32_t cancelled)
+{
+    policy_cancel_override = cancelled != 0 ? 1 : 0;
+}
+
+void mr_bal_bridge_test_set_policy_swapin(int64_t swapin_pages)
+{
+    policy_swapin_override = swapin_pages < 0 ? -1 : swapin_pages;
 }
 
 void mr_bal_bridge_test_set_deep_telemetry(double psi_some_avg10,

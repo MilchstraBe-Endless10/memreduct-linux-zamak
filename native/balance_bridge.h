@@ -278,6 +278,14 @@ void mr_bal_bridge_test_set_policy_pressure(int64_t psi_some_centi,
 void mr_bal_bridge_test_set_policy_memory(int64_t total_bytes,
                                           int64_t available_bytes);
 
+/* Test-only (Q18-B): pin the cancel flag the policy's evidence carries.
+ * 0 = no cancel seen; 1 = an explicit user cancel. */
+void mr_bal_bridge_test_set_policy_cancel(int32_t cancelled);
+
+/* Test-only (Q18-B): pin the swap-in delta the policy's evidence carries.
+ * -1 restores the live /proc/vmstat pswpin delta. */
+void mr_bal_bridge_test_set_policy_swapin(int64_t swapin_pages);
+
 /* Test-only: pin the S4 guard's telemetry. -1 restores the live reading. */
 void mr_bal_bridge_test_set_deep_telemetry(double psi_some_avg10,
                                            int64_t swap_pages_per_call);
