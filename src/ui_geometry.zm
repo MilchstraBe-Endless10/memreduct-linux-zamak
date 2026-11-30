@@ -382,6 +382,21 @@ pub fn pulse_line_y(panel: &ui.Rect, row: i64) -> f64:
 pub fn pulse_close_rect(panel: &ui.Rect) -> ui.Rect:
     ui.rect(panel.right() - popup_inset_px() - 62.0, panel.bottom() - 24.0, 54.0, 18.0)
 
+# ---- Q18-D four-step main-button flow ------------------------------------
+# The flow panel reuses the pulse panel's footprint (same rect, more rows), so
+# there is exactly one overlay geometry to keep inside the production canvas.
+pub fn flow_row_y(panel: &ui.Rect, row: i64) -> f64:
+    panel.y + 9.0 + f64(row) * 13.0
+
+pub fn flow_primary_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 9.0, panel.bottom() - 44.0, 120.0, 18.0)
+
+pub fn flow_advanced_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 135.0, panel.bottom() - 44.0, 120.0, 18.0)
+
+pub fn flow_close_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.right() - popup_inset_px() - 62.0, panel.bottom() - 24.0, 54.0, 18.0)
+
 pub fn fit_popup_rect(view_width: f64, view_height: f64, x: f64, y: f64, w: f64, h: f64) -> ui.Rect:
     let width = min(w, max(0.0, view_width - 4.0))
     let height = min(h, max(0.0, view_height - 4.0))
