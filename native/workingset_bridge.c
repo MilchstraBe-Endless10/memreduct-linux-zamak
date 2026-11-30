@@ -592,6 +592,209 @@ int64_t mr_wsbr_enabled(void)
 }
 
 /* ---------------------------------------------------------------------------
+ * Selection snapshot — the scalar GUI contract.
+ *
+ * Zamak FFI moves scalars, so the 32-byte exe digest never crosses it. At
+ * selection time the GUI pins one pid; the bridge derives start_time, uid,
+ * the exe SHA-256 and the FNV-1a mapping digest into a static slot. At start
+ * time every field is re-derived from /proc and compared against the slot —
+ * the same fail-closed re-verification the helper performs again on its side,
+ * so a process that changed between review and confirm is refused before
+ * pkexec is ever launched.
+ * ------------------------------------------------------------------------- */
+static int64_t local_refusal; /* defined in the child-flight section below */
+
+static struct {
+    int64_t pid;
+    int64_t start_time;
+    int64_t uid;
+    uint8_t exe_digest[32];
+    uint64_t mapping_digest;
+    int valid;
+} wsbr_snapshot;
+
+void mr_wsbr_snapshot_clear(void)
+{
+    wsbr_snapshot.valid = 0;
+    wsbr_snapshot.pid = 0;
+}
+
+int64_t mr_wsbr_snapshot_select(int64_t pid)
+{
+    wsbr_snapshot.valid = 0;
+    wsbr_snapshot.pid = 0;
+    if (pid < 2) {
+        return -1;
+    }
+    /* start_time: /proc/<pid>/stat field 22. */
+    char path[WSBR_PATH_MAX];
+    char buffer[8192];
+    if (snprintf(path, sizeof(path), "%s/%lld/stat", wsbr_proc_root(),
+                 (long long)pid) >= (int)sizeof(path)) {
+        return -1;
+    }
+    if (wsbr_read_text_file(path, buffer, sizeof(buffer)) != 0) {
+        return -1;
+    }
+    /* comm may contain spaces and parentheses; scan from its last ')'. */
+    char *close_paren = strrchr(buffer, ')');
+    if (close_paren == NULL) {
+        return -1;
+    }
+    int64_t start_time = 0;
+    {
+        /* Fields after comm: state is field 3, start_time is field 22, so it
+         * is the 20th token after the closing parenthesis. */
+        char *cursor = close_paren + 1;
+        int token = 1; /* state */
+        while (*cursor == ' ' || *cursor == '\t') {
+            cursor++;
+        }
+        while (*cursor != '\0' && token < 20) {
+            if (*cursor == ' ' || *cursor == '\t') {
+                token++;
+                while (*cursor == ' ' || *cursor == '\t') {
+                    cursor++;
+                }
+                continue;
+            }
+            cursor++;
+        }
+        if (token != 20 || *cursor == '\0') {
+            return -1;
+        }
+        char *end = NULL;
+        start_time = strtoll(cursor, &end, 10);
+        if (end == cursor || start_time <= 0) {
+            return -1;
+        }
+    }
+
+    /* uid: the real uid from /proc/<pid>/status. */
+    if (snprintf(path, sizeof(path), "%s/%lld/status", wsbr_proc_root(),
+                 (long long)pid) >= (int)sizeof(path)) {
+        return -1;
+    }
+    if (wsbr_read_text_file(path, buffer, sizeof(buffer)) != 0) {
+        return -1;
+    }
+    int64_t uid = -1;
+    {
+        char *line = buffer;
+        for (;;) {
+            char *next = strchr(line, '\n');
+            if (next != NULL) {
+                *next = '\0';
+            }
+            if (strncmp(line, "Uid:", 4) == 0) {
+                char *end = NULL;
+                uid = strtoll(line + 4, &end, 10);
+                break;
+            }
+            if (next == NULL) {
+                break;
+            }
+            line = next + 1;
+        }
+    }
+    if (uid <= 0) {
+        return -1;
+    }
+
+    uint64_t mapping_digest = 0;
+    uint8_t exe_digest[32];
+    if (mr_wsbr_compute_identity(pid, exe_digest, &mapping_digest) != 0) {
+        return -1;
+    }
+
+    wsbr_snapshot.pid = pid;
+    wsbr_snapshot.start_time = start_time;
+    wsbr_snapshot.uid = uid;
+    memcpy(wsbr_snapshot.exe_digest, exe_digest, 32u);
+    wsbr_snapshot.mapping_digest = mapping_digest;
+    wsbr_snapshot.valid = 1;
+    return 0;
+}
+
+/* Scalar readers for the confirmation panel. -1 when no snapshot is pinned. */
+int64_t mr_wsbr_snapshot_pid(void)
+{
+    return wsbr_snapshot.valid ? wsbr_snapshot.pid : -1;
+}
+
+int64_t mr_wsbr_snapshot_start_time(void)
+{
+    return wsbr_snapshot.valid ? wsbr_snapshot.start_time : -1;
+}
+
+int64_t mr_wsbr_snapshot_uid(void)
+{
+    return wsbr_snapshot.valid ? wsbr_snapshot.uid : -1;
+}
+
+int64_t mr_wsbr_snapshot_mapping_digest(void)
+{
+    return wsbr_snapshot.valid ? (int64_t)wsbr_snapshot.mapping_digest : -1;
+}
+
+int64_t mr_wsbr_snapshot_start(int64_t max_bytes, int64_t max_batches,
+                               int64_t reserve_bytes)
+{
+    if (!wsbr_snapshot.valid) {
+        local_refusal = MR_WSBR_LOCAL_BAD_IDENTITY;
+        return MR_WSBR_START_BAD_REQUEST;
+    }
+    /* Re-derive everything now; the slot's values were the reviewed ones. */
+    int64_t start_time = 0;
+    {
+        char path[WSBR_PATH_MAX];
+        char buffer[8192];
+        if (snprintf(path, sizeof(path), "%s/%lld/stat", wsbr_proc_root(),
+                     (long long)wsbr_snapshot.pid) >= (int)sizeof(path) ||
+            wsbr_read_text_file(path, buffer, sizeof(buffer)) != 0) {
+            return MR_WSBR_START_BAD_REQUEST; /* gone: refuse, never spawn */
+        }
+        char *close_paren = strrchr(buffer, ')');
+        if (close_paren != NULL) {
+            char *cursor = close_paren + 1;
+            int token = 1;
+            while (*cursor == ' ' || *cursor == '\t') {
+                cursor++;
+            }
+            while (*cursor != '\0' && token < 20) {
+                if (*cursor == ' ' || *cursor == '\t') {
+                    token++;
+                    while (*cursor == ' ' || *cursor == '\t') {
+                        cursor++;
+                    }
+                    continue;
+                }
+                cursor++;
+            }
+            if (token == 20 && *cursor != '\0') {
+                char *end = NULL;
+                start_time = strtoll(cursor, &end, 10);
+            }
+        }
+    }
+    uint8_t exe_digest[32];
+    uint64_t mapping_digest = 0;
+    if (start_time != wsbr_snapshot.start_time ||
+        mr_wsbr_compute_identity(wsbr_snapshot.pid, exe_digest,
+                                 &mapping_digest) != 0 ||
+        memcmp(exe_digest, wsbr_snapshot.exe_digest, 32u) != 0 ||
+        mapping_digest != wsbr_snapshot.mapping_digest) {
+        local_refusal = MR_WSBR_LOCAL_BAD_IDENTITY;
+        return MR_WSBR_START_BAD_REQUEST;
+    }
+    return mr_wsbr_start(wsbr_snapshot.pid, wsbr_snapshot.start_time,
+                         wsbr_snapshot.uid, wsbr_snapshot.exe_digest,
+                         wsbr_snapshot.mapping_digest,
+                         wsbr_snapshot.mapping_digest,
+                         max_bytes, max_batches, reserve_bytes);
+}
+
+/* ---------------------------------------------------------------------------
  * One child in flight. The request goes to the child's stdin; the reply comes
  * back on stdout, drained without blocking so the helper never stalls on a
  * full pipe while the GUI is drawing.
@@ -610,8 +813,6 @@ static int64_t last_exit_code = -1;
 static int64_t last_signal;
 static struct mr_workingset_reply last_reply;
 static int have_reply;
-
-static int64_t local_refusal;
 
 static void wsbr_reset_last_result(void)
 {

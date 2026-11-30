@@ -145,6 +145,25 @@ int64_t mr_wsbr_poll(void);
  * not proof that authorization or helper execution had not already completed. */
 int64_t mr_wsbr_cancel(void);
 
+/* ---------------------------------------------------------------------------
+ * Selection snapshot — the scalar GUI contract.
+ *
+ * Zamak FFI moves scalars, so the 32-byte exe digest never crosses it. At
+ * selection time the GUI pins one pid; the bridge derives start_time, uid,
+ * the exe SHA-256 and the FNV-1a mapping digest into a static slot. At start
+ * time every field is re-derived from /proc and compared against the slot;
+ * any drift refuses locally (bad_identity) before pkexec is launched. -1
+ * from any reader means no valid snapshot is pinned.
+ * ------------------------------------------------------------------------- */
+void mr_wsbr_snapshot_clear(void);
+int64_t mr_wsbr_snapshot_select(int64_t pid);
+int64_t mr_wsbr_snapshot_pid(void);
+int64_t mr_wsbr_snapshot_start_time(void);
+int64_t mr_wsbr_snapshot_uid(void);
+int64_t mr_wsbr_snapshot_mapping_digest(void);
+int64_t mr_wsbr_snapshot_start(int64_t max_bytes, int64_t max_batches,
+                               int64_t reserve_bytes);
+
 /* Fields of the most recent finished run. All valid only after poll returned
  * a terminal value; before that they read 0 and must not be shown. */
 int64_t mr_wsbr_result_status(void);

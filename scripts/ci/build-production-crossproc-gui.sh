@@ -42,6 +42,7 @@ replacements = {
     '"native/gui_window_ci.c"': '"native/gui_window_prod.c"',
     '"native/production_crossproc_gate_default.c"': '"native/production_crossproc_gate_enabled.c"',
     '"native/production_advise_gate_default.c"': '"native/production_advise_gate_enabled.c"',
+    '"native/production_workingset_gate_default.c"': '"native/production_workingset_gate_enabled.c"',
 }
 for old, new in replacements.items():
     assert text.count(old) == 1, f"expected exactly one {old} entry"
@@ -59,6 +60,7 @@ PY
 cp "$work/zam.toml" "$artifact_dir/zam.toml"
 grep -q 'production_crossproc_gate_enabled.c' "$artifact_dir/zam.toml"
 grep -q 'production_advise_gate_enabled.c' "$artifact_dir/zam.toml"
+grep -q 'production_workingset_gate_enabled.c' "$artifact_dir/zam.toml"
 grep -q 'gui_runtime_prod.c' "$artifact_dir/zam.toml"
 grep -q 'async_privileged_production.c' "$artifact_dir/zam.toml"
 grep -q 'gui_window_prod.c' "$artifact_dir/zam.toml"
@@ -137,9 +139,9 @@ fi
 # the second gate.
 # ---------------------------------------------------------------------------
 if [[ "$profile" == "m0+m1-candidate" ]]; then
-  gate_spec='mr_production_clean_enabled=1,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=1'
+  gate_spec='mr_production_clean_enabled=1,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=1,mr_workingset_gui_enabled=1'
 else
-  gate_spec='mr_production_clean_enabled=0,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=1'
+  gate_spec='mr_production_clean_enabled=0,mr_xproc_capability_enabled=1,mr_crossproc_advise_enabled=1,mr_workingset_gui_enabled=1'
 fi
 bash "$root/scripts/ci/verify-gate-disassembly.sh" "$binary" "$gate_spec" \
   --output "$artifact_dir/gate-disassembly.txt" \

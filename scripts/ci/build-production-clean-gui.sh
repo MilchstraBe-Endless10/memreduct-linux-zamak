@@ -106,7 +106,7 @@ fi
 # records returns_0, which disassembly can actually prove.
 bash "$root/scripts/ci/verify-gate-disassembly.sh" \
   "$artifact_dir/memreduct-zamak-production-clean" \
-  'mr_production_clean_enabled=1,mr_xproc_capability_enabled=0,mr_crossproc_advise_enabled=0' \
+  'mr_production_clean_enabled=1,mr_xproc_capability_enabled=0,mr_crossproc_advise_enabled=0,mr_workingset_gui_enabled=0' \
   --output "$artifact_dir/gate-disassembly.txt"
 
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \

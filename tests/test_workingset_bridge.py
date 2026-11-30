@@ -714,3 +714,85 @@ class TestSourceDiscipline(BridgeTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestSnapshot(BridgeTestCase):
+    """The scalar GUI contract: pin one pid, then re-verify at start time."""
+
+    def setUp(self):
+        self.proc = self.work / 'proc-snapshot'
+        entry = self.proc / '5150'
+        entry.mkdir(parents=True, exist_ok=True)
+        maps = '0x2000-0x3000 r--p 00000000 00:00 0 \n'
+        (entry / 'maps').write_text(maps)
+        (entry / 'stat').write_text(
+            f'5150 (snap) S ' + ' '.join(['0'] * 18) + ' 98765\n')
+        (entry / 'status').write_text(
+            f'Name:\tsnap\nUid:\t{os.geteuid()}\t{os.geteuid()}\t'
+            f'{os.geteuid()}\t{os.geteuid()}\n')
+        exe_target = '/fixture/app-5150'
+        if (entry / 'exe').is_symlink() or (entry / 'exe').exists():
+            (entry / 'exe').unlink()
+        os.symlink(exe_target, entry / 'exe')
+        previous = os.environ.get(ENV_PROC_ROOT)
+        os.environ[ENV_PROC_ROOT] = str(self.proc)
+        self.addCleanup(self.restore_proc_root, previous)
+
+        for lib in (self.lib, self.lib_disabled):
+            lib.mr_wsbr_snapshot_clear.restype = None
+            lib.mr_wsbr_snapshot_select.argtypes = [ctypes.c_int64]
+            lib.mr_wsbr_snapshot_select.restype = ctypes.c_int64
+            for name in ('mr_wsbr_snapshot_pid', 'mr_wsbr_snapshot_start_time',
+                         'mr_wsbr_snapshot_uid', 'mr_wsbr_snapshot_mapping_digest',
+                         'mr_wsbr_snapshot_start'):
+                fn = getattr(lib, name)
+                fn.restype = ctypes.c_int64
+                if name == 'mr_wsbr_snapshot_start':
+                    fn.argtypes = [ctypes.c_int64] * 3
+        self.lib.mr_wsbr_local_refusal.restype = ctypes.c_int64
+
+    def restore_proc_root(self, previous):
+        if previous is None:
+            os.environ.pop(ENV_PROC_ROOT, None)
+        else:
+            os.environ[ENV_PROC_ROOT] = previous
+
+    def test_select_pins_identity_scalars(self):
+        self.assertEqual(self.lib.mr_wsbr_snapshot_select(5150), 0)
+        self.assertEqual(self.lib.mr_wsbr_snapshot_pid(), 5150)
+        self.assertEqual(self.lib.mr_wsbr_snapshot_start_time(), 98765)
+        self.assertEqual(self.lib.mr_wsbr_snapshot_uid(), os.geteuid())
+        expected = python_mapping_digest('0x2000-0x3000 r--p 00000000 00:00 0 \n')
+        self.assertEqual(self.lib.mr_wsbr_snapshot_mapping_digest(), expected)
+
+    def test_select_refuses_missing_process(self):
+        self.assertEqual(self.lib.mr_wsbr_snapshot_select(5151), -1)
+        self.assertEqual(self.lib.mr_wsbr_snapshot_pid(), -1)
+
+    def test_clear_invalidates_readers(self):
+        self.lib.mr_wsbr_snapshot_clear()
+        self.assertEqual(self.lib.mr_wsbr_snapshot_pid(), -1)
+        self.assertEqual(self.lib.mr_wsbr_snapshot_start_time(), -1)
+
+    def test_start_without_snapshot_refuses(self):
+        self.lib.mr_wsbr_snapshot_clear()
+        rc = self.lib.mr_wsbr_snapshot_start(1024 * 1024, 2, 0)
+        self.assertEqual(rc, WSBR_START_BAD_REQUEST)
+        self.assertEqual(self.lib.mr_wsbr_local_refusal(), 6)  # BAD_IDENTITY
+
+    def test_start_with_drifted_identity_refuses(self):
+        self.lib.mr_wsbr_snapshot_select(5150)
+        # The process re-maps between selection and confirm.
+        (self.proc / '5150' / 'maps').write_text(
+            '0x2000-0x4000 r--p 00000000 00:00 0 \n')
+        rc = self.lib.mr_wsbr_snapshot_start(1024 * 1024, 2, 0)
+        self.assertEqual(rc, WSBR_START_BAD_REQUEST)
+        self.assertEqual(self.lib.mr_wsbr_local_refusal(), 6)
+
+    def test_start_with_gone_process_refuses(self):
+        self.lib.mr_wsbr_snapshot_select(5150)
+        # Remove the whole proc entry.
+        import shutil
+        shutil.rmtree(self.proc / '5150')
+        rc = self.lib.mr_wsbr_snapshot_start(1024 * 1024, 2, 0)
+        self.assertEqual(rc, WSBR_START_BAD_REQUEST)
