@@ -116,3 +116,18 @@ t+300 avail +321.82 MiB（PSI→2.90）、zram compr **-31.19 MiB**（外部
   Q18-B-REALMACHINE-RUN-LOG.md）。
 - 全量回归：25 模块 524 tests 全部 OK（skipped=10、expected
   failures=1），本轮 test_balance_exec 未再触发 shutdown-GC 段错误。
+
+### 第四轮（2026-11-30 13:10–13:25，平静窗）
+
+机器第一次满足「平静窗」预条件（启动时 PSI some 3.45、非换入高峰）。策略链完整走完 7 个 scope
+enroll（openbot/chromium×3/chrome/hifox/kiro），随后 **refuse stop=no_trigger verdict=idle**——
+所有 scope skip reason 均为 candidate（够格但无触发条件），零写入。这是第四种、也是迄今最安静的
+拒绝：机器平静到没有值得回收的触发点时，产品选择不动。
+
+settled 观测（t+300，对 t0）：avail +429.05 MiB；30 秒零写对照漂移 +235.10 MiB——
+净观测增益须按「+429 − 235」口径读，且本轮零产品写入，增益全部来自系统自身行为。
+
+四轮汇总：swapping×2 / no_target+anon_bound×1 / no_trigger×1 —— 四次拒绝四个不同枚举，
+全部是策略自身的判定，run_batch 最后跳至今未真实执行的原因始终一致：**触发条件与安全条件
+从未同时满足**。这正是 file-first 契约的设计行为（宁可不动），也是 §9 未达项「真机触发证据」
+的现状：守卫侧证据已四次落盘，执行侧证据仍缺一个「有冷页 + 机器平静」同时成立的窗口。
