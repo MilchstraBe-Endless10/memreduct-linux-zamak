@@ -35,6 +35,11 @@ xproc_policy_source='packaging/polkit-1/actions/io.github.milchstrasse_endless10
 xproc_helper_target='/usr/libexec/memreduct-zamak-crossproc-helper'
 xproc_policy_target='/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy'
 xproc_action_id='io.github.milchstrasse_endless10.memreduct.zamak.crossproc'
+# Q18-F workingset helper. It reuses the crossproc Polkit action, so no new
+# policy file is installed; the bridge scans the binary itself for the exact
+# protocol marker before it is ever launched.
+ws_helper_source='artifacts/p3c-crossproc/memreduct-zamak-workingset-helper'
+ws_helper_target='/usr/local/bin/memreduct-zamak-workingset-helper'
 [[ -f "$helper_source" ]] || { echo 'First run: bash scripts/build-arch.sh' >&2; exit 1; }
 [[ -f "$policy_source" ]] || { echo "Missing Polkit action definition: $policy_source" >&2; exit 1; }
 # The cross-process helper is optional at install time: a user who only wants
@@ -106,6 +111,24 @@ if ((have_xproc)); then
             exit 1
         fi
         echo 'Crossproc helper is not an executable regular file; refusing to install it.' >&2
+        exit 1
+    }
+
+    expected_ws_protocol="$(sed -nE 's/^#define MR_WORKINGSET_PROTOCOL_VERSION ([0-9]+)$//p' native/workingset_helper.h)"
+    [[ "$expected_ws_protocol" =~ ^[0-9]+$ ]] || {
+        echo 'Could not read the expected Workingset helper protocol version.' >&2
+        exit 1
+    }
+    grep -q "MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};" "$xproc_helper_source" || {
+        echo 'Workingset helper binary does not carry the expected protocol marker; refusing to install it.' >&2
+        exit 1
+    }
+    [[ -f "$ws_helper_source" && ! -L "$ws_helper_source" && -x "$ws_helper_source" ]] || {
+        if ((candidate_mode)); then
+            echo 'M0+M1 candidate requires an executable Workingset helper binary (run scripts/ci/build-production-crossproc-gui.sh first).' >&2
+            exit 1
+        fi
+        echo 'Workingset helper is not an executable regular file; refusing to install it.' >&2
         exit 1
     }
     helper_protocol_marker="MR_XPROC_PROTOCOL_ABI=$expected_xproc_protocol;"
@@ -217,6 +240,13 @@ if ((have_xproc)); then
     install -m 0755 -D "$stage/memreduct-zamak-crossproc-helper" "$xproc_helper_target"
     install -m 0644 -D "$stage/memreduct-zamak-crossproc.policy" \
         "$xproc_policy_target"
+fi
+
+if ((have_xproc)); then
+    install -m 0755 -D "$ws_helper_source" "$stage/memreduct-zamak-workingset-helper"
+    chown 0:0 "$stage/memreduct-zamak-workingset-helper"
+    chmod 0755 "$stage/memreduct-zamak-workingset-helper"
+    install -m 0755 -D "$stage/memreduct-zamak-workingset-helper" "$ws_helper_target"
 fi
 
 # Re-assert ownership/permissions on the installed helpers: install(1) is not a

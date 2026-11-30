@@ -235,6 +235,22 @@ pidfd hook 补 `use_errno=True` 让 `set_errno(ESRCH)` 能传进 C。
 - `native/workingset_main.c`：单请求入口（argv 固定形状、stdin 读定长结构、跑完即退）。
 - `tests/test_workingset_helper.py`：35 项（ABI 尺寸守卫 + 夹具化全路径覆盖）。
 - `scripts/ci/build-production-crossproc-gui.sh`：helper staging 编译与 sha256 记录接线。
+- `native/workingset_bridge.c/.h`（Q18-F，2026-11-30）：无特权 GUI 桥，镜像
+  async_crossproc 的形状（单飞、不重试、O_NOFOLLOW 信任路径检查），协议换成
+  二进制结构 stdin/stdout；桥独立重算 exe SHA-256 与 FNV-1a 映射摘要（与
+  helper 的 TOCTOU 第4/5步形成三方独立实现，漂移即 fail-closed）。
+- `production_workingset_gate_{default,enabled}.c`（Q18-F）：第四个翻译单元
+  能力门 `mr_workingset_gui_enabled`，默认构建恒 0，crossproc 生产脚本换装
+  enabled 版并经反汇编判定 PASS。
+- `src/main.zm`（Q18-F）：确认面板第三模式按钮「经 helper 的 PAGEOUT」，仅在
+  桥已编译且 preflight 通过时可选；选择时钉快照、启动时重验；poll/cancel/
+  结果页按模式路由；结果页展示 helper 自己的 MemAvailable/PSI 前后对与
+  压力门判定，并保留「建议量不等于释放量」的诚实行。
+- `scripts/install-arch.sh`（Q18-F）：登记 workingset helper 的安装目标
+  （/usr/local/bin）与协议 marker 检查（拒绝安装不匹配协议的二进制）——
+  安装器代码已就位，真实安装仍需 owner 逐项批准后由用户执行。
+- `tests/test_workingset_bridge.py`：41 项（摘要三方一致性、信任链、启动
+  校验、snapshot 选择/漂移拒绝、夹具 pkexec 端到端、源码纪律）。
 - 本文状态行与 §10/§11 更新。
 
 仍未做（每一项都需要 owner 单独批准，见 §9）：
