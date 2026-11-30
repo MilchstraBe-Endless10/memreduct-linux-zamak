@@ -114,7 +114,7 @@ if ((have_xproc)); then
         exit 1
     }
 
-    expected_ws_protocol="$(sed -nE 's/^#define MR_WORKINGSET_PROTOCOL_VERSION ([0-9]+)$//p' native/workingset_helper.h)"
+    expected_ws_protocol="$(sed -nE 's/^#define MR_WORKINGSET_PROTOCOL_VERSION ([0-9]+)$/\1/p' native/workingset_helper.h)"
     [[ "$expected_ws_protocol" =~ ^[0-9]+$ ]] || {
         echo 'Could not read the expected Workingset helper protocol version.' >&2
         exit 1

@@ -1879,6 +1879,10 @@ class InstallSurfaceTest(unittest.TestCase):
         shutil.copy2(os.path.join(ROOT, "scripts", "install-arch.sh"),
                      os.path.join(root, "scripts", "install-arch.sh"))
         shutil.copy2(HELPER_H, os.path.join(native_dir, "crossproc_helper.h"))
+        # install-arch.sh reads the workingset protocol version from this
+        # header during the same preflight; the fixture repo needs it too.
+        shutil.copy2(os.path.join(ROOT, "native", "workingset_helper.h"),
+                     os.path.join(native_dir, "workingset_helper.h"))
         policy_dir = os.path.join(root, "packaging", "polkit-1", "actions")
         os.makedirs(policy_dir, exist_ok=True)
         for policy in (POLICY, PAGE_CACHE_POLICY):
@@ -1886,9 +1890,28 @@ class InstallSurfaceTest(unittest.TestCase):
         for name in ("memreduct-zamak-helper",):
             with open(os.path.join(root, "build", name), "wb") as handle:
                 handle.write(b"preflight fixture; never executed\n")
+        # The installer reads the workingset helper from its artifact path.
+        os.makedirs(os.path.join(root, "artifacts", "p3c-crossproc"), exist_ok=True)
+        with open(os.path.join(root, "artifacts", "p3c-crossproc",
+                               "memreduct-zamak-workingset-helper"), "wb") as handle:
+            handle.write(b"preflight fixture; never executed\n")
+        os.chmod(os.path.join(root, "artifacts", "p3c-crossproc",
+                              "memreduct-zamak-workingset-helper"), 0o755)
         helper = os.path.join(root, "build", "memreduct-zamak-crossproc-helper")
+        # The installer also checks that the crossproc helper advertises the
+        # workingset protocol; derive the expected value from the real header
+        # instead of hardcoding it.
+        ws_header = os.path.join(ROOT, "native", "workingset_helper.h")
+        ws_version = ""
+        with open(ws_header, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("#define MR_WORKINGSET_PROTOCOL_VERSION "):
+                    ws_version = line.split()[-1].strip()
+                    break
+        self.assertRegex(ws_version, r"^[0-9]+$")
         with open(helper, "w", encoding="utf-8") as handle:
             handle.write(f"#!/bin/sh\n# MR_XPROC_PROTOCOL_ABI={helper_version};\n")
+            handle.write(f"# MR_WORKINGSET_PROTOCOL_ABI={ws_version};\n")
             handle.write("exit 0\n")
         os.chmod(helper, 0o755)
 
