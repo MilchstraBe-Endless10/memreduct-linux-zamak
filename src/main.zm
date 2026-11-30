@@ -2738,8 +2738,7 @@ fn pulse_headline(zh: bool, settled: i64) -> string:
     # Q18 wording: under 64 MiB the run did not observe a usable gain, and says
     # that instead of dressing the number up or flattening it to zero.
     if settled < PULSE_NOTHING_RECLAIMABLE:
-        return label(zh, "No obvious available-memory gain observed this round.",
-            "本轮未观察到明显可用内存增量。")
+        return label(zh, "No measurable gain this round.", "本轮未观察到明显可用内存增量。")
     label(zh, "Steady gain 30 s later: ", "30 秒后稳态净增：") + pulse_gain_text(settled)
 
 # The four-way outcome class (Q18-D): a headline word the panel can carry next
