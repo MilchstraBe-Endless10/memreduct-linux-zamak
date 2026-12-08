@@ -37,8 +37,10 @@ xproc_policy_target='/usr/share/polkit-1/actions/io.github.milchstrasse_endless1
 xproc_action_id='io.github.milchstrasse_endless10.memreduct.zamak.crossproc'
 # Q18-F workingset helper. It reuses the crossproc Polkit action, so no new
 # policy file is installed; the bridge scans the binary itself for the exact
-# protocol marker before it is ever launched.
-ws_helper_source='artifacts/p3c-crossproc/memreduct-zamak-workingset-helper'
+# protocol marker before it is ever launched. Like the other two helpers it
+# is built by scripts/build-arch.sh into build/ (the production crossproc
+# script builds the same TUs and stages a copy into its artifact directory).
+ws_helper_source='build/memreduct-zamak-workingset-helper'
 ws_helper_target='/usr/local/bin/memreduct-zamak-workingset-helper'
 [[ -f "$helper_source" ]] || { echo 'First run: bash scripts/build-arch.sh' >&2; exit 1; }
 [[ -f "$policy_source" ]] || { echo "Missing Polkit action definition: $policy_source" >&2; exit 1; }
@@ -114,21 +116,23 @@ if ((have_xproc)); then
         exit 1
     }
 
+    [[ -f "$ws_helper_source" && ! -L "$ws_helper_source" && -x "$ws_helper_source" ]] || {
+        if ((candidate_mode)); then
+            echo 'M0+M1 candidate requires an executable Workingset helper binary (run scripts/build-arch.sh first).' >&2
+            exit 1
+        fi
+        echo 'Workingset helper is not an executable regular file; refusing to install it.' >&2
+        exit 1
+    }
     expected_ws_protocol="$(sed -nE 's/^#define MR_WORKINGSET_PROTOCOL_VERSION ([0-9]+)$/\1/p' native/workingset_helper.h)"
     [[ "$expected_ws_protocol" =~ ^[0-9]+$ ]] || {
         echo 'Could not read the expected Workingset helper protocol version.' >&2
         exit 1
     }
-    grep -q "MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};" "$xproc_helper_source" || {
+    # The marker must be in the WORKINGSET helper (the binary that gets scanned
+    # at run time by the GUI preflight), not in the crossproc helper.
+    grep -aFq -- "MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};" "$ws_helper_source" || {
         echo 'Workingset helper binary does not carry the expected protocol marker; refusing to install it.' >&2
-        exit 1
-    }
-    [[ -f "$ws_helper_source" && ! -L "$ws_helper_source" && -x "$ws_helper_source" ]] || {
-        if ((candidate_mode)); then
-            echo 'M0+M1 candidate requires an executable Workingset helper binary (run scripts/ci/build-production-crossproc-gui.sh first).' >&2
-            exit 1
-        fi
-        echo 'Workingset helper is not an executable regular file; refusing to install it.' >&2
         exit 1
     }
     helper_protocol_marker="MR_XPROC_PROTOCOL_ABI=$expected_xproc_protocol;"
@@ -184,11 +188,12 @@ verify_existing_target() {
 }
 
 if ((have_xproc)) && ((preflight_only == 0)); then
-    for directory in /usr /usr/libexec /usr/share /usr/share/polkit-1 /usr/share/polkit-1/actions; do
+    for directory in /usr /usr/libexec /usr/local/bin /usr/share /usr/share/polkit-1 /usr/share/polkit-1/actions; do
         verify_system_directory "$directory"
     done
     verify_existing_target "$xproc_helper_target" '755'
     verify_existing_target "$xproc_policy_target" '644'
+    verify_existing_target "$ws_helper_target" '755'
 fi
 
 if ((candidate_mode == 0)); then
@@ -280,8 +285,12 @@ if ((have_xproc)); then
     [[ "$xpolicy_owner" == '0:0' ]] || { echo "FAIL crossproc policy owner is $xpolicy_owner, expected 0:0" >&2; fail=1; }
     xpolicy_mode="$(stat -c '%a' "$xproc_policy_target")"
     [[ "$xpolicy_mode" == '644' ]] || { echo "FAIL crossproc policy mode is $xpolicy_mode, expected 644" >&2; fail=1; }
-    if [[ -L "$xproc_helper_target" || -L "$xproc_policy_target" ]]; then
-        echo 'FAIL crossproc helper path is a symlink' >&2; fail=1
+    wsowner="$(stat -c '%u:%g' "$ws_helper_target")"
+    [[ "$wsowner" == '0:0' ]] || { echo "FAIL workingset helper owner is $wsowner, expected 0:0" >&2; fail=1; }
+    wsmode="$(stat -c '%a' "$ws_helper_target")"
+    [[ "$wsmode" == '755' ]] || { echo "FAIL workingset helper mode is $wsmode, expected 755" >&2; fail=1; }
+    if [[ -L "$xproc_helper_target" || -L "$xproc_policy_target" || -L "$ws_helper_target" ]]; then
+        echo 'FAIL crossproc/workingset helper path is a symlink' >&2; fail=1
     fi
     if ! cmp -s "$xproc_policy_source" "$xproc_policy_target"; then
         echo 'FAIL installed cross-process policy differs from the verified source.' >&2

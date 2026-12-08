@@ -1866,7 +1866,7 @@ class InstallSurfaceTest(unittest.TestCase):
         self.assertIn("incompatible protocol", gui)
         self.assertIn("协议不兼容", gui)
 
-    def candidate_preflight(self, helper_version, gui_version=4):
+    def candidate_preflight(self, helper_version, gui_version=4, ws_marker=True):
         compiler = shutil.which("cc")
         if not compiler:
             self.skipTest("C compiler unavailable")
@@ -1890,16 +1890,9 @@ class InstallSurfaceTest(unittest.TestCase):
         for name in ("memreduct-zamak-helper",):
             with open(os.path.join(root, "build", name), "wb") as handle:
                 handle.write(b"preflight fixture; never executed\n")
-        # The installer reads the workingset helper from its artifact path.
-        os.makedirs(os.path.join(root, "artifacts", "p3c-crossproc"), exist_ok=True)
-        with open(os.path.join(root, "artifacts", "p3c-crossproc",
-                               "memreduct-zamak-workingset-helper"), "wb") as handle:
-            handle.write(b"preflight fixture; never executed\n")
-        os.chmod(os.path.join(root, "artifacts", "p3c-crossproc",
-                              "memreduct-zamak-workingset-helper"), 0o755)
-        helper = os.path.join(root, "build", "memreduct-zamak-crossproc-helper")
-        # The installer also checks that the crossproc helper advertises the
-        # workingset protocol; derive the expected value from the real header
+        # The installer reads the workingset helper from build/ like the other
+        # helpers and scans IT (not the crossproc helper) for the workingset
+        # protocol marker; derive the expected value from the real header
         # instead of hardcoding it.
         ws_header = os.path.join(ROOT, "native", "workingset_helper.h")
         ws_version = ""
@@ -1909,9 +1902,16 @@ class InstallSurfaceTest(unittest.TestCase):
                     ws_version = line.split()[-1].strip()
                     break
         self.assertRegex(ws_version, r"^[0-9]+$")
+        ws_helper = os.path.join(root, "build", "memreduct-zamak-workingset-helper")
+        with open(ws_helper, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\n")
+            if ws_marker:
+                handle.write(f"# MR_WORKINGSET_PROTOCOL_ABI={ws_version};\n")
+            handle.write("exit 0\n")
+        os.chmod(ws_helper, 0o755)
+        helper = os.path.join(root, "build", "memreduct-zamak-crossproc-helper")
         with open(helper, "w", encoding="utf-8") as handle:
             handle.write(f"#!/bin/sh\n# MR_XPROC_PROTOCOL_ABI={helper_version};\n")
-            handle.write(f"# MR_WORKINGSET_PROTOCOL_ABI={ws_version};\n")
             handle.write("exit 0\n")
         os.chmod(helper, 0o755)
 
@@ -1969,6 +1969,40 @@ class InstallSurfaceTest(unittest.TestCase):
             self.assertIn("Candidate GUI protocol mismatch", result.stderr)
         finally:
             tmp.cleanup()
+
+    def test_candidate_preflight_rejects_a_workingset_helper_without_its_marker(self):
+        # The GUI preflight scans the INSTALLED workingset helper for this
+        # marker, so the installer must refuse a helper that lacks it.
+        tmp, result = self.candidate_preflight(4, ws_marker=False)
+        try:
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(
+                "Workingset helper binary does not carry the expected protocol marker",
+                result.stderr)
+        finally:
+            tmp.cleanup()
+
+    def test_installer_scans_the_workingset_helper_for_its_own_marker(self):
+        # Regression: the check used to grep the CROSSPROC helper for the
+        # workingset marker, which no crossproc helper has ever carried.
+        text = self.read("scripts", "install-arch.sh")
+        self.assertIn('MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};" "$ws_helper_source"',
+                      text)
+        self.assertNotIn('MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};" '
+                         '"$xproc_helper_source"', text)
+
+    def test_default_build_produces_the_workingset_helper_the_installer_reads(self):
+        build = self.read("scripts", "build-arch.sh")
+        self.assertIn("-o build/memreduct-zamak-workingset-helper", build)
+        self.assertIn("native/workingset_main.c native/workingset_helper.c", build)
+        installer = self.read("scripts", "install-arch.sh")
+        self.assertIn("ws_helper_source='build/memreduct-zamak-workingset-helper'", installer)
+
+    def test_crossproc_build_refuses_a_workingset_helper_without_the_marker(self):
+        build = self.read("scripts", "ci", "build-production-crossproc-gui.sh")
+        self.assertIn("Workingset helper binary is missing the protocol marker", build)
+        self.assertIn('MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};', build)
+        self.assertIn("native/workingset_main.c native/workingset_helper.c", build)
 
     def test_m0_m1_build_uses_a_unique_profile_gate(self):
         build = self.read("scripts", "ci", "build-production-crossproc-gui.sh")

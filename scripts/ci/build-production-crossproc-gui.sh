@@ -149,15 +149,32 @@ bash "$root/scripts/ci/verify-gate-disassembly.sh" "$binary" "$gate_spec" \
 
 sha256sum "$binary" | tee "$artifact_dir/binary-sha256.txt"
 
-# Q18-C: stage the workingset helper binary next to the GUI candidate. Same
-# discipline as the memreduct-zamak-helper staging in build-production-clean-gui.sh:
+# Q18-C: build the workingset helper into build/ (the installer's fixed source
+# path) and stage a copy next to the GUI candidate. Same discipline as the
+# memreduct-zamak-helper staging in build-production-clean-gui.sh:
 # compile only, install nothing, no setcap, no polkit. The helper core and the
 # thin entry point are separate translation units so tests can link the core
 # alone; the shipped binary is main + core.
+expected_ws_protocol="$(sed -nE 's/^#define MR_WORKINGSET_PROTOCOL_VERSION ([0-9]+)$/\1/p' native/workingset_helper.h)"
+[[ "$expected_ws_protocol" =~ ^[0-9]+$ ]] || {
+  printf 'Could not read the expected Workingset protocol version.\n' >&2
+  exit 1
+}
+mkdir -p build
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
-   -o "$artifact_dir/memreduct-zamak-workingset-helper" \
+   -o build/memreduct-zamak-workingset-helper \
    native/workingset_main.c native/workingset_helper.c
+# The installer and the GUI preflight scan this binary for the exact marker;
+# assert it here so a marker regression fails the build, not the install.
+grep -aFq -- "MR_WORKINGSET_PROTOCOL_ABI=${expected_ws_protocol};" \
+  build/memreduct-zamak-workingset-helper || {
+  printf 'Workingset helper binary is missing the protocol marker MR_WORKINGSET_PROTOCOL_ABI=%s;\n' \
+    "$expected_ws_protocol" >&2
+  exit 1
+}
+install -m 0755 build/memreduct-zamak-workingset-helper \
+  "$artifact_dir/memreduct-zamak-workingset-helper"
 sha256sum "$artifact_dir/memreduct-zamak-workingset-helper" \
   | tee -a "$artifact_dir/binary-sha256.txt"
 

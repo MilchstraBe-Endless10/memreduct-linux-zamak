@@ -43,6 +43,13 @@
 
 #include "workingset_helper.h"
 
+/* The installer and the GUI preflight scan this binary for the exact protocol
+ * marker. External linkage keeps the constant in .rodata even though nothing
+ * in this tree reads it; the protocol channel itself is binary, so the
+ * marker cannot be emitted on stdout the way the crossproc helper's
+ * protocol_marker= line is. */
+const char mr_workingset_protocol_marker[] = MR_WORKINGSET_PROTOCOL_MARKER;
+
 #ifndef __NR_pidfd_open
 #  if defined(__x86_64__)
 #    define __NR_pidfd_open 434

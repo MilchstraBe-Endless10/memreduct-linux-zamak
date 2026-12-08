@@ -17,6 +17,7 @@ import ctypes
 import hashlib
 import os
 import pathlib
+import shutil
 import subprocess
 import unittest
 
@@ -187,6 +188,17 @@ class BridgeTestCase(unittest.TestCase):
                         str(ROOT / native_path(gate_source)), '-o', str(target)],
                        check=True)
         return ctypes.CDLL(str(target))
+
+    def set_env(self, key, value):
+        previous = os.environ.get(key)
+        os.environ[key] = value
+        self.addCleanup(self.restore_env, key, previous)
+
+    def restore_env(self, key, previous):
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 
 def tempfile_TemporaryDirectory():
@@ -385,17 +397,6 @@ class TestPreflight(BridgeTestCase):
         self.set_env(ENV_PKEXEC, str(self.pkexec_path))
         self.write_pkexec_ok()
 
-    def set_env(self, key, value):
-        previous = os.environ.get(key)
-        os.environ[key] = value
-        self.addCleanup(self.restore_env, key, previous)
-
-    def restore_env(self, key, previous):
-        if previous is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = previous
-
     def write_helper(self, marker=True, mode=0o755):
         body = b'#!/bin/sh\nexit 0\n'
         if marker:
@@ -450,6 +451,54 @@ class TestPreflight(BridgeTestCase):
                                     1024 * 1024, 2, 0)
         self.assertEqual(rc, WSBR_START_BAD_REQUEST)
         self.assertEqual(self.lib.mr_wsbr_local_refusal(), 4)  # NOT_INSTALLED
+
+
+class TestRealHelperArtifact(BridgeTestCase):
+    """The REAL shipped binary must satisfy the preflight contract.
+
+    The fixture helpers above prove the scan logic; only compiling
+    workingset_main.c + workingset_helper.c with production flags proves the
+    shipped artifact actually carries the marker the installer and this
+    bridge scan for. Without this, a marker regression ships silently and
+    every install / mode-3 button refuses forever.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if shutil.which('cc') is None:
+            raise unittest.SkipTest('C compiler unavailable')
+        binary = cls.work / 'memreduct-zamak-workingset-helper'
+        subprocess.run(
+            ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pedantic',
+             '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2',
+             str(ROOT / 'native/workingset_main.c'),
+             str(ROOT / 'native/workingset_helper.c'),
+             '-o', str(binary)],
+            check=True)
+        cls.helper = binary
+
+    @staticmethod
+    def expected_marker():
+        version = ''
+        for line in (ROOT / 'native/workingset_helper.h').read_text().splitlines():
+            if line.startswith('#define MR_WORKINGSET_PROTOCOL_VERSION '):
+                version = line.split()[-1].strip()
+                break
+        return f'MR_WORKINGSET_PROTOCOL_ABI={version};'.encode()
+
+    def test_binary_carries_the_protocol_marker(self):
+        self.assertRegex(self.expected_marker().decode(), r'^MR_WORKINGSET_PROTOCOL_ABI=[0-9]+;$')
+        self.assertIn(self.expected_marker(), self.helper.read_bytes())
+
+    def test_preflight_accepts_the_real_helper(self):
+        pkexec = self.work / 'pkexec'
+        pkexec.write_bytes(b'#!/bin/sh\nexit 0\n')
+        pkexec.chmod(0o755)
+        self.set_env(ENV_HELPER, str(self.helper))
+        self.set_env(ENV_PKEXEC, str(pkexec))
+        self.lib.mr_wsbr_preflight.restype = ctypes.c_int64
+        self.assertEqual(self.lib.mr_wsbr_preflight(), WSBR_PREFLIGHT_READY)
 
 
 class FakePkexec:
@@ -703,10 +752,16 @@ class TestSourceDiscipline(BridgeTestCase):
             self.assertNotIn(token, text)
 
     def test_marker_literal_is_present_and_versioned(self):
-        # The marker is split across source lines on purpose (string-literal
-        # concatenation); assert the fragments, not one contiguous string.
+        # Both sides derive the marker from the shared header macro, so a
+        # protocol bump cannot desync the scan from the helper constant.
         text = (ROOT / 'native/workingset_bridge.c').read_text()
-        self.assertIn('MR_WORKINGSET_PROTOCOL_ABI=', text)
+        self.assertIn('MR_WORKINGSET_PROTOCOL_MARKER', text)
+        helper_header = (ROOT / 'native/workingset_helper.h').read_text()
+        self.assertIn('"MR_WORKINGSET_PROTOCOL_ABI="', helper_header)
+        self.assertIn('MR_WORKINGSET_PROTOCOL_STRINGIFY(MR_WORKINGSET_PROTOCOL_VERSION)',
+                      helper_header)
+        core = (ROOT / 'native/workingset_helper.c').read_text()
+        self.assertIn('mr_workingset_protocol_marker[] = MR_WORKINGSET_PROTOCOL_MARKER', core)
         header = (ROOT / 'native/workingset_bridge.h').read_text()
         self.assertIn('MR_WSBR_HELPER_PATH "/usr/local/bin/', header)
         self.assertIn('memreduct-zamak-workingset-helper', header)

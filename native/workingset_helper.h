@@ -34,6 +34,16 @@
  * MR_XPROC_PROTOCOL_VERSION gates the cross-process helper today. */
 #define MR_WORKINGSET_PROTOCOL_VERSION 1
 
+/* Embedded protocol marker. The installer and the GUI preflight scan the
+ * helper binary for this exact string before staging or launching it, the
+ * same way MR_XPROC_PROTOCOL_MARKER gates the cross-process helper. The
+ * protocol channel itself is binary (one request struct in, one reply struct
+ * out), so the marker must live in .rodata instead of riding on stdout. */
+#define MR_WORKINGSET_PROTOCOL_STRINGIFY_INNER(value) #value
+#define MR_WORKINGSET_PROTOCOL_STRINGIFY(value) MR_WORKINGSET_PROTOCOL_STRINGIFY_INNER(value)
+#define MR_WORKINGSET_PROTOCOL_MARKER \
+    "MR_WORKINGSET_PROTOCOL_ABI=" MR_WORKINGSET_PROTOCOL_STRINGIFY(MR_WORKINGSET_PROTOCOL_VERSION) ";"
+
 /* Everything the helper can be asked to do. A closed enum: no strings, no
  * flags, no "mode" integers that mean something different per caller. */
 enum mr_workingset_action {

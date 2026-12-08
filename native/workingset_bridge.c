@@ -522,9 +522,9 @@ static int wsbr_helper_protocol_matches(int fd)
         (uint64_t)info.st_size > 64ull * 1024ull * 1024ull) {
         return 0;
     }
-    static const char marker[] = "MR_WORKINGSET_PROTOCOL_ABI="
-                                 "1"
-                                 ";";
+    /* Derived from the shared header so a protocol version bump cannot
+     * desync the GUI-side scan from the helper-side constant. */
+    static const char marker[] = MR_WORKINGSET_PROTOCOL_MARKER;
     unsigned char buffer[4096u + sizeof(marker)];
     size_t carry = 0u;
     off_t offset = 0;

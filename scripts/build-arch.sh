@@ -22,4 +22,12 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
    -o build/memreduct-zamak-crossproc-helper native/crossproc_helper.c
+# Q18-C workingset helper: a separate privileged binary for anonymous-page
+# reclaim. Same discipline: fixed argv, one request per process, no test
+# hooks. The installer and the GUI preflight scan this binary for the exact
+# MR_WORKINGSET_PROTOCOL_ABI marker before staging or launching it.
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
+   -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+   -o build/memreduct-zamak-workingset-helper \
+   native/workingset_main.c native/workingset_helper.c
 echo 'Build successful. Run: sudo bash scripts/install-arch.sh'
