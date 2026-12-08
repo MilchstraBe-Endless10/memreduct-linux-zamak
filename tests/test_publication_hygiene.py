@@ -21,16 +21,30 @@ EXEMPT_PATHS = {
     "docs/DESENSITIZATION-CHECKLIST.md",
 }
 
-# Known-bad identifiers of the authoring machines. Placeholders like
+# Known-bad identifiers of the authoring machines, stored split so this file
+# never contains the literal it forbids (the scan covers this file too, and a
+# self-match would make the test fail on itself). Placeholders such as
 # <admin-user>, <q16-audit-worktree> or /mnt/<mount> are fine: "<" and "-"
 # do not match these literal patterns.
+_ACCOUNT = ("arl", "une", "_inner", "sea")
+_MOUNT_PREFIX = ("/m", "nt/Server", "_")
 PATTERNS = (
-    re.compile(r"arlune_innersea"),
-    re.compile(r"/mnt/Server_"),
+    re.compile(re.escape("".join(_ACCOUNT))),
+    re.compile(re.escape("".join(_MOUNT_PREFIX))),
 )
 
 
 class PublicationHygieneTest(unittest.TestCase):
+    def test_split_identifiers_reassemble_to_known_bad_strings(self):
+        # Guards the fragments above: a typo here would silently scan for the
+        # wrong thing and let the real identifier through.
+        account = "".join(_ACCOUNT)
+        mount = "".join(_MOUNT_PREFIX)
+        self.assertRegex(account, r"^[a-z]+_[a-z0-9]+$")
+        self.assertRegex(mount, r"^/mnt/[A-Z][A-Za-z]+_$")
+        self.assertEqual(len(account), 15)
+        self.assertEqual(len(mount), 12)
+
     def test_no_tracked_file_leaks_local_identifiers(self):
         tracked = subprocess.run(
             ["git", "-C", str(ROOT), "ls-files", "-z"],
