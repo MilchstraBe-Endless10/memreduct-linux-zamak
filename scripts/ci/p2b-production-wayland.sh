@@ -152,6 +152,13 @@ for globals in wl_compositor xdg_wm_base; do
   fi
 done
 
+# The client attribution below reads the kernel unix-socket table (ss).
+# Require it up front so the lane fails at setup, not mid-client.
+command -v ss >/dev/null 2>&1 || {
+  printf 'ss (iproute2) is required to attribute the client to the private socket.\n' >&2
+  exit 1
+}
+
 # ---------------------------------------------------------------------------
 # One client run, measured the same way in both lanes.
 # ---------------------------------------------------------------------------
@@ -190,6 +197,31 @@ run_client() {
   fi
   printf '%s_residency_s=%s survived=true\n' "$tag" "$survived" | tee -a "$artifact_dir/$tag-liveness.txt"
 
+  # Out-of-process attribution (replaces the old client-log grep): the
+  # client's WAYLAND_DEBUG trace names neither the socket nor the compositor,
+  # so its own log can never prove where it connected. The kernel's
+  # unix-socket table must show an ESTABLISHED connection whose bound path is
+  # OUR private socket, and the far end of that pair must be held by this
+  # client's pid. The server-side entry carries the path plus the inode pair;
+  # the client-side entry of the same pair carries those inodes in reverse
+  # and names the client process.
+  local socket_ok=0 socket_table path_inode peer_inode
+  socket_table="$(ss -xp state established 2>/dev/null || true)"
+  while read -r path_inode peer_inode; do
+    if grep -Eq "\* ${peer_inode} +\* ${path_inode} .*pid=${app_pid}," <<<"$socket_table"; then
+      socket_ok=1
+      break
+    fi
+  done < <(awk -v path="$runtime_dir/$socket" \
+    '$1 == "u_str" && $4 == path {print $5, $7}' <<<"$socket_table")
+  if ((socket_ok)); then
+    printf '%s: kernel socket table attributes pid %s to %s\n' "$tag" "$app_pid" "$socket" \
+      | tee -a "$artifact_dir/$tag-objects.txt"
+  else
+    printf '%s: the kernel socket table does not attribute pid %s to the private socket %s.\n' \
+      "$tag" "$app_pid" "$socket" | tee -a "$artifact_dir/$tag-objects.txt" >&2
+  fi
+
   # The binary has no bounded-exit timer (MEMREDUCT_CI_EXIT_MS is compiled out), so the
   # lane ends the client itself. The resulting exit status is 143 by our own signal and
   # is deliberately NOT asserted as a product signal.
@@ -211,6 +243,10 @@ run_client() {
   app_pid=""
   printf '%s_signal_exit_status=%s (caused by this lane, not asserted as a product result)\n' \
     "$tag" "$status" | tee -a "$artifact_dir/$tag-liveness.txt"
+  ((socket_ok)) || {
+    printf '%s: private-socket attribution failed.\n' "$tag" >&2
+    return 1
+  }
   return 0
 }
 
@@ -229,12 +265,12 @@ assert_wayland_objects() {
     printf '%s never created:%s\n' "$tag" "$missing" >&2
     return 1
   }
-  # A client that connected to a different compositor would not appear in OUR log.
-  grep -Fq "$socket" "$log" || {
-    printf '%s does not mention the private socket %s; it may have used another compositor.\n' \
-      "$tag" "$socket" >&2
-    return 1
-  }
+  # A client that connected to a different compositor would never be
+  # attributed to OUR socket. That attribution is done from the kernel's
+  # unix-socket table inside run_client, not from grepping the client log:
+  # the WAYLAND_DEBUG protocol trace carries no socket path, so the old
+  # client-log grep could never pass for a client that does not echo its
+  # own environment.
   grep -Fq "$socket" "$artifact_dir/weston.log" || {
     printf 'Weston log does not mention its own socket %s.\n' "$socket" >&2
     return 1
