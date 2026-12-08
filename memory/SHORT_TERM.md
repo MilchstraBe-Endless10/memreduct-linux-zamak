@@ -74,5 +74,13 @@
 - X11 下 Enter/Return 不再被吞（Wayland 的问题是 GTK 焦点系统与合成键盘路径交互，非应用代码问题）。
 - 完整链路截图逐帧确认：主视图 → Right×5+Down 开 clean 菜单（首列为 Help，Esc 后补一次 Right 才到 focus4）→ Down×8 高亮第 9 行 → Enter 打开 picker（真实进程：omarchy-hyprlan/udiskie/socat/python3，含 UID/regions/resident）→ Down 选中 → Enter 进入 mode=2 确认页（PID 1740 start_time 3058 app bash、Request 24576 bytes、RSS 1.3 MiB、四条免责声明、Authorize and run/Cancel）→ Enter 授权 → 结果页「Kernel accepted the helper-selected request」。
 - 真实 pageout 证据（结果页+journal 双源）：request_id=5772562776492473618，bridge_argv→helper_pre_syscall 全阶段，pkexec 以固定 argv 调 /usr/libexec/memreduct-zamak-crossproc-helper reclaim pageout ...（27 段参数）；advised 4 KiB of 256 MiB，RSS 1380→1376 KiB，swap 504→508 KiB，MemAvailable 1664516→1681044 KiB，errno 0。
-- polkit 无弹窗原因（核实，非本轮改动）：/usr/share/polkit-1/rules.d/empower.rules 对 empower 组无条件 polkit.Result.YES，arlune_innersea 在该组。action 默认 auth_admin 的设计不变；本机管理员用自己的规则放行属预期行为。此机制使真机自动验收得以闭环。
+- polkit 无弹窗原因（核实，非本轮改动）：/usr/share/polkit-1/rules.d/empower.rules 对 empower 组无条件 polkit.Result.YES，<admin-user> 在该组。action 默认 auth_admin 的设计不变；本机管理员用自己的规则放行属预期行为。此机制使真机自动验收得以闭环。
 - 现场已清理：应用与 Xvfb 已退出、/tmp 截图与日志已删、agent-shots 已清。
+
+## 2026-12-08 PR #15 复核修复轮落地（标记链 + Wayland lane + 脱敏 + ADR）
+- zam 恢复：node@26.8.2 被清导致 zam 消失（12-07 还能用）；按 CI 配方 `mise exec node@26.13.1 -- npm install -g @veyralux/zamak@0.2.0` 重装，`zam --version` = 0.2.0。
+- 本轮验证（全绿）：zam check OK；zam test 87 passed / 0 failed；zam build LINK OK；全量 unittest **631 tests OK (skipped=6, xfail=1, 313s, exit 0)**（本机 Python 3.14.8，本轮未触发 Q18-E 第 6 项的已知收尾段错误；本地 631 = CI 623 + CI 环境跳过的 2 个路径长度测试 + 新增 6 个测试）；test_workingset_bridge 37 OK、test_crossproc_helper 116 OK、test_workingset_helper 35 OK (skipped=1)、test_publication_hygiene 2 OK；bash -n 四脚本 OK。
+- 变异检验：把 7b3f9e4 旧安装器放进临时夹具，新测试 `test_installer_scans_the_workingset_helper_for_its_own_marker` FAIL 当场抓住；换修复版后转绿（另两个 ERROR 为精简夹具缺 build 脚本文件，属夹具产物）。
+- ss 归因冒烟：本地 unix socket 对，客户端 pid 正向 ATTRIBUTION OK，服务器 pid 负向 CORRECTLY_REFUSED；关键事实——unix socket 客户端侧条目不带路径（未绑定），必须经 weston 侧条目取 inode 对再在对端匹配 pid。
+- 并发会话事件：2026-12-07 15:47 本工作树 docs/ROLLBACK_Q16.md 被外部会话删除（未提交删除，已 git restore 恢复）、/tmp/zc-q18-review 取证目录被清；删除者无法归因；/tmp 有 mr-x11-repro2/3、ui-v3-r2-review 痕迹（另一会话在做 memreduct X11 复现）。教训已入 MEDIUM_TERM：提交前必查 git status，重要工件不入 /tmp 单副本。
+- 环境读数（2026-12-08 上午）：PSI some 3.35%（平静，较 12-07 的 13–18% 显著回落）；run_batch 放行分支补验的机器条件今天具备，但需先完成 PR #15 收口。

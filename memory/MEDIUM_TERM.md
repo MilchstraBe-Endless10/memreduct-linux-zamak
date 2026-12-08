@@ -390,3 +390,13 @@ PR #7 的 Xvfb/XTEST + Weston run `40284909745` 两项通过，Windows native ba
 - 集成：q18/full-integration（64ff46c + b 线合并 + 8ac496a installer SOH 修复）→ Draft PR #15。安装器曾带 0x01 字节致 workingset 协议检查恒失败，已修复并补测试夹具。
 - 待办排序：PR #15 复审/合并 → 脱敏（§9 #8）→ run_batch 平静窗补验 → P4（设置持久化 F-04 / 自动模式 F-05 默认关）→ 托盘/SNI → PKGBUILD/release（P6）。
 - MEDIUM_TERM 阶段表原行保留作历史，不再更新；后续进度以本节与 SHORT_TERM 为准。
+
+## 2026-12-08 补充：PR #15 独立复核、两项真缺陷修复与需求差距盘点
+- 复核（基准 7b3f9e4，`git ls-remote` 核验远端）：交接报告硬事实基本属实；PR #15 已发独立复核评论（2026-12-07T04:03Z，COMMENTED）。
+- 修复一（workingset 标记链）：`MR_WORKINGSET_PROTOCOL_ABI=1;` 此前没有生产者——安装器 grep 错对象（crossproc helper）、真实 helper 二进制不含标记、GUI preflight 恒 HELPER_PROTOCOL，mode-3 按钮真机不可选。修复：helper 内嵌标记（外部链接 const 保 .rodata）、bridge/安装器改用共享宏并查正确对象、build-arch.sh 补编 helper、生产脚本编译进 build/ 并断言标记、安装器补 ws 目标属主/模式校验；新增 TestRealHelperArtifact（真实产物必须过 preflight）与安装器负向用例（变异检验证实旧版本被当场抓住）。上文「F 线真机验收闭环」修正为：mode-2（crossproc helper）闭环，mode-3（workingset helper）真机从未执行过。
+- 修复二（Wayland lane 归因）：「客户端日志含私有 socket 名」断言不可满足（WAYLAND_DEBUG 协议追踪无 socket 路径，PR #14/#15 同病，10-30 起恒红）；改为 `ss -xp state established` 内核级归因（weston 侧路径条目取 inode 对，客户端 pid 在对端条目匹配），本地 socket 对冒烟正向 OK + 负向控制 CORRECTLY_REFUSED。
+- 脱敏收尾：q18b_realmachine_validate.py 默认改仓库相对；RUN-LOG:4 / SHORT_TERM:77 / Q18-E-AUDIT-FINAL 三处占位符替换；新增 tests/test_publication_hygiene.py 防回归（DESENSITIZATION-CHECKLIST.md 豁免，测试自己抓出并修掉了第 150 行残留）。
+- ADR-0007 机制段修正为翻译单元选择（2026-11-27 owner 批准的机制），整体状态仍 PROPOSED。
+- run_batch 11-30 探测读数补记（此前未入档）：PSI some 13.2%、换入 770 MB/min（当时 node×4 + ChatGPT 各占 0.5–1.4 GB）；放行分支仍是零证据。
+- 需求差距（对照 PRD F-01..F-07，详见 SHORT_TERM 2026-12-08）：回收链（F-02/F-03）已闭环；F-04 持久化底层完备但 GUI 未接线（设置页 50 控件 49 禁用）；F-05 半成品未接线（默认关，符合红线）；F-06 仅结果页只读 zram 数字，无状态页；F-07 无 PKGBUILD/卸载验收；托盘全缺（TRAY-DESIGN.md 仅设计稿）。P4 开工前提：ADR-0004 批准。
+- 环境事件（如实记录）：2026-12-07 15:47 有并发会话（/tmp 痕迹 mr-x11-repro2/3、ui-v3-r2-review）删除本工作树 docs/ROLLBACK_Q16.md（未提交删除，已 git restore 恢复）并清掉 /tmp/zc-q18-review 取证目录；删除者无法归因。zam 随 node@26.8.2 被清而消失，已按 CI 配方重装（@veyralux/zamak@0.2.0，node@26.13.1）。
