@@ -59,9 +59,17 @@ The deliverable of this round is an unprivileged, read-only planner (`native/cro
 
 `native/crossproc_advise.c` contains the complete `process_madvise` call, including errno classification and partial-result handling, but:
 
-- it is compiled out unless `MEMREDUCT_ENABLE_PRODUCTION_ADVISE` is defined at build time;
-- even in that build it refuses unless the GUI has armed a one-shot user approval (`mr_crossproc_arm_approval`), which no current caller does;
+- it is gated at build time by translation-unit selection: `production_advise_gate_default.c` makes `mr_crossproc_advise_enabled()` answer 0 in the default build, and the production crossproc build script swaps in `production_advise_gate_enabled.c`;
+- even in an enabled build it refuses unless the GUI has armed a one-shot user approval (`mr_crossproc_arm_approval`), which no current caller does;
 - it never retries an uncertain result, never signals or kills a target, and is re-entrancy protected.
+
+> **Amendment (recorded 2026-12-07):** the build-time switch originally described here — a
+> `MEMREDUCT_ENABLE_PRODUCTION_ADVISE` ifdef — is retired because the Zamak manifest has no
+> defines field. Owner approved the replacement mechanism (translation-unit selection, the
+> same pattern as the page-cache and crossproc gates) on 2026-11-27
+> (docs/Q18-C-GATE-FORENSICS.md §8); production candidates are disassembly-verified
+> (`returns_1`). The run-time one-shot approval remains the second gate in every profile,
+> and this ADR's overall Status is unchanged.
 
 Tests exercise the full syscall shape through an injectable backend (`mr_crossproc_set_backend`) available only in `MEMREDUCT_TESTING` builds, and through a private throwaway child process the test itself creates and kills. No other process on the host is ever advised, no `setcap` is used, and the GUI never runs as root.
 
