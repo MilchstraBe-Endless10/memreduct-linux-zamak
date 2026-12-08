@@ -1,7 +1,7 @@
 # Q18-B real-machine run log (t15, 2026-11-30 13:25)
 
 ```
-[13:10:02] t15 real-machine validation start; worktree /mnt/Server_Development_Library/Project/Cosmos/Mem_Reduct_Linux/worktrees/q18-b
+[13:10:02] t15 real-machine validation start; worktree <q18-b-worktree>
 [13:10:02] t0-baseline: avail=1903.07 MiB PSI some=3.45 full=2.41 pswpin+10 pswpout+61 zram[orig=9.43G compr=2.58G used=2.64G] session[file=1628.2M anon=6159.1M] root=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service
 [13:10:02] phase 1: zero-write control window (30 s, no product write)
 [13:10:32] control drift after 30 s: +235.10 MiB (psi some 3.45 -> 20.83)

@@ -147,7 +147,7 @@ t12 已定性并被本审计复核：**9.3 / 9.7 / 11.6 GiB 三个口径全部�
 | 5 | 全机 drop_caches 生产 gate=0（三产物反汇编复证恒 0） | **结构性不可达**（默认产物按设计恒 0）：三份反汇编证据文件仍在且 sha256 复验一致（059741f5…/28e3128c…/91b47c5a…）；「gate 构建 ADR 放行」路径仍待 owner | owner 决策二一并裁 |
 | 6 | test_balance_exec 全量 discover 段错误（Python 3.14 ctypes 收尾，基线复现，13 测试本身全过） | **仍开放（缓解路径已复验）**：本机逐模块 `python3 tests/test_balance_exec.py` = 14 tests OK (skipped=1) exit 0（终验 12:43 复跑）；ABI 镜像测试单跑 OK 未触发 skip；CI 旧 Python 全量环境仍未建立 | 维持：CI 环境跑全量，本机逐模块 |
 | 7 | 真机端到端效果对照无 B 线新策略数据 | **已闭环（部分）**：t15（q18/b @ 769046e）交付真机三轮停止枚举（swapping×2、no_target+anon_bound×1）+ 预算门三档读数，三轮零 memory.reclaim 写入；但 run_batch 最后一跳因无平静窗仍未走到（VALIDATION.md §6/§8 自述），且 RUN-LOG 仅存第 3 轮逐采样原文（见 §11 发现 3） | 平静窗口重跑同一脚本补最后一跳 |
-| 8 | 四分支的 docs 各含 2 处本机路径（PRODUCT-STATUS/CAPABILITY-AUDIT 基线行的 `<q16-audit-worktree>` 引用）+ C 线证据文件头含 /tmp 产物路径 | **大部分已闭环，1 处残留**：t18 替换已落盘（占位符命中 a/b/d 各 8、c 13、e 11，与清单 §2 计数吻合）；a/c/d 敏感路径 0 命中。残留：q18/b RUN-LOG.md:4（769046e 新增文件、晚于脱敏 commit）含 1 处本机 worktree 路径（目录自引用、无凭据）；q18/e 的 4 处 arlune_innersea/.codex 命中全部位于豁免的 DESENSITIZATION-CHECKLIST.md 自身 | b 线该行补一次同款占位符替换即可闭环 |
+| 8 | 四分支的 docs 各含 2 处本机路径（PRODUCT-STATUS/CAPABILITY-AUDIT 基线行的 `<q16-audit-worktree>` 引用）+ C 线证据文件头含 /tmp 产物路径 | **大部分已闭环，1 处残留**：t18 替换已落盘（占位符命中 a/b/d 各 8、c 13、e 11，与清单 §2 计数吻合）；a/c/d 敏感路径 0 命中。残留：q18/b RUN-LOG.md:4（769046e 新增文件、晚于脱敏 commit）含 1 处本机 worktree 路径（目录自引用、无凭据）；q18/e 的 4 处 <admin-user>/.codex 命中全部位于豁免的 DESENSITIZATION-CHECKLIST.md 自身 | b 线该行补一次同款占位符替换即可闭环 |
 | 9 | C 线两个候选产物存于 /tmp（tmpfs，重启即失） | **仍开放（产物仍存活）**：两个候选 2026-11-27 12:46 复验仍在且 sha256 与 §3 一致（bd8e796f…/0cd8a379…） | 集成时重建或迁入受管产物区 |
 | 10 | D 线四步流程的取消/部分写/遥测缺失三态无 GUI 级端到端测试（fixture 层已覆盖） | **仍开放**：终验未发现新 GUI 级测试；不在本轮范围 | 集成后补 p2c 式裸 Xvfb 中间态冒烟 |
 
@@ -197,10 +197,10 @@ t12 已定性并被本审计复核：**9.3 / 9.7 / 11.6 GiB 三个口径全部�
 - 无内存波动导致的用例失败，无需重跑，未挑结果。
 
 **④ t18 脱敏终扫（以 q18-e docs/DESENSITIZATION-CHECKLIST.md 为基线）——PASS（附 1 处残留）**
-- 命令：`grep -rn --include='*.md' -e '<q16-audit-worktree>' -e '<user-state-dir>' -e '<tmpdir>' <wt>/docs/ | grep -v DESENSITIZATION-CHECKLIST | wc -l` 与 `grep -rn --include='*.md' -e 'arlune_innersea' -e '/mnt/Server_' -e '\.codex' <wt>/docs/`（首轮扫描因 `--` 参数顺序产生误导性报错，已用正确语法重扫取证，以重扫为准）。
+- 命令：`grep -rn --include='*.md' -e '<q16-audit-worktree>' -e '<user-state-dir>' -e '<tmpdir>' <wt>/docs/ | grep -v DESENSITIZATION-CHECKLIST | wc -l` 与 `grep -rn --include='*.md' -e '<admin-user>' -e '/mnt/<mount>' -e '\.codex' <wt>/docs/`（首轮扫描因 `--` 参数顺序产生误导性报错，已用正确语法重扫取证，以重扫为准）。
 - 占位符（排除基线清单自身）：a=8 / b=8 / c=13 / d=8 / e=11 处，涉及文件数与清单 §2「23 文件」逐一吻合。
-- 敏感路径：q18-a / q18-c / q18-d **全部 0 命中**；q18-e 的 4 处命中（arlune_innersea/.codex 各 4）**全部位于豁免文件 DESENSITIZATION-CHECKLIST.md 自身**（其映射表必须原文记录被替换内容）。
-- **残留 1 处**：q18-b docs/Q18-B-REALMACHINE-RUN-LOG.md:4 含 1 处本机 worktree 绝对路径（`/mnt/Server_…`）。取证：该文件由 769046e（t15）新增，晚于脱敏 commit be64c5d（`git show be64c5d:docs/Q18-B-REALMACHINE-VALIDATION.md` 不存在），属脱敏扫描窗口外的新文件。性质：目录自引用，无凭据无用户名。
+- 敏感路径：q18-a / q18-c / q18-d **全部 0 命中**；q18-e 的 4 处命中（<admin-user>/.codex 各 4）**全部位于豁免文件 DESENSITIZATION-CHECKLIST.md 自身**（其映射表必须原文记录被替换内容）。
+- **残留 1 处**：q18-b docs/Q18-B-REALMACHINE-RUN-LOG.md:4 含 1 处本机 worktree 绝对路径（`/mnt/<mount>…`）。取证：该文件由 769046e（t15）新增，晚于脱敏 commit be64c5d（`git show be64c5d:docs/Q18-B-REALMACHINE-VALIDATION.md` 不存在），属脱敏扫描窗口外的新文件。性质：目录自引用，无凭据无用户名。2026-12-07 已用占位符 `<q18-b-worktree>` 替换闭环。
 
 ### 11.2 §8 未达清单改判依据摘要
 

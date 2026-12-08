@@ -25,9 +25,10 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NATIVE = os.path.join(ROOT, "native")
-CAP_NATIVE = os.environ.get(
-    "Q18A_NATIVE",
-    "/mnt/Server_Development_Library/Project/Cosmos/Mem_Reduct_Linux/worktrees/q18-a/native")
+# The capacity-ledger mirror compiles from this repo's own native/ since the
+# Q18 integration merged it; Q18A_NATIVE remains an override for the old
+# cross-worktree usage (pointing at a separate q18/a checkout).
+CAP_NATIVE = os.environ.get("Q18A_NATIVE", NATIVE)
 MIB = 1024 * 1024
 
 BRIDGE_SOURCES = [
