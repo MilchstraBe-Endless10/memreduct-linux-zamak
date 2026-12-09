@@ -84,3 +84,13 @@
 - ss 归因冒烟：本地 unix socket 对，客户端 pid 正向 ATTRIBUTION OK，服务器 pid 负向 CORRECTLY_REFUSED；关键事实——unix socket 客户端侧条目不带路径（未绑定），必须经 weston 侧条目取 inode 对再在对端匹配 pid。
 - 并发会话事件：2026-12-07 15:47 本工作树 docs/ROLLBACK_Q16.md 被外部会话删除（未提交删除，已 git restore 恢复）、/tmp/zc-q18-review 取证目录被清；删除者无法归因；/tmp 有 mr-x11-repro2/3、ui-v3-r2-review 痕迹（另一会话在做 memreduct X11 复现）。教训已入 MEDIUM_TERM：提交前必查 git status，重要工件不入 /tmp 单副本。
 - 环境读数（2026-12-08 上午）：PSI some 3.35%（平静，较 12-07 的 13–18% 显著回落）；run_batch 放行分支补验的机器条件今天具备，但需先完成 PR #15 收口。
+
+## 2026-12-09 PSI 去主机化 + CI 全绿里程碑
+- **CI 七项全绿（ac2c533）**，可合并状态 CLEAN——Wayland 生产 lane 自 10-30 以来首次通过。归因证据在 job 147443750143 日志：`kernel socket table attributes pid 8389/8531 to wayland-memreduct-p2b-…`（main/settings 两个客户端均被内核 socket 表归因到私有 socket），ss 归因逻辑首次在 CI 真实执行并通过。
+- 12-08 推送后四 job 全红追凶：根因是 test_publication_hygiene 字面量自匹配——本地验证时文件未被跟踪（`git ls-files` 不列），`git add` 后自匹配；四 job 全挂在它身上（生产 UI build 步骤先跑全量套件，没到 lane）。教训已入修复提交信息：**验证状态必须等于运行状态**。修复 = 标识符分段重组 + 守卫测试。
+- **PSI 单测去主机化（46c6817）**：test_balance_pulse 的 centi 守卫拿实时 PSI 与 100 比较，平静机器（avg10 0.41→正确 41）反而失败，生产构建脚本内嵌全量套件 → 平静机器编不出产物（首见 12-09 上午本机构建中止 'PSI 32 looks like raw avg10 points'）。修复 = MEMREDUCT_TESTING 压力文件覆盖（同 workingset helper 惯例，生产剔除）+ 夹具精确断言（8.50→850、0.32→32、full 不冒充 some、缺文件→-1、默认构建无视覆盖）；变异检验去掉 ×100 得 9 被抓。
+- 本轮全量：中断构建内 636 OK（skipped=6, xfail=1, 294s）；zam 三件套此前全过。
+- 生产构建脚本本机缺口：`RUNNER_TEMP` 未设导致 line 65 unbound variable（CI 专用变量，脚本按 runner 形状写的）；本机补 `RUNNER_TEMP=/tmp/...` 即可完整跑。
+- **本机 sudo 被 no-new-privileges 挡死**（沙箱内外一致）：openbox 安装（F-04 Xvfb 持久化验收前置）与 workingset helper 重装（mode-3 真机验收前置）都需用户执行：`sudo pacman -S --needed openbox`、`sudo install -o root -g root -m 0755 build/memreduct-zamak-workingset-helper /usr/local/bin/memreduct-zamak-workingset-helper`。
+- run_batch 平静窗复查（12-09 12:50）：PSI some 4.76% ✓ 但换入 ~3988 页/s ✗（门 <200）——主机持续换入是环境状态，哨兵会正确拒绝；继续等双条件窗口。
+- F-04 盘点修正（重要）：**main.zm 的持久化接线已闭环**（启动 load main.zm:3791、菜单/设置页/键盘三条 persist_language 路径、persist_theme、reset），语言下拉 id=123 linux_enabled=true，store 单测 26 OK。上一轮记忆「剩控件启用+接线」过时。真正剩：Xvfb 重启对比验收（p3a-preferences-xvfb.sh 在库）+ ADR-0004 治理推进。
