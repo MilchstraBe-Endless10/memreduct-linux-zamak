@@ -109,7 +109,16 @@ static int64_t read_num(const char *path) {
 
 /* PSI avg10 for "some", in centi (850 == 8.50). -1 when unavailable. */
 static int64_t mr_psi_some_centi(void) {
+#ifdef MEMREDUCT_TESTING
+    /* Unit tests point this at a fixture with a known avg10 so the scale is
+     * decided from data, not from how busy the host happens to be. The
+     * production build never compiles this branch. */
+    const char *override = getenv("MEMREDUCT_TEST_PRESSURE_FILE");
+    FILE *f = fopen(override != NULL && override[0] != '\0' ? override
+                                                            : "/proc/pressure/memory", "r");
+#else
     FILE *f = fopen("/proc/pressure/memory", "r");
+#endif
     if (f == NULL) return -1;
     char line[256];
     int64_t out = -1;

@@ -77,15 +77,35 @@ PULSE_ERR_READ = -2
 PULSE_ERR_WRITE = -3
 
 
-def build_library():
-    out = os.path.join(tempfile.gettempdir(), "mr_pulse_%d.so" % os.getpid())
+def build_library(defines=()):
+    suffix = "_testing" if defines else ""
+    out = os.path.join(tempfile.gettempdir(),
+                       "mr_pulse_%d%s.so" % (os.getpid(), suffix))
     subprocess.run(
         ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
-         "-shared", "-fPIC", "-I", NATIVE,
+         "-shared", "-fPIC", "-I", NATIVE, *defines,
          os.path.join(NATIVE, "balance_pulse.c"), "-o", out, "-lpthread"],
         check=True, capture_output=True, text=True,
     )
     return out
+
+
+def wire_library(lib, result_array, run_array):
+    """Explicit argtypes everywhere: without them ctypes passes Python ints as
+    32-bit values and the upper half of a 64-bit parameter is garbage."""
+    lib.mr_pulse_scope.argtypes = [
+        ctypes.c_char_p, ctypes.c_int64, ctypes.POINTER(result_array)]
+    lib.mr_pulse_scope.restype = ctypes.c_int64
+    lib.mr_pulse_scope_ex.argtypes = [
+        ctypes.c_char_p, ctypes.c_int64, ctypes.c_int64,
+        ctypes.POINTER(result_array)]
+    lib.mr_pulse_scope_ex.restype = ctypes.c_int64
+    lib.mr_pulse_restore_all.argtypes = []
+    lib.mr_pulse_restore_all.restype = ctypes.c_int64
+    lib.mr_pulse_run_scan.argtypes = [
+        ctypes.c_char_p, ctypes.POINTER(run_array),
+        ctypes.c_int64, ctypes.c_int64]
+    lib.mr_pulse_run_scan.restype = ctypes.c_int64
 
 
 def header_field_count(path, struct_name):
@@ -109,20 +129,7 @@ class PulseLibraryTest(unittest.TestCase):
         cls.lib = ctypes.CDLL(cls._libpath)
         cls.ResultArray = ctypes.c_int64 * len(RESULT_FIELDS)
         cls.RunArray = ctypes.c_int64 * len(RUN_FIELDS)
-
-        cls.lib.mr_pulse_scope.argtypes = [
-            ctypes.c_char_p, ctypes.c_int64, ctypes.POINTER(cls.ResultArray)]
-        cls.lib.mr_pulse_scope.restype = ctypes.c_int64
-        cls.lib.mr_pulse_scope_ex.argtypes = [
-            ctypes.c_char_p, ctypes.c_int64, ctypes.c_int64,
-            ctypes.POINTER(cls.ResultArray)]
-        cls.lib.mr_pulse_scope_ex.restype = ctypes.c_int64
-        cls.lib.mr_pulse_restore_all.argtypes = []
-        cls.lib.mr_pulse_restore_all.restype = ctypes.c_int64
-        cls.lib.mr_pulse_run_scan.argtypes = [
-            ctypes.c_char_p, ctypes.POINTER(cls.RunArray),
-            ctypes.c_int64, ctypes.c_int64]
-        cls.lib.mr_pulse_run_scan.restype = ctypes.c_int64
+        wire_library(cls.lib, cls.ResultArray, cls.RunArray)
 
     @classmethod
     def tearDownClass(cls):
@@ -291,17 +298,112 @@ class PulseLibraryTest(unittest.TestCase):
             self.assertGreaterEqual(peak, before)
             self.assertGreaterEqual(peak, after)
 
-    def test_psi_values_are_centi_not_raw_points(self):
-        """The unit is avg10*100: a plausible reading is 0..10000, never 0..100
-        unless the machine is perfectly idle. Guard the scale so a future edit
-        that drops the *100 cannot pass silently."""
-        rc, r = self._pulse()
+
+PRESSURE_FIXTURE_ENV = "MEMREDUCT_TEST_PRESSURE_FILE"
+
+
+class PulsePsiScaleTest(unittest.TestCase):
+    """The PSI unit is avg10*100, and that is decided from a fixture.
+
+    The previous guard compared the live host reading against 100 centi, which
+    conflated "the scale is centi" with "this machine is above 1.00% pressure
+    right now": on an idle host (avg10 0.41) a correct reading of 41 failed the
+    test, and the production build script runs this suite, so a calm machine
+    could not produce a binary. A reading below 1.00 also cannot discriminate
+    the scales at all, so the live host never was a valid oracle.
+
+    These tests feed a known avg10 through the MEMREDUCT_TESTING build of the
+    library and assert the exact centi value.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._libpath = build_library(defines=("-DMEMREDUCT_TESTING",))
+        cls.lib = ctypes.CDLL(cls._libpath)
+        cls.ResultArray = ctypes.c_int64 * len(RESULT_FIELDS)
+        cls.RunArray = ctypes.c_int64 * len(RUN_FIELDS)
+        wire_library(cls.lib, cls.ResultArray, cls.RunArray)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            os.unlink(cls._libpath)
+        except OSError:
+            pass
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="mr-psi-")
+        self.scope = os.path.join(self._tmp, "app-test.scope")
+        os.makedirs(self.scope)
+        for name, text in (("memory.current", str(200 * MIB)),
+                           ("memory.reclaim", ""),
+                           ("memory.stat", "anon 0\nfile 0\n")):
+            with open(os.path.join(self.scope, name), "w", encoding="ascii") as fh:
+                fh.write(text)
+        self.pressure = os.path.join(self._tmp, "pressure")
+
+    def tearDown(self):
+        os.environ.pop(PRESSURE_FIXTURE_ENV, None)
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _pulse_reading(self, pressure_text):
+        """One pulse against a /proc/pressure/memory fixture; None = no file."""
+        if pressure_text is not None:
+            with open(self.pressure, "w", encoding="ascii") as fh:
+                fh.write(pressure_text)
+        os.environ[PRESSURE_FIXTURE_ENV] = self.pressure
+        result = self.ResultArray()
+        rc = self.lib.mr_pulse_scope(self.scope.encode(), 100, result)
         self.assertEqual(rc, PULSE_OK)
-        peak = r[RESULT_F["psi_peak_centi"]]
-        if peak > 0:
-            self.assertGreater(
-                peak, 100,
-                "PSI %d looks like raw avg10 points, not centi" % peak)
+        return {name: result[RESULT_F[name]]
+                for name in ("psi_before_centi", "psi_after_centi", "psi_peak_centi")}
+
+    def test_scale_is_centi(self):
+        # 8.50% is 850. A raw-points reading would be 8 or 9.
+        r = self._pulse_reading(
+            "some avg10=8.50 avg60=1.00 avg300=0.50 total=1\n"
+            "full avg10=9.99 avg60=0.00 avg300=0.00 total=0\n")
+        self.assertEqual(
+            [r["psi_before_centi"], r["psi_after_centi"], r["psi_peak_centi"]],
+            [850, 850, 850])
+
+    def test_reading_below_one_point_keeps_its_centi(self):
+        # The exact shape of the idle-host reading that broke the old guard:
+        # 0.32% is 32 centi. Dropping the *100 would report 0 here.
+        r = self._pulse_reading(
+            "some avg10=0.32 avg60=4.34 avg300=5.24 total=1\n")
+        self.assertEqual(r["psi_before_centi"], 32)
+        self.assertEqual(r["psi_peak_centi"], 32)
+
+    def test_full_line_is_never_read_as_some(self):
+        # Only the "some" line is the stall signal the guard is defined on.
+        r = self._pulse_reading(
+            "some avg10=1.00 avg60=0.00 avg300=0.00 total=1\n"
+            "full avg10=97.00 avg60=0.00 avg300=0.00 total=0\n")
+        self.assertEqual(r["psi_before_centi"], 100)
+
+    def test_missing_pressure_file_is_minus_one(self):
+        # No fixture file and no live read under the fixture path: -1 is the
+        # only acceptable stand-in, never 0.
+        r = self._pulse_reading(None)
+        self.assertEqual(
+            [r["psi_before_centi"], r["psi_after_centi"], r["psi_peak_centi"]],
+            [-1, -1, -1])
+
+    def test_hook_is_compiled_out_of_the_default_build(self):
+        # The default (production-shaped) build must ignore the fixture: with
+        # the variable pointing at 97.00 it still reports the live host, and
+        # a live reading can never be the fixture's 9700.
+        with open(self.pressure, "w", encoding="ascii") as fh:
+            fh.write("some avg10=97.00 avg60=0.00 avg300=0.00 total=1\n")
+        os.environ[PRESSURE_FIXTURE_ENV] = self.pressure
+        plain = ctypes.CDLL(build_library())
+        wire_library(plain, self.ResultArray, self.RunArray)
+        result = self.ResultArray()
+        rc = plain.mr_pulse_scope(self.scope.encode(), 100, result)
+        os.unlink(plain._name)
+        self.assertEqual(rc, PULSE_OK)
+        self.assertNotEqual(result[RESULT_F["psi_before_centi"]], 9700)
 
     # ---- the restored flag is gone on purpose ----
 
