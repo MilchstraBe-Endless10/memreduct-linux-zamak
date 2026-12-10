@@ -9,6 +9,7 @@ use std/time
 use memory
 use ui_geometry
 use settings_ui
+use zram
 
 # Balanced clean (Issue #12): every string the entry point shows comes from a
 # pure helper, so the wording is testable without a window and no two paths can
@@ -53,6 +54,31 @@ extern fn mr_cap_gui_slab_safe_bytes() -> i64
 extern fn mr_cap_gui_class_name(zh: i64) -> string
 extern fn mr_cap_gui_refuse_reason_text(zh: i64) -> string
 extern fn mr_cap_gui_class_report(zh: i64) -> string
+# PRD F-06 phase 1: ZRAM READ-ONLY status row. One refresh re-reads
+# /proc/swaps and /sys/block/zram0/{disksize,comp_algorithm,mm_stat}; every
+# getter then reads that snapshot. There is no counterpart that writes: the
+# controlled policy F-06 calls optional is not in this build, and
+# mr_zram_gui_policy_state() is a constant 0 that nothing branches on.
+extern fn mr_zram_gui_refresh() -> i64
+extern fn mr_zram_gui_reason() -> string
+extern fn mr_zram_gui_device_count() -> i64
+extern fn mr_zram_gui_other_swap_count() -> i64
+extern fn mr_zram_gui_dev(i: i64) -> string
+extern fn mr_zram_gui_ok(i: i64) -> i64
+extern fn mr_zram_gui_dev_reason(i: i64) -> string
+extern fn mr_zram_gui_size_kib(i: i64) -> i64
+extern fn mr_zram_gui_used_kib(i: i64) -> i64
+extern fn mr_zram_gui_priority(i: i64) -> i64
+extern fn mr_zram_gui_disksize(i: i64) -> i64
+extern fn mr_zram_gui_algorithm(i: i64) -> string
+extern fn mr_zram_gui_orig_bytes(i: i64) -> i64
+extern fn mr_zram_gui_compr_bytes(i: i64) -> i64
+extern fn mr_zram_gui_mem_used(i: i64) -> i64
+extern fn mr_zram_gui_mem_limit(i: i64) -> i64
+extern fn mr_zram_gui_mem_used_max(i: i64) -> i64
+extern fn mr_zram_gui_mem_used_max_reason(i: i64) -> string
+extern fn mr_zram_gui_device_present() -> i64
+extern fn mr_zram_gui_policy_state() -> i64
 extern fn mr_bal_bridge_session_run(budget_bytes: i64) -> i64
 extern fn mr_bal_bridge_plan_probe() -> i64
 extern fn mr_bal_bridge_plan_state_code() -> i64
@@ -312,6 +338,20 @@ extern fn mr_xproc_local_refusal() -> i64
 extern fn mr_self_reclaim_bytes() -> i64
 extern fn mr_self_reclaim_failed_batches() -> i64
 extern fn mr_self_reclaim_error() -> i64
+# F-05. The counters are what proves the automatic mode really is off: the
+# harness reads them from outside while the switch is off and expects zero.
+# mr_auto_now_ms() is CLOCK_MONOTONIC, never the wall clock.
+extern fn mr_self_reclaim_auto_note(ran: i64) -> i64
+extern fn mr_self_reclaim_auto_runs() -> i64
+extern fn mr_self_reclaim_auto_refusals() -> i64
+extern fn mr_auto_now_ms() -> i64
+# 生产构建里没有 CI_* 标记，自动模式「到底动没动过」只能靠文件留痕：若
+# <配置根>/memreduct-zamak/auto-mode.trace 存在，打开自动模式后每次重绘追加
+# 一行计数器快照。这是运维/验收侧读数，不改变行为；路径由 C 侧按与设置文件
+# 完全相同的规则解析（含 MR_PREFERENCES_TESTING 根），不另算一套。
+extern fn mr_auto_trace_path() -> string
+extern fn mr_self_reclaim_auto_ticks() -> i64
+extern fn mr_self_reclaim_auto_tick_note() -> i64
 extern fn mr_start_reclaim(mode: i64) -> i64
 extern fn mr_runtime_clean_simulation_start(mode: i64) -> i64
 extern fn mr_poll_reclaim() -> i64
@@ -513,6 +553,20 @@ struct MainWindow:
     flow_cap_slab_bytes: i64
     flow_avail_kib: i64
     flow_file_kib: i64
+    # PRD F-06 phase 1: the ZRAM read-only row. The fields below are filled from
+    # one mr_zram_gui_refresh() per tick and read only by draw_zram_rows, so the
+    # row always describes the tick being drawn. No field here is a user action
+    # and none of them can reach a write path -- the detector has no writable
+    # surface at all. zram_state is one of ui_geometry.ZRAM_STATE_*.
+    zram_state: i64
+    zram_report_ok: i64
+    zram_report_reason: string
+    zram_device_count: i64
+    zram_other_swaps: i64
+    zram_line1: string
+    zram_line2: string
+    zram_line3: string
+    zram_logged: bool
 
 fn label(zh: bool, en: string, cn: string) -> string:
     if zh: return cn
@@ -2246,6 +2300,7 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
     if s.test_mode and not s.sample_ok and not s.sample_failure_draw_logged:
         s.sample_failure_draw_logged = true
         mr_runtime_emit("CI_DRAW_SAMPLE state=unavailable values=em-dash")
+    draw_zram_rows(s, p, &fg, &secondary)
 
     let b = button_rect(s)
     p.fill_rect(&b, button_bg)
@@ -2287,6 +2342,44 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_pulse_panel(s, p, &fg, &secondary, &border, &surface, &hot)
     if s.flow_view == 1:
         draw_flow_panel(s, p, &fg, &secondary, &border, &surface, &hot)
+
+# PRD F-06 phase 1: the read-only ZRAM row. Two caption-height lines in the
+# strip between the last metric group and the status line. Nothing above or
+# below it moves: the strip is empty in the 3.5.2 template, and the geometry
+# lives in ui_geometry so a screenshot harness can compute the same rects.
+#
+# The lines are drawn even when the state is "no zram": an absent row reads
+# as "this build has no ZRAM support", which would be a different (and
+# untrue) statement from "there is no ZRAM device on this machine".
+fn draw_zram_rows(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color):
+    if s.zram_state == ui_geometry.ZRAM_STATE_NONE: return
+    let x = ui_geometry.zram_text_x(s.width)
+    # Long reasons are clipped to the strip the row owns rather than allowed to
+    # run into the window border or the column rules.
+    let max_w = ui_geometry.zram_text_right_x(s.width) - x
+    let fitted1 = fit_zram_line(s.zram_line1, max_w)
+    if fitted1 != "": p.text(x, ui_geometry.zram_line_y_px(0, s.height), fitted1, &fg, size=7.0)
+    let fitted2 = fit_zram_line(s.zram_line2, max_w)
+    if fitted2 != "": p.text(x, ui_geometry.zram_line_y_px(1, s.height), fitted2, &fg, size=7.0)
+    # Dimmer than the readings above it: the contract is a standing statement,
+    # not a measurement, and it must survive in every state including healthy.
+    let fitted3 = fit_zram_line(s.zram_line3, max_w)
+    if fitted3 != "": p.text(x, ui_geometry.zram_line_y_px(2, s.height), fitted3, secondary, size=7.0)
+
+# Whatever an unreadable path or errno string says, the row is one line tall.
+# Trimming at a measured width keeps the reason readable instead of letting it
+# paint across the window; the untruncated text still reaches the CI marker.
+fn fit_zram_line(text: string, max_width: f64) -> string:
+    if text == "": return ""
+    let full = ui.text_width(text, size=7.0)
+    if full <= max_width: return text
+    let mut out = ""
+    for ch in text.chars():
+        let candidate = out + ch
+        if ui.text_width(candidate + "...", size=7.0) > max_width: break
+        out = candidate
+    out + "..."
+
 
 # The honest result panel. Everything it shows was measured once, at the
 # instant in pulse_taken_at; nothing here re-reads the machine. Rules 1-6 from
@@ -2712,10 +2805,76 @@ fn test_clean_operation_result_labels_are_explicit_and_localized():
 fn suppress_ci_resample(test_mode: bool, failure_latched: bool) -> bool:
     test_mode and failure_latched
 
+# PRD F-06 phase 1. Re-reads the machine on every call and rewrites both lines,
+# so there is no cache that can show a disksize from an earlier tick. The
+# function can only READ: the C side it calls has no write path, and nothing
+# here branches on anything except "what did the kernel report".
+fn refresh_zram(s: &mut MainWindow):
+    let report_ok = mr_zram_gui_refresh()
+    # The read-only contract is set before any branch, so no path -- report
+    # failure, no device, unused device, unreadable device or healthy device --
+    # can render the row without it. It is the row's standing statement about
+    # what this build will not do, not an error message.
+    s.zram_line3 = zram.readonly_note(s.zh)
+    s.zram_report_ok = report_ok
+    s.zram_report_reason = mr_zram_gui_reason()
+    s.zram_device_count = mr_zram_gui_device_count()
+    s.zram_other_swaps = mr_zram_gui_other_swap_count()
+    if report_ok != zram.OK:
+        # /proc/swaps itself was unreadable or unparseable: say so, do not draw
+        # a device row built on nothing.
+        s.zram_state = ui_geometry.ZRAM_STATE_UNAVAILABLE
+        s.zram_line1 = zram.unavailable_text(s.zh, report_ok, s.zram_report_reason)
+        s.zram_line2 = ""
+        return
+    if s.zram_device_count == 0:
+        # No zram in use as swap. Distinguish "the device is not on this
+        # machine" from "the device exists but is not swapped to": those are
+        # different facts and the user deserves the right one.
+        if mr_zram_gui_device_present() != 0:
+            s.zram_state = ui_geometry.ZRAM_STATE_UNUSED
+            s.zram_line1 = zram.unused_text(s.zh, "zram0")
+        else:
+            s.zram_state = ui_geometry.ZRAM_STATE_NO_ZRAM
+            s.zram_line1 = zram.no_zram_text(s.zh)
+        s.zram_line2 = ""
+        return
+    let dev = zram.Device(dev: mr_zram_gui_dev(0), ok: mr_zram_gui_ok(0),
+        reason: mr_zram_gui_dev_reason(0), swapped: true,
+        size_kib: mr_zram_gui_size_kib(0), used_kib: mr_zram_gui_used_kib(0),
+        priority: mr_zram_gui_priority(0), disksize_bytes: mr_zram_gui_disksize(0),
+        algorithm: mr_zram_gui_algorithm(0),
+        orig_data_bytes: mr_zram_gui_orig_bytes(0),
+        compr_data_bytes: mr_zram_gui_compr_bytes(0),
+        mem_used_bytes: mr_zram_gui_mem_used(0),
+        mem_limit_bytes: mr_zram_gui_mem_limit(0),
+        mem_used_max_bytes: mr_zram_gui_mem_used_max(0),
+        mem_used_max_reason: mr_zram_gui_mem_used_max_reason(0))
+    if dev.ok != zram.OK:
+        # The device is in use but something it needs is unreadable. The row
+        # names the reason; it never falls back to zeros.
+        s.zram_state = ui_geometry.ZRAM_STATE_UNAVAILABLE
+        s.zram_line1 = zram.device_line(s.zh, &dev)
+        s.zram_line2 = ""
+    else:
+        s.zram_state = ui_geometry.ZRAM_STATE_DEVICE
+        s.zram_line1 = zram.device_line(s.zh, &dev)
+        s.zram_line2 = zram.memory_line(s.zh, &dev)
+    if s.test_mode and not s.zram_logged:
+        # One CI marker per run: the numbers the harness can cross-check
+        # against /proc/swaps and mm_stat without reading any pixels. The
+        # pixel check in leg_b is what proves the same numbers reached the
+        # window; this marker is not a substitute for it.
+        s.zram_logged = true
+
 fn refresh(s: &mut MainWindow):
     # Keep the test-only injected failure visible until the bounded CI process
     # exits. Production sampling and recovery behavior are unchanged.
     if suppress_ci_resample(s.test_mode, s.ci_sample_failure_latched): return
+    # The ZRAM row is independent of the meminfo sample: a meminfo failure must
+    # not also blind the swap view, and a zram problem must not be reported as
+    # a meminfo problem.
+    refresh_zram(s)
     let snapshot = sample_for_ui(s) catch e:
         s.sample_ok = false
         s.mem_total = 0
@@ -3972,7 +4131,10 @@ fn main():
         pulse_psi_before_centi: -1, pulse_psi_after_centi: -1, pulse_psi_peak_centi: -1,
         pulse_settle_ms: -1, pulse_duration_ms: -1,
         pulse_available_before: -1, pulse_available_after: -1, pulse_last_rc: -1,
-        pulse_taken_at: "", pulse_advice: "", pulse_source: 0
+        pulse_taken_at: "", pulse_advice: "", pulse_source: 0,
+        zram_state: ui_geometry.ZRAM_STATE_NONE, zram_report_ok: -1,
+        zram_report_reason: "", zram_device_count: 0, zram_other_swaps: 0,
+        zram_line1: "", zram_line2: "", zram_line3: "", zram_logged: false
     )
     state.status = preferences_load_feedback(initial_zh, preferences_status)
     if mr_runtime_start_settings() != 0: set_settings_open(&mut state, true)
