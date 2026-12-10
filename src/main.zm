@@ -319,10 +319,14 @@ extern fn mr_runtime_mock_stage() -> i64
 extern fn mr_preferences_load() -> i64
 extern fn mr_preferences_language() -> i64
 extern fn mr_preferences_theme() -> i64
+extern fn mr_preferences_always_on_top() -> i64
+extern fn mr_preferences_confirm_clear() -> i64
 extern fn mr_preferences_values_known() -> i64
 extern fn mr_preferences_can_save() -> i64
 extern fn mr_preferences_set_language(language: i64) -> i64
 extern fn mr_preferences_set_theme(theme: i64) -> i64
+extern fn mr_preferences_set_always_on_top(always_on_top: i64) -> i64
+extern fn mr_preferences_set_confirm_clear(confirm_clear: i64) -> i64
 extern fn mr_preferences_reset() -> i64
 extern fn mr_gui_window_mode(settings: i64) -> i64
 extern fn mr_gui_prepare_main_close() -> i64
@@ -332,6 +336,7 @@ extern fn mr_gui_settings_window_exists() -> i64
 extern fn mr_gui_settings_close_handler_connected() -> i64
 extern fn mr_gui_lock_window_sizes(main_width: i64, main_height: i64, settings_width: i64, settings_height: i64) -> i64
 extern fn mr_gui_set_main_background(dark: i64) -> i64
+extern fn mr_gui_set_always_on_top(on: i64) -> i64
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
 extern fn mr_gui_settings_scroll_x() -> i64
@@ -450,6 +455,10 @@ struct MainWindow:
     xproc_after_wsbr_exit: i64
     xproc_after_wsbr_signal: i64
     preferences_load_status: i64
+    # Schema 2 settings that must survive a restart. Defaults are upstream's:
+    # not always on top, and ask before clearing.
+    always_on_top: bool
+    confirm_clear: bool
     settings_open: bool
     settings: settings_ui.State
     # Q17 per-app high-pressure reclaim. `pulse_view` is 0 (no panel), 1 (panel
@@ -567,6 +576,7 @@ fn apply_stored_preferences(s: &mut MainWindow, status: i64):
                 s.dark = theme == 1
                 s.preferences_load_status = 1
                 mr_gui_set_main_background(if s.dark: 1 else: 0)
+                sync_persisted_window_preferences(s)
                 s.status = preferences_store_feedback(s.zh, status)
                 if s.settings_open: s.settings.status = s.status
                 s.canvas.redraw()
@@ -585,6 +595,31 @@ fn persist_language(s: &mut MainWindow, language: i64):
 fn persist_theme(s: &mut MainWindow, theme: i64):
     let result = mr_preferences_set_theme(theme)
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=theme value={theme} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+# Re-read the two schema 2 booleans into the window state and apply the one
+# with an immediate system effect. Called after any store write so the UI and
+# the window manager cannot drift from what is on disk.
+fn sync_persisted_window_preferences(s: &mut MainWindow):
+    let stored_top = mr_preferences_always_on_top()
+    let stored_confirm = mr_preferences_confirm_clear()
+    if stored_top == 0 or stored_top == 1: s.always_on_top = stored_top == 1
+    if stored_confirm == 0 or stored_confirm == 1: s.confirm_clear = stored_confirm == 1
+    let applied = mr_gui_set_always_on_top(if s.always_on_top: 1 else: 0)
+    if s.test_mode: mr_runtime_emit(f"CI_KEEP_ABOVE enabled={s.always_on_top} applied={applied != 0} source=preferences")
+    if s.settings_open:
+        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear)
+
+fn persist_always_on_top(s: &mut MainWindow, on: bool):
+    let value = if on: 1 else: 0
+    let result = mr_preferences_set_always_on_top(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=always_on_top value={value} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+fn persist_confirm_clear(s: &mut MainWindow, on: bool):
+    let value = if on: 1 else: 0
+    let result = mr_preferences_set_confirm_clear(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=confirm_clear value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
 fn reset_preferences(s: &mut MainWindow):
@@ -2732,6 +2767,11 @@ fn sample_for_ui(s: &mut MainWindow) -> memory.Snapshot!string:
         fail "injected non-privileged CI sample failure"
     memory.sample()?
 
+fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool) -> settings_ui.State:
+    let mut settings = settings_ui.initial(test_mode)
+    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear)
+    settings
+
 fn set_settings_open(s: &mut MainWindow, open: bool):
     if s.settings_open == open: return
     let mode = if open: 1 else: 0
@@ -2745,7 +2785,7 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
     s.menu = 0
     s.pressed = 0.0
     if open:
-        s.settings = settings_ui.initial(s.test_mode)
+        s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear)
         s.settings.status = preferences_load_feedback(s.zh, s.preferences_load_status)
         let widget_preview = mr_runtime_widget_preview_resource()
         if widget_preview != 0:
@@ -3014,6 +3054,29 @@ fn open_clean_menu(s: &mut MainWindow, source: string):
         mr_runtime_emit(f"CI_BALANCED_ROW x={row9.x} y={row9.y} w={row9.w} h={row9.h}")
     log_popup(s, "clean", &clean_popup_rect(s))
 
+# The actual start of a reclaim, shared by the confirmation panel and by the
+# Clean row when the user has turned the confirmation preference off. Keeping
+# one implementation means the "no confirmation" path cannot skip the sample
+# guard or start a different backend than the confirmed path.
+fn begin_clean(s: &mut MainWindow):
+    if not s.sample_ok:
+        s.clean_state = 12
+        s.status = clean_result_status(s.zh, 12)
+        if s.test_mode: mr_runtime_emit("CI_CLEAN_SIM result=not-started-sample-unavailable mock_helper_called=false no_system_write=true")
+        return
+    s.clean_before_available = s.mem_available
+    let start_result = if s.clean_simulation: mr_runtime_clean_simulation_start(0) else: mr_start_reclaim(0)
+    if start_result == 0:
+        s.clean_state = 2
+        s.status = clean_progress_status(s.clean_simulation, s.zh, 2)
+        let backend = if s.clean_simulation: "mock" else: "pkexec"
+        let marker = if s.clean_simulation: "CI_CLEAN_SIM" else: "CI_CLEAN"
+        if s.test_mode: mr_runtime_emit(f"{marker} stage=confirmed observed_memavailable_before_kib={s.clean_before_available} source=/proc/meminfo backend={backend} started=true")
+    else:
+        s.clean_state = clean_start_failure_state(start_result)
+        s.status = clean_result_status(s.zh, s.clean_state)
+        if s.test_mode: mr_runtime_emit(f"CI_CLEAN result=start-failed start_state={start_result} automatic_retry=false")
+
 fn activate(s: &mut MainWindow, target: f64):
     if s.flow_view == 1:
         if target == 940.0:
@@ -3136,23 +3199,7 @@ fn activate(s: &mut MainWindow, target: f64):
     elif target == 19.0:
         flow_open(s)
     elif target == 710.0 and s.clean_state == 1:
-        if not s.sample_ok:
-            s.clean_state = 12
-            s.status = clean_result_status(s.zh, 12)
-            if s.test_mode: mr_runtime_emit("CI_CLEAN_SIM result=not-started-sample-unavailable mock_helper_called=false no_system_write=true")
-        else:
-            s.clean_before_available = s.mem_available
-            let start_result = if s.clean_simulation: mr_runtime_clean_simulation_start(0) else: mr_start_reclaim(0)
-            if start_result == 0:
-                s.clean_state = 2
-                s.status = clean_progress_status(s.clean_simulation, s.zh, 2)
-                let backend = if s.clean_simulation: "mock" else: "pkexec"
-                let marker = if s.clean_simulation: "CI_CLEAN_SIM" else: "CI_CLEAN"
-                if s.test_mode: mr_runtime_emit(f"{marker} stage=confirmed observed_memavailable_before_kib={s.clean_before_available} source=/proc/meminfo backend={backend} started=true")
-            else:
-                s.clean_state = clean_start_failure_state(start_result)
-                s.status = clean_result_status(s.zh, s.clean_state)
-                if s.test_mode: mr_runtime_emit(f"CI_CLEAN result=start-failed start_state={start_result} automatic_retry=false")
+        begin_clean(s)
     elif target == 711.0 and s.clean_state == 1:
         s.clean_state = 5
         s.status = clean_result_status(s.zh, 5)
@@ -3348,12 +3395,19 @@ fn activate(s: &mut MainWindow, target: f64):
                 if s.test_mode: mr_runtime_emit("CI_CLEAN_SELF_MENU action=skipped reason=busy")
         elif index == 1:
             if (s.clean_simulation or (s.clean_production and s.main_close_guard_ready)) and clean_simulation_can_start(s.clean_state):
-                s.clean_state = 1
-                s.clean_confirm_focus = 0
                 s.status = ""
-                if s.test_mode:
-                    let confirm_mode = if s.clean_simulation: "simulation" else: "production"
-                    mr_runtime_emit(f"CI_CLEAN_CONFIRM open=true mode={confirm_mode}")
+                if s.confirm_clear:
+                    # Settings > Cleanup confirmation is on (the upstream default).
+                    s.clean_state = 1
+                    s.clean_confirm_focus = 0
+                    if s.test_mode:
+                        let confirm_mode = if s.clean_simulation: "simulation" else: "production"
+                        mr_runtime_emit(f"CI_CLEAN_CONFIRM open=true mode={confirm_mode} confirm_clear=true")
+                else:
+                    # The user turned the confirmation off; start through the same
+                    # helper the confirm button uses, so guards are not bypassed.
+                    if s.test_mode: mr_runtime_emit("CI_CLEAN_CONFIRM open=false reason=confirm_clear_disabled")
+                    begin_clean(s)
             else:
                 # Report the REASON this row is disabled, not a blanket "disabled".
                 # The old text bundled "safe window-close handling unavailable"
@@ -3726,7 +3780,9 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
             elif action == 10: persist_language(s, 0)
             elif action == 11: persist_language(s, 1)
             elif action == 12: reset_preferences(s)
-            if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target}")
+            elif action == 13: persist_always_on_top(s, s.settings.always_on_top)
+            elif action == 14: persist_confirm_clear(s, s.settings.confirm_clear)
+            if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target} action={action}")
         s.settings_canvas.redraw()
         s.canvas.redraw()
     else:
@@ -3752,6 +3808,10 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         if s.test_mode:
             if s.zh: mr_runtime_emit("CI_LOCALE locale=zh-CN source=IDC_LANGUAGE_123")
             else: mr_runtime_emit("CI_LOCALE locale=en source=IDC_LANGUAGE_123")
+    elif action == 13:
+        persist_always_on_top(s, s.settings.always_on_top)
+    elif action == 14:
+        persist_confirm_clear(s, s.settings.confirm_clear)
     s.settings_canvas.redraw()
     s.canvas.redraw()
 
@@ -3791,11 +3851,17 @@ fn main():
     let preferences_status = mr_preferences_load()
     let mut initial_zh = false
     let mut initial_dark = false
+    let mut initial_always_on_top = false
+    let mut initial_confirm_clear = true
     if preferences_status == 0 or preferences_status == 1:
         initial_zh = mr_preferences_language() == 1
         initial_dark = mr_preferences_theme() == 1
+        initial_always_on_top = mr_preferences_always_on_top() == 1
+        initial_confirm_clear = mr_preferences_confirm_clear() != 0
     let initial_language_value = if initial_zh: 1 else: 0
     let initial_theme_value = if initial_dark: 1 else: 0
+    let initial_top_value = if initial_always_on_top: 1 else: 0
+    let initial_confirm_value = if initial_confirm_clear: 1 else: 0
     let width = ui_geometry.main_window_width_px()
     let height = ui_geometry.main_window_height_px()
     let window = ui.window("Mem Reduct", width, height)
@@ -3810,6 +3876,9 @@ fn main():
     let font_family = font_policy_name(font_policy)
     let fixed_size_policy = mr_gui_lock_window_sizes(width, height, settings_width, settings_height)
     let main_background_ready = mr_gui_set_main_background(if initial_dark: 1 else: 0)
+    # Keep-above is a window-manager property, so it is applied at startup from
+    # the stored preference and immediately on every toggle.
+    let main_keep_above = mr_gui_set_always_on_top(if initial_always_on_top: 1 else: 0)
     let clean_simulation = test_mode and mr_runtime_clean_simulation_enabled() != 0
     let xproc_simulation = test_mode and mr_runtime_xproc_simulation_enabled() != 0
     # Production cleaning is compiled in but stays inert unless the build opted in.
@@ -3824,6 +3893,8 @@ fn main():
         mr_runtime_emit(f"CI_WINDOW_SIZE_POLICY fixed={fixed_size_policy}")
         mr_runtime_emit(f"CI_FONT_POLICY result={font_policy} family={font_family} size_pt=8")
         mr_runtime_emit(f"CI_MAIN_BACKGROUND initialized={main_background_ready}")
+        mr_runtime_emit(f"CI_KEEP_ABOVE enabled={initial_top_value} applied={main_keep_above != 0} source=preferences")
+        mr_runtime_emit(f"CI_PREFERENCES_EXTENDED always_on_top={initial_top_value} confirm_clear={initial_confirm_value}")
         mr_runtime_emit(f"CI_PREFERENCES load_status={preferences_status} language={initial_language_value} theme={initial_theme_value} can_save={mr_preferences_can_save() != 0}")
         mr_runtime_emit(f"CI_CLEAN_SIM enabled={clean_simulation} mock_bridge_connected={clean_simulation} production_bridge_connected={clean_production}")
         mr_runtime_emit(f"CI_XPROC_SIM enabled={xproc_simulation} mock_bridge_connected={xproc_simulation} production_bridge_connected={not xproc_simulation and mr_xproc_enabled() != 0}")
@@ -3887,7 +3958,8 @@ fn main():
         bal_result_batches_rejected: 0, bal_result_available_delta: 0, bal_view: 0,
         bal_scope_index: -1, bal_scope_count: 0, bal_scope_scroll: 0, bal_focus: 0,
         preferences_load_status: preferences_status,
-        settings_open: false, settings: settings_ui.initial(test_mode),
+        always_on_top: initial_always_on_top, confirm_clear: initial_confirm_clear,
+        settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear),
         pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
         flow_view: 0, flow_step: 0, flow_risk_ok: false,
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,

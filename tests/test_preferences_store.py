@@ -1,6 +1,7 @@
 """P3A preference store tests; every target is rooted in a TemporaryDirectory."""
 import ctypes
 import fcntl
+import hashlib
 import os
 import pathlib
 import stat
@@ -63,9 +64,11 @@ def compile_store(output, test_root=None):
 def bind_api(library):
     for name in (
         'mr_preferences_load', 'mr_preferences_language', 'mr_preferences_theme',
+        'mr_preferences_always_on_top', 'mr_preferences_confirm_clear',
         'mr_preferences_values_known', 'mr_preferences_can_save',
         'mr_preferences_reset', 'mr_preferences_set_language',
-        'mr_preferences_set_theme', 'mr_preferences_last_stage',
+        'mr_preferences_set_theme', 'mr_preferences_set_always_on_top',
+        'mr_preferences_set_confirm_clear', 'mr_preferences_last_stage',
         'mr_preferences_last_error', 'mr_preferences_last_rename_succeeded',
         'mr_preferences_last_readback_status',
     ):
@@ -73,6 +76,8 @@ def bind_api(library):
         function.restype = ctypes.c_int64
     library.mr_preferences_set_language.argtypes = [ctypes.c_int64]
     library.mr_preferences_set_theme.argtypes = [ctypes.c_int64]
+    library.mr_preferences_set_always_on_top.argtypes = [ctypes.c_int64]
+    library.mr_preferences_set_confirm_clear.argtypes = [ctypes.c_int64]
     if hasattr(library, 'mr_preferences_test_inject_fault'):
         library.mr_preferences_test_inject_fault.argtypes = [ctypes.c_int64]
         library.mr_preferences_test_inject_fault.restype = ctypes.c_int64
@@ -126,8 +131,43 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=zh-CN\ntheme=dark\n')
         self.assertEqual(self.lib.mr_preferences_set_language(1), NO_CHANGE)
 
+    def test_schema2_extension_is_sparse_and_keeps_canonical_default_bytes(self):
+        expected_default = b'schema=1\nlanguage=en\ntheme=light\n'
+        self.assertEqual(hashlib.sha256(expected_default).hexdigest(),
+                         'a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d')
+        self.assertEqual(self.lib.mr_preferences_load(), ABSENT)
+        self.assertEqual((self.lib.mr_preferences_always_on_top(), self.lib.mr_preferences_confirm_clear()), (0, 1))
+        # Creating a default file must stay byte-identical to schema 1: the
+        # extension is written only when it carries a non-default value.
+        self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(), expected_default)
+        self.assertEqual(len(self.config.read_bytes()), 33)
+        # A real extension upgrades to schema 2 and appends only that line.
+        self.assertEqual(self.lib.mr_preferences_set_always_on_top(1), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(),
+                         b'schema=2\nlanguage=en\ntheme=light\nalways_on_top=1\n')
+        self.assertEqual(self.lib.mr_preferences_set_confirm_clear(0), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(),
+                         b'schema=2\nlanguage=en\ntheme=light\nalways_on_top=1\nconfirm_clear=0\n')
+        # A schema 2 file must survive a fresh in-process load.
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual((self.lib.mr_preferences_always_on_top(), self.lib.mr_preferences_confirm_clear()), (1, 0))
+        # Clearing both extensions returns to the schema 1 canonical bytes.
+        self.assertEqual(self.lib.mr_preferences_set_always_on_top(0), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_confirm_clear(1), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(), expected_default)
+        self.assertEqual(self.lib.mr_preferences_set_always_on_top(2), INVALID_ARGUMENT)
+        self.assertEqual(self.lib.mr_preferences_set_confirm_clear(-1), INVALID_ARGUMENT)
+        self.assertEqual(self.config.read_bytes(), expected_default)
+
+    def test_schema1_file_without_extension_lines_uses_upstream_defaults(self):
+        self.write_config(b'schema=1\nlanguage=zh-CN\ntheme=dark\n')
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual((self.lib.mr_preferences_always_on_top(), self.lib.mr_preferences_confirm_clear()), (0, 1))
+        self.assertEqual(self.lib.mr_preferences_set_theme(1), NO_CHANGE)
+
     def test_unknown_future_schema_is_not_downgraded_by_reset_or_set(self):
-        original = b'schema=2\nlanguage=ja\ntheme=dim\nnew_setting=keep\n'
+        original = b'schema=3\nlanguage=ja\ntheme=dim\nnew_setting=keep\n'
         self.write_config(original)
         self.assertEqual(self.lib.mr_preferences_load(), UNSUPPORTED_SCHEMA)
         self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 0))

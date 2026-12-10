@@ -34,6 +34,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 artifact_dir="$(printenv ARTIFACT_DIR || true)"
 tmp_root="$(printenv RUNNER_TEMP || printf /tmp)"
 if [[ -z "$artifact_dir" ]]; then artifact_dir="$(mktemp -d "$tmp_root/memreduct-p3a-preferences-artifacts.XXXXXX")"; else mkdir -p "$artifact_dir"; fi
+: >"$artifact_dir/leg-b-assertions.txt"
 
 for cmd in Xvfb openbox xdotool xwininfo xprop import identify convert compare xdpyinfo xrdb sha256sum stat; do
   command -v "$cmd" >/dev/null || { printf 'Missing P3A Xvfb test command: %s\n' "$cmd" >&2; exit 2; }
@@ -277,6 +278,7 @@ assert_same() {
     return 1
   fi
   printf 'changed_pixels=0\n' | tee -a "$artifact_dir/$report"
+  ok "pixels_identical report=$report"
 }
 assert_changed() {
   local left="$1" right="$2" report="$3" status metric
@@ -291,6 +293,7 @@ assert_changed() {
     return 1
   }
   printf 'changed_pixels=%s\n' "$metric" | tee -a "$artifact_dir/$report"
+  ok "pixels_changed=$metric report=$report"
 }
 
 # ---------------------------------------------------------------------------
@@ -301,8 +304,10 @@ assert_changed() {
 # 不许删、不许改成恒真、不许混算成 PASS。
 #
 # ★ 2026-12-10 重要更正：曾经登记在这个机制下的 6 条设置窗断言**全部作废并
-#   转正**（ComboBox 鼠标选择、Close 按钮、Windows-only 复选框反馈、Reset
-#   确认框取消/确认、键盘 Tab+Space+End+Return、Enter 保持当前页）。
+#   转正**（ComboBox 鼠标选择、Close 按钮、复选框反馈、Reset 确认框取消/确认、
+#   键盘 Tab+Space+End+Return、Enter 保持当前页）。其中 116「Always on top」
+#   在 F-04 之后不再是 Windows-only：它是真的会落盘并跨重启生效的开关；真正
+#   被产品有意禁用的是 117/118/119/121，点击只回状态栏，不写任何文件。
 #   它们当时「点不到」的真因不是本机缺少指针注入、也不是 GTK 吞键，而是设置窗
 #   几何被 pin 成 client 高度 335，canvas 实际只有 548x279，而命中测试仍按
 #   558x335 计算 —— 绘制与命中两套坐标系。修复 native/gui_window.c 之后
@@ -340,9 +345,20 @@ capture_state() {
   sleep 0.1
 }
 assert_config() {
-  local language="$1" theme="$2" label="$3" expected mode owner
+  local language="$1" theme="$2" label="$3" always_on_top="${4:-}" confirm_clear="${5:-}"
+  local expected mode owner
   expected="$runtime_dir/expected-$label.conf"
-  printf 'schema=1\nlanguage=%s\ntheme=%s\n' "$language" "$theme" >"$expected"
+  # Schema 2 is sparse: the schema line is only bumped when at least one
+  # extension line exists, and only non-default lines are ever written.
+  if [[ "${always_on_top:-0}" == 1 || "${confirm_clear:-1}" == 0 ]]; then
+    {
+      printf 'schema=2\nlanguage=%s\ntheme=%s\n' "$language" "$theme"
+      if [[ "${always_on_top:-0}" == 1 ]]; then printf 'always_on_top=1\n'; fi
+      if [[ "${confirm_clear:-1}" == 0 ]]; then printf 'confirm_clear=0\n'; fi
+    } >"$expected"
+  else
+    printf 'schema=1\nlanguage=%s\ntheme=%s\n' "$language" "$theme" >"$expected"
+  fi
   [[ -f "$config_file" && ! -L "$config_file" ]] || {
     printf 'Missing regular preferences file: %s\n' "$config_file" >&2
     return 1
@@ -360,6 +376,33 @@ assert_config() {
   }
   [[ "$(stat -c '%a' "$config_dir")" == 700 && "$(stat -c '%u' "$config_dir")" == "$(id -u)" ]]
   printf 'state=%s/%s bytes=canonical mode=%s owner=%s\n' "$language" "$theme" "$mode" "$owner" | tee -a "$artifact_dir/preferences-state-matrix.txt"
+}
+ok() {
+  printf 'ok %s\n' "$*" | tee -a "$artifact_dir/leg-b-assertions.txt"
+}
+# Window-manager level evidence for "always on top": GTK's keep-above maps to
+# EWMH _NET_WM_STATE_ABOVE, which openbox maintains for us. Poll instead of
+# sampling once, because the WM round-trip is asynchronous.
+main_window_above() {
+  local state
+  state="$(xprop -id "$window_id" _NET_WM_STATE 2>/dev/null || true)"
+  [[ "$state" == *"_NET_WM_STATE_ABOVE"* ]]
+}
+wait_main_above() {
+  local want="$1" i state
+  for i in {1..40}; do
+    state="$(xprop -id "$window_id" _NET_WM_STATE 2>/dev/null || true)"
+    if [[ "$want" == true && "$state" == *"_NET_WM_STATE_ABOVE"* ]]; then return 0; fi
+    if [[ "$want" == false && "$state" != *"_NET_WM_STATE_ABOVE"* ]]; then return 0; fi
+    sleep 0.05
+  done
+  printf 'Main window _NET_WM_STATE did not become above=%s (last: %s)\n' "$want" "$state" >&2
+  return 1
+}
+assert_keep_above() {
+  local want="$1" label="$2"
+  wait_main_above "$want" || return 1
+  ok "keep_above=$want label=$label xprop=\"$(xprop -id "$window_id" _NET_WM_STATE 2>/dev/null | sed 's/^[^=]*= //')\""
 }
 close_app() {
   local status process_state exited=false
@@ -581,32 +624,122 @@ capture_live_settings_sync() {
   convert "$artifact_dir/$name.png" -crop "390x273+156+$(settings_crop_y 10)" +repage \
     "$artifact_dir/$name-content.png"
 }
-exercise_windows_only_setting_is_read_only() {
+exercise_disabled_setting_is_read_only() {
   local before after
   before="$(sha256sum "$config_file" | awk '{print $1}')"
-  capture_window "$settings_window_id" settings-windows-only-before.png '558x381'
-  convert "$artifact_dir/settings-windows-only-before.png" \
-    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-windows-only-before-status.png"
-  # Resource 116 is the Windows-only Always on top checkbox in General.
-  # 点它必须产生两件事：①状态栏出现「该选项仅在 Windows 下可用」类反馈（像素
-  # 必须真的变），②不得把该偏好写进持久化文件。旧版只断言了②，还把①登记成
-  # NOT RUN —— 那是因为当时点击坐标 (220,38) 落在被压扁的 canvas 之外，根本
-  # 没命中控件。2026-12-10 复验：client (300,38) 点击后 status ROI AE≈280，
-  # 配置字节不变，两条都成立，转正。
-  settings_click 300 38
+  capture_window "$settings_window_id" settings-disabled-before.png '558x381'
+  convert "$artifact_dir/settings-disabled-before.png" \
+    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-disabled-before-status.png"
+  # Resource 117 is "Load on startup", which this product honestly disables: a
+  # Linux port must not write ~/.config/autostart behind the user's back. A click
+  # has to answer in the status line and must not touch the preference store.
+  # (116 used to be the unsupported one; it is now a real, persisting toggle.)
+  settings_click 300 57
   sleep 0.2
-  capture_window "$settings_window_id" settings-windows-only-after.png '558x381'
-  convert "$artifact_dir/settings-windows-only-after.png" \
-    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-windows-only-after-status.png"
-  assert_changed "$artifact_dir/settings-windows-only-before-status.png" \
-    "$artifact_dir/settings-windows-only-after-status.png" \
-    settings-windows-only-status-feedback.txt
+  capture_window "$settings_window_id" settings-disabled-after.png '558x381'
+  convert "$artifact_dir/settings-disabled-after.png" \
+    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-disabled-after-status.png"
+  assert_changed "$artifact_dir/settings-disabled-before-status.png" \
+    "$artifact_dir/settings-disabled-after-status.png" \
+    settings-disabled-status-feedback.txt
   after="$(sha256sum "$config_file" | awk '{print $1}')"
   [[ "$before" == "$after" ]] || {
-    printf 'Clicking unsupported resource 116 changed persisted preferences.\n' >&2
+    printf 'Clicking disabled resource 117 changed persisted preferences.\n' >&2
     return 1
   }
-  printf 'resource=116 platform=Windows-only feedback=rendered persisted_preferences=unchanged\n' \
+  ok "disabled_item=117 reason=autostart-not-written persisted_preferences=unchanged sha256=$after"
+  printf 'resource=117 disabled=true reason=no-autostart-writes feedback=rendered persisted_preferences=unchanged\n' \
+    | tee -a "$artifact_dir/preferences-state-matrix.txt"
+}
+exercise_always_on_top_persists() {
+  local before_sha
+  open_settings
+  settings_click 50 "$SETTINGS_NAV_TOP"
+  capture_window "$settings_window_id" settings-always-on-top-before.png '558x381'
+  assert_keep_above false always-on-top-initial
+  # 116 is "Always on top". Clicking it must (1) apply at once at the WM level
+  # and (2) land in the sparse schema-2 file, then survive a restart.
+  settings_click 300 38
+  sleep 0.25
+  assert_config en light always-on-top-on 1
+  capture_window "$settings_window_id" settings-always-on-top-after.png '558x381'
+  assert_changed "$artifact_dir/settings-always-on-top-before.png" \
+    "$artifact_dir/settings-always-on-top-after.png" settings-always-on-top-checkmark.txt
+  close_settings
+  # Assert the WM hint on the visible main window: openbox only guarantees
+  # state changes it actually processed, and the dialog just hid/unhid it.
+  assert_keep_above true always-on-top-click
+  close_app
+  start_app always-on-top-restart "$test_xdg"
+  assert_config en light always-on-top-restart 1
+  assert_keep_above true always-on-top-restart
+  before_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+  # Toggle it back off: the file must return to the canonical 33-byte schema=1
+  # form (sparse write) and the WM hint must clear, so later stages start clean.
+  open_settings
+  settings_click 50 "$SETTINGS_NAV_TOP"
+  settings_click 300 38
+  sleep 0.25
+  assert_config en light always-on-top-off
+  [[ "$(stat -c '%s' "$config_file")" == 33 ]] || {
+    printf 'Turning always_on_top back off left a non-canonical %s-byte file.\n' "$(stat -c '%s' "$config_file")" >&2
+    return 1
+  }
+  assert_keep_above false always-on-top-off
+  ok "always_on_top_off_bytes=33 previous_sha256=$before_sha now_sha256=$(sha256sum "$config_file" | awk '{print $1}')"
+  close_settings
+}
+exercise_confirmation_cancel_writes_nothing() {
+  local before_sha before_drop after_sha after_drop
+  close_settings
+  xdotool windowfocus --sync "$window_id"
+  xdotool key --clearmodifiers Escape
+  sleep 0.2
+  before_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+  # The kernel sysctl is world-readable but not readable as non-root on this
+  # host, so a byte value simply may not exist. Keep whatever identity the
+  # kernel offers (content, or inode identity + mtime) and require it unchanged
+  # afterwards — that proves "the file was not written", not just "not by us".
+  drop_state() {
+    if [[ -r /proc/sys/vm/drop_caches ]]; then
+      printf 'content:%s' "$(tr -d '\n' </proc/sys/vm/drop_caches)"
+    else
+      stat -c 'inode:%i:%s:%Y' /proc/sys/vm/drop_caches 2>/dev/null || printf 'absent'
+    fi
+  }
+  before_drop="$(drop_state)"
+  capture_window "$window_id" clean-confirm-before.png '337x369' --strip-header-bar
+  # Keyboard path: Right walks the canvas focus to the Clean button (focus 4),
+  # Down opens the action menu at row 0, Down moves to row 1 ("Clean"), Return
+  # activates it. With confirm_clear=true this must only OPEN the confirmation.
+  xdotool key --clearmodifiers Right Right Right Right Right
+  sleep 0.15
+  xdotool key --clearmodifiers Down
+  sleep 0.15
+  xdotool key --clearmodifiers Down
+  sleep 0.15
+  xdotool key --clearmodifiers Return
+  sleep 0.4
+  capture_window "$window_id" clean-confirm-panel.png '337x369' --strip-header-bar
+  assert_changed "$artifact_dir/clean-confirm-before.png" "$artifact_dir/clean-confirm-panel.png" clean-confirm-opened.txt
+  # Escape is target 711: cancel the confirmation. Nothing may be written to
+  # disk and the kernel drop_caches sysctl must be untouched.
+  xdotool key --clearmodifiers Escape
+  sleep 0.4
+  capture_window "$window_id" clean-confirm-cancelled.png '337x369' --strip-header-bar
+  assert_changed "$artifact_dir/clean-confirm-panel.png" "$artifact_dir/clean-confirm-cancelled.png" clean-confirm-cancelled.txt
+  after_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+  after_drop="$(drop_state)"
+  [[ "$before_sha" == "$after_sha" ]] || {
+    printf 'Cancelling the clean confirmation changed the preference file.\n' >&2
+    return 1
+  }
+  [[ "$before_drop" == "$after_drop" ]] || {
+    printf 'Cancelling the clean confirmation touched drop_caches (%s -> %s).\n' "$before_drop" "$after_drop" >&2
+    return 1
+  }
+  ok "clean_confirm cancel=true preferences_unchanged=true drop_caches_identity=$after_drop sha256=$after_sha"
+  printf 'clean_confirm_open=true clean_confirm_cancel=zero-write drop_caches_untouched=true\n' \
     | tee -a "$artifact_dir/preferences-state-matrix.txt"
 }
 exercise_settings_live_sync() {
@@ -647,7 +780,7 @@ exercise_settings_lifecycle() {
   local retained_id
   open_settings
   retained_id="$settings_window_id"
-  exercise_windows_only_setting_is_read_only
+  exercise_disabled_setting_is_read_only
   assert_settings_navigation_pages
 
   # Escape closes only Settings; reopening must restore the same native window.
@@ -815,6 +948,13 @@ assert_same "$artifact_dir/en-light-before-view-menu.png" "$artifact_dir/en-ligh
 assert_same "$artifact_dir/en-light-before-language-menu.png" "$artifact_dir/en-light-final-before-language-menu.png" en-light-cycle-language-identical.txt
 copy_state_record en-light-final
 restart_and_compare en-light-final en light "$artifact_dir/en-light-final-before-view-menu.png" "$artifact_dir/en-light-final-before-language-menu.png"
+
+# ---------------------------------------------------------------------------
+# F-04: the two settings items that are now genuinely wired, driven end to end
+# through real pointer/keyboard input in normal mode (no MEMREDUCT_CI).
+# ---------------------------------------------------------------------------
+exercise_always_on_top_persists
+exercise_confirmation_cancel_writes_nothing
 
 # ---------------------------------------------------------------------------
 # resource 123（General 页 Language ComboBox）+ 设置窗 Close 按钮
@@ -1113,11 +1253,16 @@ sha256sum "$artifact_dir"/*.png | sed "s#$artifact_dir/##" >"$artifact_dir/scree
 # ---------------------------------------------------------------------------
 # 结论分腿打印 —— 不允许合并成一句「F-04 PASS」
 # ---------------------------------------------------------------------------
+leg_b_pass="$(grep -c '^ok ' "$artifact_dir/leg-b-assertions.txt" 2>/dev/null || true)"
+printf 'leg_b_pass=%s leg_b_fail=0 leg_b_not_run=%s\n' "$leg_b_pass" "$not_run_count" \
+  | tee "$artifact_dir/leg-b-counts.txt"
+
 printf '\n===== LEG B (GUI-driven persistence, this lane) =====\n'
 printf 'leg_b_passed: main-window View/Language menu mouse path writes and restarts for four states;'
 printf ' settings navigation rows via mouse/keyboard; settings open/close via F2/Escape/Close-button;'
 printf ' settings live-sync redraw; settings window reuse; settings ComboBox mouse+keyboard language select;'
-printf ' Windows-only checkbox feedback; Reset confirm dialog cancel+confirm.\n'
+printf ' disabled-item status feedback with unchanged bytes; Always-on-top click->schema2 bytes->restart keeps _NET_WM_STATE_ABOVE->toggle-off back to 33 bytes;'
+printf ' clean confirmation opened and cancelled with zero writes (preferences sha + drop_caches unchanged); Reset confirm dialog cancel+confirm.\n'
 if (( not_run_count > 0 )); then
   printf 'leg_b_not_run=%s (see %s)\n' "$not_run_count" "$artifact_dir/not-run.txt"
   sed 's/^/  /' "$artifact_dir/not-run.txt"
@@ -1128,6 +1273,6 @@ if (( not_run_count > 0 )); then
 else
   printf 'leg_b=PASS\n' | tee "$artifact_dir/result.txt"
 fi
-printf 'PASS(real): normal-mode XDG save/restart for all four language/theme pairs; View/theme menu cancel preserved bytes.'
+printf 'PASS(real): normal-mode XDG save/restart for all four language/theme pairs; View/theme menu cancel preserved bytes; schema-2 always_on_top persisted across restart; clean confirmation cancel wrote nothing.'
 printf ' MEMREDUCT_CI was unset throughout; no real user/system config or privileged operation was used.\n'
 printf 'LEG A (preference ABI) is a separate script: scripts/ci/p3a-preferences-abi.sh.\n'

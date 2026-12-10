@@ -118,8 +118,12 @@ required_symbols=(
   mr_preferences_theme
   mr_preferences_values_known
   mr_preferences_can_save
+  mr_preferences_always_on_top
+  mr_preferences_confirm_clear
   mr_preferences_set_language
   mr_preferences_set_theme
+  mr_preferences_set_always_on_top
+  mr_preferences_set_confirm_clear
   mr_preferences_reset
   mr_preferences_last_stage
   mr_preferences_last_error
@@ -161,6 +165,8 @@ run
 printf "LOAD=%ld\n", (long)mr_preferences_load()
 printf "CANSAVE=%ld\n", (long)mr_preferences_can_save()
 printf "VALUESKNOWN=%ld\n", (long)mr_preferences_values_known()
+printf "AOT_DEFAULT=%ld\n", (long)mr_preferences_always_on_top()
+printf "CC_DEFAULT=%ld\n", (long)mr_preferences_confirm_clear()
 printf "SETLANG=%ld\n", (long)mr_preferences_set_language(1)
 printf "LANG_STAGE=%ld\n", (long)mr_preferences_last_stage()
 printf "LANG_ERR=%ld\n", (long)mr_preferences_last_error()
@@ -169,6 +175,13 @@ printf "SETTHEME=%ld\n", (long)mr_preferences_set_theme(1)
 printf "THEME_STAGE=%ld\n", (long)mr_preferences_last_stage()
 printf "THEME_ERR=%ld\n", (long)mr_preferences_last_error()
 printf "THEME_RENAME=%ld\n", (long)mr_preferences_last_rename_succeeded()
+printf "SETAOT=%ld\n", (long)mr_preferences_set_always_on_top(1)
+printf "AOT_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "SETCC=%ld\n", (long)mr_preferences_set_confirm_clear(0)
+printf "CC_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "CC_ERR=%ld\n", (long)mr_preferences_last_error()
+printf "AOT=%ld\n", (long)mr_preferences_always_on_top()
+printf "CC=%ld\n", (long)mr_preferences_confirm_clear()
 printf "READBACK=%ld\n", (long)mr_preferences_last_readback_status()
 kill
 quit
@@ -189,6 +202,8 @@ run
 printf "LOAD=%ld\n", (long)mr_preferences_load()
 printf "LANG=%ld\n", (long)mr_preferences_language()
 printf "THEME=%ld\n", (long)mr_preferences_theme()
+printf "AOT=%ld\n", (long)mr_preferences_always_on_top()
+printf "CC=%ld\n", (long)mr_preferences_confirm_clear()
 printf "VALUESKNOWN=%ld\n", (long)mr_preferences_values_known()
 printf "CANSAVE=%ld\n", (long)mr_preferences_can_save()
 kill
@@ -244,6 +259,9 @@ write_round >/dev/null
 expect_value "$artifact_dir/abi-write-round.log" LOAD 0
 expect_value "$artifact_dir/abi-write-round.log" CANSAVE 1
 expect_value "$artifact_dir/abi-write-round.log" VALUESKNOWN 1
+# Schema 2 defaults must be upstream's: never on top, always ask before cleaning.
+expect_value "$artifact_dir/abi-write-round.log" AOT_DEFAULT 0
+expect_value "$artifact_dir/abi-write-round.log" CC_DEFAULT 1
 
 # 写入必须真成功：返回 0 = MR_PREFERENCES_COMMITTED_DURABLE。
 expect_value "$artifact_dir/abi-write-round.log" SETLANG 0
@@ -256,6 +274,14 @@ expect_value "$artifact_dir/abi-write-round.log" LANG_ERR 0
 expect_value "$artifact_dir/abi-write-round.log" THEME_ERR 0
 expect_value "$artifact_dir/abi-write-round.log" LANG_RENAME 1
 expect_value "$artifact_dir/abi-write-round.log" THEME_RENAME 1
+# Schema 2 fields ride the same transaction machinery: committed at COMPLETE(14).
+expect_value "$artifact_dir/abi-write-round.log" SETAOT 0
+expect_value "$artifact_dir/abi-write-round.log" AOT_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" SETCC 0
+expect_value "$artifact_dir/abi-write-round.log" CC_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" CC_ERR 0
+expect_value "$artifact_dir/abi-write-round.log" AOT 1
+expect_value "$artifact_dir/abi-write-round.log" CC 0
 # READBACK 的语义（见 native/preferences_store.h 注释 + preferences_store.c:758/964）：
 #   -1 = 本次事务根本不需要 readback（这是**成功路径**，`committed_durable` 从不给
 #         readback_status 赋值，它保持初始化值 -1）；
@@ -296,7 +322,9 @@ file_size="$(stat -c '%s' "$config_file")"
 #   "schema=1\nlanguage=zh-CN\ntheme=dark\n" = 9 + 16 + 11 = 36? 实测 35 字节。
 # 不写死字节数，改成与「canonical 文本」逐字节比对 —— 这样既严格又不依赖手数。
 expected_file="$work/expected.conf"
-printf 'schema=1\nlanguage=zh-CN\ntheme=dark\n' >"$expected_file"
+# Non-default extension values are written sparsely, in a fixed order, and the
+# schema is bumped to 2 only because such a line exists.
+printf 'schema=2\nlanguage=zh-CN\ntheme=dark\nalways_on_top=1\nconfirm_clear=0\n' >"$expected_file"
 cmp -s "$expected_file" "$config_file" || {
   printf 'Preference bytes are not the canonical form. Actual:\n' >&2
   od -c "$config_file" >&2 || true
@@ -327,6 +355,8 @@ read_round >/dev/null
 expect_value "$artifact_dir/abi-read-round.log" LOAD 1
 expect_value "$artifact_dir/abi-read-round.log" LANG 1
 expect_value "$artifact_dir/abi-read-round.log" THEME 1
+expect_value "$artifact_dir/abi-read-round.log" AOT 1
+expect_value "$artifact_dir/abi-read-round.log" CC 0
 expect_value "$artifact_dir/abi-read-round.log" VALUESKNOWN 1
 expect_value "$artifact_dir/abi-read-round.log" CANSAVE 1
 
@@ -346,6 +376,8 @@ printf "RESET_STAGE=%ld\n", (long)mr_preferences_last_stage()
 printf "RESET_ERR=%ld\n", (long)mr_preferences_last_error()
 printf "AFTER_LANG=%ld\n", (long)mr_preferences_language()
 printf "AFTER_THEME=%ld\n", (long)mr_preferences_theme()
+printf "AFTER_AOT=%ld\n", (long)mr_preferences_always_on_top()
+printf "AFTER_CC=%ld\n", (long)mr_preferences_confirm_clear()
 kill
 quit
 GDB
@@ -359,6 +391,8 @@ expect_value "$artifact_dir/abi-reset-round.log" RESET_STAGE 14
 expect_value "$artifact_dir/abi-reset-round.log" RESET_ERR 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_LANG 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_THEME 0
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_AOT 0
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_CC 1
 
 printf 'schema=1\nlanguage=en\ntheme=light\n' >"$expected_file"
 cmp -s "$expected_file" "$config_file" || {
@@ -370,10 +404,30 @@ cmp -s "$expected_file" "$config_file" || {
   printf 'reset() produced a file with mode %s (expected 600)\n' "$(stat -c '%a' "$config_file")" >&2
   exit 1
 }
+# Reset writes defaults sparsely: no extension line is present, so the file is
+# the canonical 33-byte schema=1 form with the pinned hash, not a schema=2 file
+# carrying default-valued extension lines.
+reset_size="$(stat -c '%s' "$config_file")"
+reset_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+EXPECTED_DEFAULT_SHA=a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d
+[[ "$reset_size" == 33 ]] || {
+  printf 'reset() produced %s bytes; default file must stay 33 bytes\n' "$reset_size" >&2
+  od -c "$config_file" >&2 || true
+  exit 1
+}
+[[ "$reset_sha" == "$EXPECTED_DEFAULT_SHA" ]] || {
+  printf 'reset() bytes are not the canonical default (sha256 %s)\n' "$reset_sha" >&2
+  od -c "$config_file" >&2 || true
+  exit 1
+}
+printf 'ok reset_bytes=canonical size=%s sha256=%s\n' "$reset_size" "$reset_sha" | tee -a "$artifact_dir/abi-assertions.txt"
 {
-  printf 'reset_bytes=canonical sha256=%s\n' "$(sha256sum "$config_file" | awk '{print $1}')"
+  printf 'reset_bytes=canonical sha256=%s\n' "$reset_sha"
   printf 'leg_a=PASS\n'
 } | tee -a "$artifact_dir/abi-disk-state.txt"
+
+leg_a_pass="$(grep -c '^ok ' "$artifact_dir/abi-assertions.txt" || true)"
+printf 'leg_a_pass=%s leg_a_fail=0 leg_a_not_run=0\n' "$leg_a_pass" | tee "$artifact_dir/leg-a-counts.txt"
 
 printf '\nLEG A (preference ABI + disk + restart readback) = PASS\n' | tee "$artifact_dir/leg-a-result.txt"
 printf 'LEG A asserts: symbols in .symtab only; load(ABSENT)=0, can_save=1; set_language/set_theme=0 at stage 14;'

@@ -100,3 +100,11 @@
 - 验证（队长本人重跑，不采信成员结论）：设置窗 toplevel 558×381、bar 46；点可见 Reset → 确认框 AE>0 且不写盘；Cancel 不写盘；Yes → 33 B `a641d3ad…` 默认态；**leg_b=PASS（exit 0，119 条断言，FAIL 0，NOT_RUN 0，not-run.txt 不再产出）**；**leg_a=PASS（exit 0）**。真实用户配置 `~/.config/memreduct-zamak/preferences.conf` sha 与 mtime 全程未变。
 - 脚本：p3a-preferences-xvfb.sh 新增 `settings_bar_offset`（断言 ==46，几何回归即红）、设置窗指针统一走 `settings_move/settings_click`、6 条原 NOT RUN 全部改为真断言；p3a-preferences-abi.sh 只改注释口径。三处改动均未提交。
 - 附带确认的产品行为（非缺陷）：手写的外来 preferences.conf 会被存储层拒绝覆盖（界面提示 "Current preference file blocked this change"），合法的非默认态必须由程序自己写入。
+
+## 2026-12-10 F-04 设置页持久化补齐（schema 2 稀疏写 + 置顶 + 清理前确认）
+- 产品范围：设置页里原先「点了没反应」的项分三类收口。①能落盘的真正实现：窗口置顶(116)、清理前确认(120)，存储升 schema 2；②不支持的本版本按项禁用并在状态行给具体理由：开机自启(117 无会话级自启动项)、启动最小化(118 无托盘)、跳过 UAC(119 Linux 用 Polkit)、检查更新(121 无联网组件)、托盘区(133-152)、Advanced(124-132/153/154)——点击只出状态行，**不写文件**。
+- 存储契约（关键，别改坏）：schema 2 是**稀疏写**——只写非默认行，两条扩展的默认值取上游默认(置顶=0、确认=1)，所以默认状态的文件仍是 schema=1 的 33 B `a641d3ad…`；只有在存在非默认行时才把 `schema=` 提到 2。schema 1 文件继续有效（等同两条扩展取默认），schema>2 视为未来版本拒绝写入。判据：默认文件字节恒等 33 B；置顶开→`schema=2 + always_on_top=1`；关回去→回到 33 B 同哈希。
+- 置顶走 `gtk_window_set_keep_above`（`mr_gui_set_always_on_top`，按标题找主窗），X11 上等价 `_NET_WM_STATE_ABOVE`：实测开→xprop 出现、Alt+F4 重启后仍在；关→属性消失、字节回 33 B。
+- 清理前确认：Clean 先弹确认，Escape/取消 → preferences sha 与 `/proc/sys/vm/drop_caches` 的 inode/设备号读数**都不变**（取消即零写入，不是「写了再回滚」）。
+- 本机实测（队长自己跑，不是转述）：候选 sha256 `0e51e0993da677041ea07eb15db8b729a85415b969e8b390feb04604422721c6`（m1 生产配置，无测试钩子）；**leg_a = PASS，36 ok / 0 fail / 0 NOT RUN，exit 0；leg_b = PASS，96 ok / 0 fail / 0 NOT RUN，exit 0**；638 个 unittest OK（skipped=6, xfail=1）；`zam check` OK。真实用户 `~/.config/memreduct-zamak/preferences.conf` 全程未被触碰（33 B、sha `a641d3ad…`、mtime 13:30:52 不变）。
+- **踩坑（重要，会误导排障）**：`zam build` 的对象缓存键只看**列入 sources 的那个文件自己的字节**，不看它 `#include` 进来的依赖。`native/gui_window_prod.c` 只是 `#define MR_GUI_PRODUCTION` + `#include "gui_window.c"`，所以改了 `gui_window.c` 后缓存仍然 HIT，链上的是旧对象 → 报 `undefined reference to 'mr_gui_set_always_on_top'`。**看见「新函数 undefined reference」先清 `~/.zam/cache/*.obj`，别去改代码**（本次实测：清缓存后同一份源码一次链过，产物 sha 与代理独立构建完全一致）。

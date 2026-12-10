@@ -65,14 +65,19 @@ enum mr_preferences_store_error {
     MR_PREFERENCES_ERROR_CONFLICT = 8
 };
 
-/* Scalar FFI. Values are en/zh-CN = 0/1 and light/dark = 0/1. */
+/* Scalar FFI. Values are en/zh-CN = 0/1, light/dark = 0/1, and the schema 2
+   booleans off/on = 0/1 (defaults: off, on). */
 int64_t mr_preferences_load(void);
 int64_t mr_preferences_language(void);
 int64_t mr_preferences_theme(void);
+int64_t mr_preferences_always_on_top(void);
+int64_t mr_preferences_confirm_clear(void);
 int64_t mr_preferences_values_known(void);
 int64_t mr_preferences_can_save(void);
 int64_t mr_preferences_set_language(int64_t language);
 int64_t mr_preferences_set_theme(int64_t theme);
+int64_t mr_preferences_set_always_on_top(int64_t always_on_top);
+int64_t mr_preferences_set_confirm_clear(int64_t confirm_clear);
 int64_t mr_preferences_reset(void);
 int64_t mr_preferences_last_stage(void);
 int64_t mr_preferences_last_error(void);
