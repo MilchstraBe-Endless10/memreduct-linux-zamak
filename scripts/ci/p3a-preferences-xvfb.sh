@@ -296,6 +296,7 @@ assert_changed() {
   ok "pixels_changed=$metric report=$report"
 }
 
+
 # ---------------------------------------------------------------------------
 # NOT RUN 机制
 # ---------------------------------------------------------------------------
@@ -324,6 +325,13 @@ not_run() {
   printf 'assertion=%s status=NOT_RUN reason=%s evidence=%s\n' \
     "$name" "$reason" "$evidence" | tee -a "$artifact_dir/not-run.txt"
 }
+# 一行字所在条带的「墨量」。1.0 = 纯背景，小于 1 = 有像素不是背景色。
+# 用来回答「这行字到底画出来了没有」—— 文字内容靠单元测试，位置与可见性
+# 只能靠像素，两件事分开验。
+status_band_ink() {
+  convert "$1" -crop '320x9+8+330' +repage -colorspace Gray -format '%[fx:mean]' info: 2>/dev/null
+}
+
 capture_state() {
   local prefix="$1" full
   main_click 70 10
@@ -953,8 +961,185 @@ restart_and_compare en-light-final en light "$artifact_dir/en-light-final-before
 # F-04: the two settings items that are now genuinely wired, driven end to end
 # through real pointer/keyboard input in normal mode (no MEMREDUCT_CI).
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# F-05：可选自动执行 + 冷却保护 —— 生产构建（无 MEMREDUCT_CI、无 CI_* 标记）
+#
+# 这一块刻意不读任何 CI 标记：PRD 的验收谈的是「用户按下开关之后会发生什么」，
+# 而打着测试钩子的二进制测不到那段。所以证据全部来自进程外：
+#   ① 默认关：磁盘上的 preferences.conf 里根本没有 auto_enabled 这个键
+#      （存储侧默认值就是 0，界面显示「关」不算证据）。
+#   ② 开关真的落盘且可回滚：View 菜单那一行用真实鼠标点一下，文件多出
+#      auto_enabled=1 并升级到 schema=2；再点一下必须逐字节回到同一份
+#      33 字节 schema=1 文件（sha256 相同）。
+#   ③ 关掉之后真的不再动：C 侧计数器通过一个 opt-in 留痕文件暴露给外部
+#      （<配置目录>/auto-mode.trace，文件不存在就一个字节都不写）。关着的
+#      时候这个文件必须是 0 字节；开着的时候最多写「每次状态变化一行」。
+#      关掉之后再等若干秒，行数不许再涨 —— 这是「停用」的可观测定义。
+# 提权：整个过程中这个进程树里不许出现 pkexec/polkit 代理/helper；polkitd
+# 这类系统常驻守护只允许「跑之前就在、跑完还是同几个 pid」。
+# ---------------------------------------------------------------------------
+exercise_auto_mode_toggle_and_stop() {
+  local trace off_sha off_bytes on_bytes on_sha off_again_sha
+  local lines_before lines_after decision_first
+  close_settings
+  xdotool windowfocus --sync "$window_id"
+  xdotool key --clearmodifiers Escape
+  sleep 0.3
+
+  # ① 默认关：文件是 canonical 33 字节 schema=1，且**没有** auto_enabled 键。
+  off_bytes="$(stat -c '%s' "$config_file")"
+  off_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+  [[ "$off_bytes" == 33 ]] || {
+    printf 'F-05 precondition: expected the canonical 33-byte schema=1 file, got %s bytes.\n' "$off_bytes" >&2
+    return 1
+  }
+  grep -q '^schema=1$' "$config_file" || { printf 'F-05 precondition: expected schema=1.\n' >&2; return 1; }
+  if grep -q '^auto_enabled' "$config_file"; then
+    printf 'F-05: the default preferences file already carries auto_enabled; automatic mode is not opt-in.\n' >&2
+    return 1
+  fi
+  ok "auto_mode_default_off bytes=$off_bytes key_absent=true sha256=$off_sha"
+
+  # ② 关着的时候，留痕文件必须一个字节都不写（3 秒内监测）。
+  trace="$config_dir/auto-mode.trace"
+  : >"$trace"
+  sleep 3
+  [[ "$(stat -c '%s' "$trace")" == 0 ]] || {
+    printf 'F-05: the disabled mode wrote %s bytes of activity; a disabled tick must not run at all.\n' \
+      "$(stat -c '%s' "$trace")" >&2
+    return 1
+  }
+  ok "auto_mode_disabled_activity_bytes=0 window=3s file=auto-mode.trace"
+
+  # ②b 常驻状态行在「关」的时候也必须画出来：它说的是开关状态、上次执行
+  #     时间，以及「不请求提权」——三条都要求用户在界面上看得到，而不是只
+  #     存在于设置文件里。先量这一行所在条带的墨量（纯背景条带 mean≈1）。
+  local off_band_ink
+  capture_window "$window_id" auto-status-off.png '337x369' --strip-header-bar
+  off_band_ink="$(status_band_ink "$artifact_dir/auto-status-off.png")"
+  awk -v m="$off_band_ink" 'BEGIN { exit !(m < 0.995) }' || {
+    printf 'F-05: the standing status line drew nothing while the mode was off (mean=%s).\n' "$off_band_ink" >&2
+    return 1
+  }
+  ok "auto_mode_status_line_visible state=off gray_mean=$off_band_ink band=320x9+8+330"
+
+  # ③ 走真实鼠标路径打开开关：View 菜单最后一行（Language 之下，canvas y=132）。
+  #    菜单行起点 24+2，前四行 22px + 分隔符 7px，第 6 行 121..143，取中心 132；
+  #    main_click 的 y 是画布坐标，函数内部再加 46 的标题栏偏移。
+  main_click 70 10
+  sleep 0.2
+  capture_window "$window_id" auto-menu-before.png '337x369' --strip-header-bar
+  main_click 66 132
+  sleep 0.4
+  grep -q '^auto_enabled=1$' "$config_file" || {
+    printf 'F-05: clicking the View-menu auto row did not persist auto_enabled=1.\n' >&2
+    cat "$config_file" >&2
+    return 1
+  }
+  grep -q '^schema=2$' "$config_file" || { printf 'F-05: enabling did not upgrade to schema=2.\n' >&2; return 1; }
+  on_bytes="$(stat -c '%s' "$config_file")"
+  on_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+  cp -- "$config_file" "$artifact_dir/auto-mode-enabled-preferences.conf"
+  ok "auto_mode_enable_written key=auto_enabled value=1 schema=2 bytes=$on_bytes sha256=$on_sha"
+
+  # ④ 开着的时候 tick 真的跑了：留痕文件出现计数器行，且勾选画出来了。
+  sleep 3.5
+  [[ -s "$trace" ]] || {
+    printf 'F-05: the enabled mode produced no activity trace, so the tick never ran.\n' >&2
+    return 1
+  }
+  lines_after="$(wc -l <"$trace")"
+  decision_first="$(head -n 1 "$trace" | sed -n 's/^decision=\([a-z-]*\).*/\1/p')"
+  if grep -vq 'never_elevates=true' "$trace"; then
+    printf 'F-05: an activity line failed to record never_elevates=true.\n' >&2
+    cat "$trace" >&2
+    return 1
+  fi
+  # 60 秒节流：3.5 秒内最多一次真正判定，ticks 只能停在 1。
+  if awk -F'ticks=' '{split($2, a, " "); if (a[1] + 0 > 1) bad = 1} END {exit bad ? 1 : 0}' "$trace"; then
+    ok "auto_mode_tick_once ticks_max=1 lines=$lines_after decision=$decision_first within=3.5s"
+  else
+    printf 'F-05: the automatic tick ran more than once inside the 60 s interval.\n' >&2
+    cat "$trace" >&2
+    return 1
+  fi
+  capture_window "$window_id" auto-status-on.png '337x369' --strip-header-bar
+  convert "$artifact_dir/auto-status-on.png" -crop '320x9+8+330' +repage \
+    "$artifact_dir/auto-status-on-band.png"
+  convert "$artifact_dir/auto-status-off.png" -crop '320x9+8+330' +repage \
+    "$artifact_dir/auto-status-off-band.png"
+  assert_changed "$artifact_dir/auto-status-off-band.png" "$artifact_dir/auto-status-on-band.png" \
+    auto-status-line-states.txt
+  capture_window "$window_id" auto-menu-after.png '337x369' --strip-header-bar
+  # 勾选画在菜单行上，所以「打开过菜单」这两张图必须不同。
+  assert_changed "$artifact_dir/auto-menu-before.png" "$artifact_dir/auto-menu-after.png" \
+    auto-menu-checkmark.txt
+
+  # ⑤ 再点一下关回去：文件必须逐字节回到 33 字节 schema=1 原文。
+  main_click 70 10
+  sleep 0.2
+  main_click 66 132
+  sleep 0.4
+  off_again_sha="$(sha256sum "$config_file" | awk '{print $1}')"
+  [[ "$(stat -c '%s' "$config_file")" == 33 ]] || {
+    printf 'F-05: disabling left a %s-byte file instead of the canonical 33-byte one.\n' \
+      "$(stat -c '%s' "$config_file")" >&2
+    cat "$config_file" >&2
+    return 1
+  }
+  [[ "$off_again_sha" == "$off_sha" ]] || {
+    printf 'F-05: disabling did not restore the original bytes: %s != %s\n' "$off_again_sha" "$off_sha" >&2
+    cat "$config_file" >&2
+    return 1
+  }
+  ok "auto_mode_disable_restored bytes=33 sha256=$off_again_sha rollback_exact=true"
+
+  # ⑥ 停用之后 tick 整体停下：再等 3 秒，留痕文件不许再长一行。
+  lines_before="$(wc -l <"$trace")"
+  sleep 3
+  lines_after="$(wc -l <"$trace")"
+  [[ "$lines_before" == "$lines_after" ]] || {
+    printf 'F-05: the tick kept running after the mode was switched off (%s -> %s lines).\n' \
+      "$lines_before" "$lines_after" >&2
+    return 1
+  }
+  ok "auto_mode_disabled_tick_stopped lines_before=$lines_before lines_after=$lines_after window=3s"
+
+  # ⑦ 提权面：整个过程里这个进程树不许出现 pkexec/polkit 代理/helper。
+  if pgrep -a -P "$app_pid" 'pkexec|polkit|memreduct-zamak-helper' >/dev/null 2>&1; then
+    printf 'F-05: a privileged child appeared under the GUI process.\n' >&2
+    pgrep -a -P "$app_pid" >&2
+    return 1
+  fi
+  ok "auto_mode_no_privileged_child app_pid=$app_pid patterns=pkexec,polkit,memreduct-zamak-helper"
+
+  # ⑧ 关掉之后重启：仍然是「没有这个键」的默认关状态。
+  close_app
+  start_app auto-mode-restart "$test_xdg"
+  [[ "$(stat -c '%s' "$config_file")" == 33 ]] || {
+    printf 'F-05: after a restart the preferences file is %s bytes, not 33.\n' \
+      "$(stat -c '%s' "$config_file")" >&2
+    return 1
+  }
+  if grep -q '^auto_enabled' "$config_file"; then
+    printf 'F-05: after a restart the file carries auto_enabled although the mode was off.\n' >&2
+    cat "$config_file" >&2
+    return 1
+  fi
+  : >"$trace"
+  sleep 2
+  [[ "$(stat -c '%s' "$trace")" == 0 ]] || {
+    printf 'F-05: a restarted, still-disabled app wrote activity.\n' >&2
+    return 1
+  }
+  ok "auto_mode_off_survives_restart bytes=33 activity_bytes=0"
+  printf 'auto_mode=default-off; enable wrote schema=2 auto_enabled=1 (%s bytes); disable restored %s bytes sha256=%s; ticks bounded by 60s; no privileged child\n' \
+    "$on_bytes" "$off_bytes" "$off_sha" | tee -a "$artifact_dir/preferences-state-matrix.txt"
+}
+
 exercise_always_on_top_persists
 exercise_confirmation_cancel_writes_nothing
+exercise_auto_mode_toggle_and_stop
 
 # ---------------------------------------------------------------------------
 # resource 123（General 页 Language ComboBox）+ 设置窗 Close 按钮
@@ -1243,6 +1428,7 @@ assert_config "$default_language" "$default_theme" reset-default-restart
 capture_state reset-default-restarted
 assert_same "$artifact_dir/fresh-default-view-menu.png" "$artifact_dir/reset-default-restarted-view-menu.png" reset-default-restart-view.txt
 assert_same "$artifact_dir/fresh-default-language-menu.png" "$artifact_dir/reset-default-restarted-language-menu.png" reset-default-restart-language.txt
+# F-06：ZRAM 只读行（复用上面这张 337x369 client 截图，不额外抓一次）
 if grep -Eiq 'drop_caches|pkexec|polkit|swapoff|zramctl|mr_start_reclaim|memreduct-zamak-helper' "$artifact_dir"/fresh-default.log "$artifact_dir"/en-light-first.log "$artifact_dir"/restart-*.log; then
   printf 'Normal-mode GUI logs mention a privileged operation.\n' >&2
   exit 1

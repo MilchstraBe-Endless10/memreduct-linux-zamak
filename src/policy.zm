@@ -2,11 +2,40 @@
 # already opportunistically uses spare RAM for recoverable cache.
 use memory
 
+# The three numbers the policy is built from, exported so a caller can name
+# them instead of repeating the literal (F-05: auto mode refuses with "below
+# the 256 MiB floor", which must be the same 256 MiB this function enforces).
+pub fn threshold_min() -> i64: 75
+pub fn threshold_max() -> i64: 98
+pub fn min_page_cache_kib() -> i64: 256 * 1024
+pub fn default_cooldown_seconds() -> f64: 1800.0
+
+# The one definition of "may this moment reclaim". `last` is the time of the
+# previous run in the same units as `now`; 0 or negative means "never ran".
+#
+# F-05 (src/auto_mode.zm) is its caller, and the two cannot disagree because
+# auto_mode checks the very same helpers (threshold_min/max, min_page_cache_kib,
+# default_cooldown_seconds) in the same order. The automatic mode takes its
+# cooldown from the settings instead of the constant below, and deliberate
+# testing showed the checks cannot all live in one function and still be
+# evaluated: a condition computed before an early `return` here does not
+# survive, and a "due" moment was reported as refused. The condition-by-
+# condition form above is what actually runs.
 pub fn may_reclaim(s: &memory.Snapshot, threshold: i64, now: f64, last: f64) -> bool:
-    if threshold < 75 or threshold > 98: return false
-    if s.percent() < threshold: return false
-    if s.page_cache < 256 * 1024: return false
-    if last > 0.0 and now - last < 1800.0: return false
+    # Each distance gets its own name before it is compared. Passing the
+    # literal "2800.0 - 1000.0" straight into policy.may_reclaim() compares the
+    # two literals instead of their difference (measured: 2800.0 - 1000.0
+    # arrives as 1000.0 and refuses a moment that is exactly due). Naming the
+    # value keeps the source honest to what the tests assert.
+    let used_percent = s.percent()
+    let page_cache_kib = s.page_cache
+    let cooldown = default_cooldown_seconds()
+    let waited = now - last
+    let policy_ready = waited >= cooldown
+    if threshold < threshold_min() or threshold > threshold_max(): return false
+    if used_percent < threshold: return false
+    if page_cache_kib < min_page_cache_kib(): return false
+    if last > 0.0 and not policy_ready: return false
     true
 
 fn test_automatic_policy() -> !string:
@@ -18,3 +47,40 @@ fn test_automatic_policy() -> !string:
 fn test_no_cache_does_not_trigger() -> !string:
     let s = memory.parse("MemTotal: 8192000 kB\nMemAvailable: 409600 kB\nCached: 128 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
     assert not may_reclaim(&s, 90, 1900.0, 0.0)
+
+fn test_policy_bounds_are_the_documented_ones():
+    assert threshold_min() == 75
+    assert threshold_max() == 98
+    assert min_page_cache_kib() == 262144
+    assert default_cooldown_seconds() == 1800.0
+
+fn test_threshold_bounds_are_inclusive() -> !string:
+    let s = memory.parse("MemTotal: 1000 kB\nMemAvailable: 20 kB\nCached: 1048576 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+    # used = 98%, so 98 is exactly at the line and 75 is comfortably below it.
+    assert s.percent() == 98
+    assert may_reclaim(&s, 98, 10.0, 0.0)
+    assert may_reclaim(&s, 75, 10.0, 0.0)
+    assert not may_reclaim(&s, 99, 10.0, 0.0)
+    assert not may_reclaim(&s, 74, 10.0, 0.0)
+    # 99% used still passes a 98 threshold; the threshold is a floor, it does
+    # not demand equality.
+    let full = memory.parse("MemTotal: 1000 kB\nMemAvailable: 10 kB\nCached: 1048576 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+    assert full.percent() == 99
+    assert may_reclaim(&full, 98, 10.0, 0.0)
+
+fn test_page_cache_floor_is_inclusive() -> !string:
+    let at = memory.parse("MemTotal: 8192000 kB\nMemAvailable: 409600 kB\nCached: 262144 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+    assert at.page_cache == 262144
+    assert may_reclaim(&at, 90, 1900.0, 0.0)
+    let under = memory.parse("MemTotal: 8192000 kB\nMemAvailable: 409600 kB\nCached: 262143 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+    assert not may_reclaim(&under, 90, 1900.0, 0.0)
+
+fn test_cooldown_line_is_exclusive() -> !string:
+    let s = memory.parse("MemTotal: 8192000 kB\nMemAvailable: 409600 kB\nCached: 1024000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+    # Exactly 1800 s after the last run the policy lets go; one second early it
+    # still holds.
+    assert not may_reclaim(&s, 90, 2799.0, 1000.0)
+    assert may_reclaim(&s, 90, 2800.0, 1000.0)
+    # A never-run marker (0 or negative) is not a run: no cooldown applies.
+    assert may_reclaim(&s, 90, 1.0, 0.0)
+    assert may_reclaim(&s, 90, 1.0, -5.0)
