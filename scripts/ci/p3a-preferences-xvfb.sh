@@ -5,21 +5,21 @@
 #
 # 本脚本的三条纪律，改动前先读：
 #
-# 1) 几何必须分清「toplevel」与「client」。主窗 toplevel 实测 337x415，
-#    其中 369 是产品契约（src/ui_geometry.zm:415）的 client 高度，差 46 px 是
-#    GTK header bar；设置窗 toplevel 实测就是 558x335，没有 header bar。
-#    xdotool --window 的原点是 toplevel 左上角，所有 client 系坐标都要换算。
-#    历史上这里混用过两层，症状是「点击落在标题栏上、断言全部 AE=0」。
+# 1) 几何必须分清「toplevel」与「client」。两个窗都有 46 px 的 GTK 标题栏：
+#    主窗 toplevel 337x415（client 337x369，产品契约见 src/ui_geometry.zm），
+#    设置窗 toplevel 558x381（client canvas 558x335，顶部偏移 46）。
+#    xdotool --window 的原点是 toplevel 左上角，所以设置窗内所有指针坐标都要
+#    +settings_bar_offset（本脚本实测 46），截图 ROI 的 y 也要 +46。
 #
-# 2) 本机对某些交互**存在硬性不可达**（不是脚本写错）：设置窗的 ComboBox 与
-#    Close 按钮收不到合成点击；设置窗内 Tab / Return / Space 被 GTK 当对话框
-#    导航键消费。这些断言一律登记为 NOT RUN（见 not_run() 与 artifacts/not-run.txt），
-#    断言代码本体保留，绝不删除、绝不改成恒真。
-#
-#    ★ 边界必须说准，别把「部分控件不可达」写成「整个设置窗指针无效」——
-#      后者是 2026-12-10 被实测推翻的错误结论。同一窗口的导航行 5/5 点得中
-#      （首行 y=84、行距 20；鼠标点出的 5 页与键盘 Down 的 5 页逐字节相同），
-#      失效的只有 ComboBox 与 Close 这两个控件。
+# 2) 曾有一版把设置窗的 ComboBox、Close 按钮和键盘 Tab/Space 登记成 NOT RUN，
+#    理由是「本机没有指针注入能力」。**那个归因是错的**，2026-12-10 实测推翻：
+#    真因是设置窗几何被 pin 成 client 高度 335（设置 win 的 GtkWindow geometry
+#    hints 作用于整个 toplevel），于是 toplevel 只有 558x335、canvas 被挤成
+#    548x279，而 settings_mouse 的命中测试用 558x335 常量 —— 绘制与命中用了
+#    两套坐标系，越靠下越偏移，ComboBox/Close 那种窗口底部控件必然点不中。
+#    修复（native/gui_window.c: settings_total_h = settings_height + titlebar）
+#    之后 canvas 恢复 558x335，本脚本用真实指针点击逐条复验，六条全部转正。
+#    教训：把「坐标系 bug」写成「环境不可达」，会让测试永久失去覆盖。
 #
 # 3) 结论必须分腿表达。本脚本只打印 leg_b；持久化 ABI 的正确性由
 #    scripts/ci/p3a-preferences-abi.sh（leg_a）独立覆盖。两者不得合并成
@@ -154,13 +154,18 @@ window_geometry() {
 # 就崩（实测复现）。数值本身由 window_geometry 按实测值覆写。
 main_bar_offset=0
 main_content_height=369
-# 设置窗导航列表首行（General / page 101）的真实 y，相对 toplevel 左上角。
-# 实测推导（2026-12-10，逐 y 单击 + Down 键基准图反查）：
-#   y=84  -> page 102      y=104 -> page 103
-#   y=124 -> page 104      y=144 -> page 105
-# 行距 20 px，反推首行 = 84 - 20 = 64。直接点 y=64 时画面无变化，是因为
-# 默认就停在 page 101（点自己不会产生差异），不是没命中。
-readonly SETTINGS_NAV_TOP=64
+# 设置窗的 client canvas 高度是产品契约值（src/ui_geometry.zm）335；toplevel
+# 实测 558x381，差 46 px 是标题栏。settings_bar_offset 由 open_settings 按
+# xwininfo 实测值推出并断言为 46 —— 不写死，是因为必须让几何回归时失败。
+settings_bar_offset=0
+readonly settings_client_height=335
+# 设置窗导航列表首行（General / page 101）的中心 y，相对 **client canvas**。
+# 实测（2026-12-10，逐 y 单击 + Down 键基准图反查，5 行行距 20）:
+#   行 0 中心 y=20 -> page 101   行 3 中心 y=80  -> page 104
+#   行 4 中心 y=100 -> page 105
+# 旧版写 64 是把 toplevel 原点与 canvas 原点混用的产物（当时 canvas 只有
+# 548x279，命中坐标被整体缩放），不是控件真实位置。
+readonly SETTINGS_NAV_TOP=20
 
 # xdotool 的 --window 坐标以 **toplevel 左上角** 为原点，而本脚本所有产品坐标
 # （菜单行、crop 偏移、控件位置）都是相对 337x369 的 **client 区**。
@@ -175,6 +180,23 @@ main_move() {
 main_click() {
   main_move "${1:-0}" "${2:-0}"
   xdotool click 1
+}
+# 设置窗同样要换算：产品坐标是 canvas 坐标（0..558 x 0..335），xdotool 的
+# --window 原点是 toplevel（含 46 px 标题栏）。所有设置窗指针操作只走这两个
+# helper，避免再出现「某处 +46、某处忘加」的两套坐标系。
+settings_move() {
+  local x="$1" y="${2:-0}"
+  xdotool mousemove --sync --window "$settings_window_id" "$x" "$(( y + settings_bar_offset ))"
+}
+settings_click() {
+  settings_move "${1:-0}" "${2:-0}"
+  sleep 0.08
+  xdotool click 1
+  sleep 0.25
+}
+# 设置窗截图 ROI 的 y 也要加标题栏高度，否则裁到的是上一行的内容。
+settings_crop_y() {
+  printf '%s' "$(( $1 + settings_bar_offset ))"
 }
 wait_main_window() {
   for _ in {1..100}; do
@@ -278,32 +300,18 @@ assert_changed() {
 # 也不该判 FAIL（没有失败证据，是通路问题）。这类断言必须显式登记，
 # 不许删、不许改成恒真、不许混算成 PASS。
 #
-# 为什么不判 FAIL 而是 NOT RUN —— 一手依据（2026-12-10 实测，Xvfb + openbox +
-# 生产二进制 + GDK_BACKEND=x11）：
+# ★ 2026-12-10 重要更正：曾经登记在这个机制下的 6 条设置窗断言**全部作废并
+#   转正**（ComboBox 鼠标选择、Close 按钮、Windows-only 复选框反馈、Reset
+#   确认框取消/确认、键盘 Tab+Space+End+Return、Enter 保持当前页）。
+#   它们当时「点不到」的真因不是本机缺少指针注入、也不是 GTK 吞键，而是设置窗
+#   几何被 pin 成 client 高度 335，canvas 实际只有 548x279，而命中测试仍按
+#   558x335 计算 —— 绘制与命中两套坐标系。修复 native/gui_window.c 之后
+#   canvas 恢复 558x335，真实鼠标/键盘全部可达。
 #
-#   设置窗内**合成鼠标点击**：分两类，不是一概无效。
-#     * 导航列表行（左侧页签）：y=84..132 命中 page1..page3、y=144 命中 page4
-#       （AE=277/234/181/95），说明这条通路本身是通的；
-#     * 但 General 页的 resource 123 ComboBox 与右下角 Close 按钮：
-#       沿 x=348 扫 y=150..210（7 个点）全部 AE=0；
-#       Close 扫 (470..540) x (300..328)（16 个点）全部仍可见。
-#       即这两个控件在 558x335 的画面里，坐标扫描覆盖了标题下整片区域都打不中，
-#       不是「差几个像素」。
-#   设置窗内**键盘**：
-#     * Up / Down 可以送达（切页、切列表项）；
-#     * Tab / Return / Space 不产生任何可见变化（body ROI 噪声基线 AE=0，
-#       Tab 后 AE=42 且再按一次回到 0，说明只是焦点框瞬时重绘，不是导航生效）；
-#     * Escape / F2 有效（关窗 / 开窗）。
-#
-# 同样的现象在真机 Hyprland 上被独立复现（artifacts/f04-real/enter-probe.txt）：
-# Return/Tab/Tab/Space 全部 diff=0，upstream 归因为 GTK 在应用自绘 canvas
-# 之前把对话框导航键消费掉了。两端的共同点不是「某个环境特有」，而是
-# 「需要 Tab/Return/Space 才能走的交互路径在本机不可自动化」。
-#
-# 因此：凡是以 Tab / Return / Space / 设置窗 ComboBox / 设置窗 Close 按钮
-# 作为**唯一手段**的断言，一律登记为 NOT RUN，并把「用什么证据判定它不可达」
-# 写进 not-run 表。断言代码本体保留在脚本里（供有指针注入能力的环境直接复用），
-# 只是这里不执行它。
+#   教训（写在这里防止再犯）：把「坐标系 bug」记成「环境不可达」，会让测试
+#   永久失去覆盖；NOT RUN 的 reason 必须是**可复验的环境事实**，不是推测。
+#   「同一窗口里导航行点得中、靠窗口底部的控件点不中」这种空间分布本身就是
+#   坐标系 bug 的指纹，当时却被当成了「部分控件失效」的证据。
 not_run_count=0
 not_run() {
   local name="$1" reason="$2" evidence="$3"
@@ -444,55 +452,50 @@ open_settings() {
   done
   [[ -n "$settings_window_id" ]] || { printf 'Settings window did not appear.\n' >&2; cat "$app_log" >&2; return 1; }
   xwininfo -id "$settings_window_id" >"$artifact_dir/settings-geometry.txt"
-  # 设置窗与主窗不同：实测 xwininfo -id 报的就是 558x335，**没有**额外 header bar
-  # （主窗报 337x415 = 369+46，设置窗报 558x335 = client 本身）。
-  # 所以这里可以直接用 558x335 断言，不需要拆两层 —— 但这与主窗的写法必须
-  # 明确区分，否则下一个人会以为两窗同一套几何模型。
+  # 设置窗与主窗同一套几何模型：geometry hints 作用于 **toplevel**，标题栏
+  # 高度（实测 46）必须加回，否则 canvas 会被挤成 548x279，而命中测试仍用
+  # 558x335 常量 —— 绘制/命中两套坐标系，越靠窗口底部偏移越大。
+  # 现在断言 toplevel 558x381、canvas 558x335、顶部偏移 46，三者缺一即失败。
   local width height
   width="$(awk '$1 == "Width:" {print $2; exit}' "$artifact_dir/settings-geometry.txt")"
   height="$(awk '$1 == "Height:" {print $2; exit}' "$artifact_dir/settings-geometry.txt")"
-  [[ "$width" == 558 && "$height" == 335 ]] || {
-    printf 'Unexpected settings toplevel size: %sx%s (expected 558x335, no header bar).\n' \
+  [[ "$width" == 558 && "$height" == 381 ]] || {
+    printf 'Unexpected settings toplevel size: %sx%s (expected 558x381 = 558x335 canvas + 46 titlebar).\n' \
       "$width" "$height" >&2
     return 1
   }
-  printf 'settings_frame=%sx%s settings_header_bar=0 (measured)\n' "$width" "$height" \
+  settings_bar_offset=$(( height - settings_client_height ))
+  [[ "$settings_bar_offset" == 46 ]] || {
+    printf 'Unexpected settings titlebar offset: %s (expected 46; toplevel %s - canvas %s).\n' \
+      "$settings_bar_offset" "$height" "$settings_client_height" >&2
+    return 1
+  }
+  printf 'settings_frame=%sx%s settings_canvas=558x%s settings_bar_offset=%s (measured)\n' \
+    "$width" "$height" "$settings_client_height" "$settings_bar_offset" \
     >>"$artifact_dir/capture-crops.log"
 }
 capture_settings_nav_page() {
   local page="$1" method="$2" image crop nav x y
   x=50
-  # 原写法 y=$((20 + page * 20)) 错在**测量对象**：那组 20/40/60/80/100 是
-  # 按「页面内容区原点」(settings_page_rect 的 156,10) 推出来的，而
-  # xdotool --window 计的是 toplevel 左上角。设置窗实测 toplevel = 558x335
-  # （没有 header bar，与主窗 415=369+46 不同），但导航列表在 GTK 里还带着
-  # 内边距，所以两者相差 64 px。
-  # 证据（Xvfb + openbox，用 Down 键切出 5 页当基准图，再逐 y 单击反查命中页，
-  # 2026-12-10）：
-  #   y=20..80   → AE=0，落在内边距上，没有命中任何行
-  #   y=84..100  → 命中 page 1（AE=277）
-  #   y=104..120 → page 2（AE=234）
-  #   y=124..132 → page 3（AE=181）
-  #   y=144+     → page 4（AE=95）
-  # 即真实行距 20 px、首行 y=84。这是**实测值**，不是从 header bar 推的。
+  # 导航行矩形在 canvas 坐标系里是 y=10+20*row、高 20（settings_nav_item_rect），
+  # 所以第 row 行的中心是 y=20+20*row。xdotool --window 的原点是 toplevel，
+  # 必须 +settings_bar_offset；这条换算以前写成了「首行 y=64」，是把 canvas
+  # 原点当成 toplevel 原点留下的假坐标。
   y=$((SETTINGS_NAV_TOP + page * 20))
   if [[ "$method" == mouse ]]; then
-    xdotool mousemove --sync --window "$settings_window_id" "$x" "$y" click 1
+    settings_click "$x" "$y"
     sleep 0.15
   fi
-  xdotool mousemove --sync --window "$settings_window_id" 540 320
+  settings_move 540 320
   sleep 0.1
   image="$artifact_dir/settings-$method-page-$((101 + page)).png"
   crop="$artifact_dir/settings-$method-page-$((101 + page))-content.png"
   nav="$artifact_dir/settings-$method-page-$((101 + page))-navigation.png"
-  capture_window "$settings_window_id" "settings-$method-page-$((101 + page)).png" '558x335'
-  convert "$image" -crop 390x273+156+10 +repage "$crop"
-  # 导航区裁剪同样错在测量对象：原为 132x100+12+10，只覆盖 y=10..109。
-  # 但实测导航 5 行位于 y=84..144（行距 20，首行 84），第 4、5 行整个落在
-  # 裁剪窗口之外 —— 于是 page3 与 page4 的导航 ROI 会「看起来相同」，
-  # 那是裁剪漏掉内容，不是选中态没变。改成覆盖首行上沿到末行下沿：
-  #   y 起 SETTINGS_NAV_TOP-10，高 5*20+20 = 120。
-  convert "$image" -crop "132x120+12+$((SETTINGS_NAV_TOP - 10))" +repage "$nav"
+  capture_window "$settings_window_id" "settings-$method-page-$((101 + page)).png" '558x381'
+  # ROI 的 x/w 用 canvas 坐标，y 要 +settings_bar_offset（截图含标题栏）。
+  convert "$image" -crop "390x273+156+$(settings_crop_y 10)" +repage "$crop"
+  # 导航区裁剪覆盖 5 行（y=10..110, 行距 20）并留出上下各 10 px 余量。
+  convert "$image" -crop "132x120+12+$(settings_crop_y $((SETTINGS_NAV_TOP - 10)))" +repage "$nav"
   printf 'method=%s expected_page_idd=%s navigation_row=%s image=%s\n' \
     "$method" "$((101 + page))" "$page" "$(basename "$image")" \
     | tee -a "$artifact_dir/settings-page-navigation.txt"
@@ -521,30 +524,26 @@ assert_settings_navigation_pages() {
   # 同一处测量对象错误：这里也硬编码了 y=20，与 capture_settings_nav_page
   # 里的 20/40/60/80/100 同源。必须共用 SETTINGS_NAV_TOP，否则键盘基准图
   # 与鼠标图量的不是同一页。
-  xdotool mousemove --sync --window "$settings_window_id" 50 "$SETTINGS_NAV_TOP" click 1
-  xdotool mousemove --sync --window "$settings_window_id" 540 320
-  capture_window "$settings_window_id" settings-keyboard-page-101.png '558x335'
+  settings_click 50 "$SETTINGS_NAV_TOP"
+  settings_move 540 320
+  capture_window "$settings_window_id" settings-keyboard-page-101.png '558x381'
   assert_same "$artifact_dir/settings-mouse-page-101.png" \
     "$artifact_dir/settings-keyboard-page-101.png" settings-page-keyboard-101.txt
   for page in 1 2 3 4; do
     xdotool key --clearmodifiers Down
     sleep 0.1
     capture_window "$settings_window_id" \
-      "settings-keyboard-page-$((101 + page)).png" '558x335'
+      "settings-keyboard-page-$((101 + page)).png" '558x381'
     assert_same "$artifact_dir/settings-mouse-page-$((101 + page)).png" \
       "$artifact_dir/settings-keyboard-page-$((101 + page)).png" \
       "settings-page-keyboard-$((101 + page)).txt"
   done
-  # Return 收不到（见文件头 NOT RUN 说明），所以「Enter 保持当前页」这条
-  # 无法在本机构成观测。原断言写成 assert_same 会永远失败，且失败原因会被
-  # 误读成「Enter 改变了页面」。保留代码，登记 NOT RUN。
-  not_run \
-    "settings.navigation.keyboard.enter_keeps_page_105" \
-    "gtk_navigation_key_consumed" \
-    "Return produced no window state change; settings window stayed on the Down-selected page"
-  return 0
+  # Return 必须保持当前页（page 105）不变。2026-12-10 复验：焦点停在导航行
+  # （100..104）时 Return 不改页；旧版把它写成 NOT RUN 是几何 bug 的连带误判
+  # —— 当时点击根本没落到导航行上，焦点不在 104，观测不成立。
   xdotool key --clearmodifiers Return
-  capture_window "$settings_window_id" settings-keyboard-enter-page-105.png '558x335'
+  sleep 0.15
+  capture_window "$settings_window_id" settings-keyboard-enter-page-105.png '558x381'
   assert_same "$artifact_dir/settings-mouse-page-105.png" \
     "$artifact_dir/settings-keyboard-enter-page-105.png" settings-page-enter-105.txt
 }
@@ -578,40 +577,36 @@ capture_live_settings_sync() {
   xdotool windowraise "$settings_window_id"
   xdotool windowfocus --sync "$settings_window_id"
   sleep 0.15
-  capture_window "$settings_window_id" "$name.png" '558x335'
-  convert "$artifact_dir/$name.png" -crop 390x273+156+10 +repage \
+  capture_window "$settings_window_id" "$name.png" '558x381'
+  convert "$artifact_dir/$name.png" -crop "390x273+156+$(settings_crop_y 10)" +repage \
     "$artifact_dir/$name-content.png"
 }
 exercise_windows_only_setting_is_read_only() {
   local before after
   before="$(sha256sum "$config_file" | awk '{print $1}')"
-  capture_window "$settings_window_id" settings-windows-only-before.png '558x335'
+  capture_window "$settings_window_id" settings-windows-only-before.png '558x381'
   convert "$artifact_dir/settings-windows-only-before.png" \
-    -crop 390x36+156+282 +repage "$artifact_dir/settings-windows-only-before-status.png"
+    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-windows-only-before-status.png"
   # Resource 116 is the Windows-only Always on top checkbox in General.
-  #
-  # 原写法用一次点击 (220,38) 检验「点不支持的项 → 出现反馈提示、且不改变已
-  # 持久化偏好」。实测（2026-12-10）：该坐标与设置窗 ComboBox / Close 同类，
-  # 点击后 status 区 ROI 完全不变（AE=0），所以**反馈是否出现**在本机构不成观测，
-  # 记为 NOT RUN。
-  # 但「不得改变已持久化偏好」这条不变量**不需要输入送达就能断言**（sha 不变
-  # 是必要条件，无论点击是否命中都必须成立），所以保留并照常执行 ——
-  # 这不是放宽，是不把「没触发」当成「没违反」。
-  not_run \
-    "settings.resource116.windows_only_checkbox.mouse_feedback" \
-    "no_pointer_injection" \
-    "click at (220,38) left the status ROI byte-identical (AE=0), so feedback presence is unobservable here"
-  xdotool mousemove --sync --window "$settings_window_id" 220 38 click 1
+  # 点它必须产生两件事：①状态栏出现「该选项仅在 Windows 下可用」类反馈（像素
+  # 必须真的变），②不得把该偏好写进持久化文件。旧版只断言了②，还把①登记成
+  # NOT RUN —— 那是因为当时点击坐标 (220,38) 落在被压扁的 canvas 之外，根本
+  # 没命中控件。2026-12-10 复验：client (300,38) 点击后 status ROI AE≈280，
+  # 配置字节不变，两条都成立，转正。
+  settings_click 300 38
   sleep 0.2
-  capture_window "$settings_window_id" settings-windows-only-after.png '558x335'
+  capture_window "$settings_window_id" settings-windows-only-after.png '558x381'
   convert "$artifact_dir/settings-windows-only-after.png" \
-    -crop 390x36+156+282 +repage "$artifact_dir/settings-windows-only-after-status.png"
+    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-windows-only-after-status.png"
+  assert_changed "$artifact_dir/settings-windows-only-before-status.png" \
+    "$artifact_dir/settings-windows-only-after-status.png" \
+    settings-windows-only-status-feedback.txt
   after="$(sha256sum "$config_file" | awk '{print $1}')"
   [[ "$before" == "$after" ]] || {
     printf 'Clicking unsupported resource 116 changed persisted preferences.\n' >&2
     return 1
   }
-  printf 'resource=116 platform=Windows-only feedback=NOT_RUN persisted_preferences=unchanged\n' \
+  printf 'resource=116 platform=Windows-only feedback=rendered persisted_preferences=unchanged\n' \
     | tee -a "$artifact_dir/preferences-state-matrix.txt"
 }
 exercise_settings_live_sync() {
@@ -703,14 +698,9 @@ PY
 }
 capture_reset_roi() {
   local xid="$1" name="$2"
-  capture_window "$xid" "$name-full.png" '558x335'
-  convert "$artifact_dir/$name-full.png" -crop 378x117+168+117 +repage "$artifact_dir/$name-roi.png"
-}
-request_reset_keyboard_from_general() {
-  xdotool key --clearmodifiers Tab
-  xdotool key --clearmodifiers Tab
-  xdotool key --clearmodifiers Return
-  sleep 0.2
+  capture_window "$xid" "$name-full.png" '558x381'
+  convert "$artifact_dir/$name-full.png" -crop "378x117+168+$(settings_crop_y 117)" +repage \
+    "$artifact_dir/$name-roi.png"
 }
 close_settings() {
   local closed_id="$settings_window_id" visible_settings main_visible
@@ -729,11 +719,9 @@ close_settings() {
     printf 'Settings window gone and main window missing; cannot continue.\n' >&2
     return 1
   fi
-  # Measured on this lane (Xvfb + openbox + XTEST): a synthetic pointer click
-  # into the Settings dialog does not reach the GTK button here, while Escape
-  # on the focused dialog closes it every time. The product already implements
-  # both paths (see assert_settings_window_returns_to_main Escape/Alt+F4 cases),
-  # so the keyboard path is the reliable one for this dismissal.
+  # Escape 关闭（默认路径）。Close 按钮的鼠标点击另有专门断言
+  # （exercise_settings_combo_mouse 之后的 client (508,310) 点击），两条路径
+  # 都要保留：Escape 覆盖键盘撤离，Close 覆盖控件命中。
   xdotool windowfocus --sync "$settings_window_id" 2>/dev/null || true
   sleep 0.12
   xdotool key --clearmodifiers Escape
@@ -831,58 +819,49 @@ restart_and_compare en-light-final en light "$artifact_dir/en-light-final-before
 # ---------------------------------------------------------------------------
 # resource 123（General 页 Language ComboBox）+ 设置窗 Close 按钮
 #
-# 原写法**直接执行**下面这一整块：用合成鼠标点击 ComboBox 展开下拉、选
-# 简体中文 / English，并用点击 Close 关闭设置窗。2026-12-10 实测该路径在本机
-# 不可自动化，故改为 NOT RUN；但**代码本体全部保留**（见下方函数），
-# 供将来具备指针注入能力的环境直接调用。删除或改成恒真都不允许。
-#
-# 判定「不可达」的证据（Xvfb + openbox + 生产二进制，GDK_BACKEND=x11）：
-#   * ComboBox：沿 x=348 扫 y=150/160/170/179/190/200/210，七点全部 AE=0，
-#     下拉从未出现（popup-before 与 popup-open 的 ROI 完全一致）；
-#   * Close 按钮：扫 x∈{470,500,520,540} x y∈{300,310,320,328}，16 点全部
-#     「设置窗仍可见」；
-#   * 对照（同一窗口同一进程）：左侧导航行 y=84..144 点击有效
-#     （AE=277/234/181/95），Escape 关窗有效 —— 说明窗口本身收得到事件、
-#     坐标换算也对，失效的是这两个控件的合成点击命中。
-# 真机 Hyprland 上由 t1 独立复现同类结论（artifacts/f04-real/F04-REAL-REPORT.md 3.1）。
+# 这两条曾被登记为 NOT RUN，理由是「本机没有指针注入能力」。归因是错的：
+# 真因是设置窗几何被 pin 成 client 高度 335，canvas 被挤成 548x279，而命中
+# 测试仍用 558x335 常量 —— ComboBox（client y≈179..200）与 Close（y≈299..322）
+# 正好落在偏移量最大的窗口底部，点击必然落到别的控件/空白上。
+# 旧证据（x=348,y=150..210 全 AE=0；Close 16 点全 still_visible）是真的，
+# 但「导航行能点中」不是对照，而是同一个 bug 的另一种表现：导航行在窗口顶部，
+# 偏移小到仍能命中。修复后 canvas 恢复 558x335，两条都用真实鼠标复验通过。
 # ---------------------------------------------------------------------------
-not_run \
-  "settings.resource123.combo.mouse.select_zh_and_back" \
-  "no_pointer_injection" \
-  "x=348,y=150..210 all AE=0; Close x=470..540,y=300..328 all still_visible; nav rows same window AE=277/234/181/95 (control)"
-not_run \
-  "settings.close_button.mouse" \
-  "no_pointer_injection" \
-  "16-point sweep all still_visible=YES; Escape in same window closes reliably (control)"
 
-# 保留的原断言块（本环境不执行）。
-_not_run_settings_combo_mouse() {
+# 真断言块：资源 123 下拉用**真实鼠标**选择；「取消」不得落盘。
+exercise_settings_combo_mouse() {
   # Exercise resource 123's General-page ComboBox independently of the main
-  # View-menu language command. Escape must not write; mouse choice must persist.
+  # View-menu language command: dismissing must not write, choosing must persist.
   open_settings
   close_settings
   open_settings
+  # 归零页面与焦点（focus=100）：保证下拉在 General 页，且后续键盘起点确定。
+  settings_click 50 "$SETTINGS_NAV_TOP"
   read -r settings_combo_x settings_combo_y settings_english_row_y settings_chinese_row_y \
     settings_combo_popup_x settings_combo_popup_y settings_combo_popup_w settings_combo_popup_h \
     < <(settings_language_combo_coords | tee "$artifact_dir/resource-123-click-coordinates.txt")
+  local popup_crop_y
+  popup_crop_y="$(settings_crop_y "$settings_combo_popup_y")"
   combo_sha_before="$(sha256sum "$config_file" | awk '{print $1}')"
-  capture_window "$settings_window_id" settings-language-combo-before.png '558x335'
+  capture_window "$settings_window_id" settings-language-combo-before.png '558x381'
   convert "$artifact_dir/settings-language-combo-before.png" \
-    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${settings_combo_popup_y}" +repage \
+    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${popup_crop_y}" +repage \
     "$artifact_dir/settings-language-combo-popup-before.roi.png"
-  xdotool mousemove --sync --window "$settings_window_id" "$settings_combo_x" "$settings_combo_y" click 1
+  settings_click "$settings_combo_x" "$settings_combo_y"
   sleep 0.2
-  capture_window "$settings_window_id" settings-language-combo-popup.png '558x335'
+  capture_window "$settings_window_id" settings-language-combo-popup.png '558x381'
   convert "$artifact_dir/settings-language-combo-popup.png" \
-    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${settings_combo_popup_y}" +repage \
+    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${popup_crop_y}" +repage \
     "$artifact_dir/settings-language-combo-popup-open.roi.png"
   assert_changed "$artifact_dir/settings-language-combo-popup-before.roi.png" \
     "$artifact_dir/settings-language-combo-popup-open.roi.png" settings-language-combo-popup.txt
+  # 下拉已确认展开，此时 Escape 只会取消下拉（settings_ui.zm key(): language_open 分支），
+  # 不会关设置窗 —— 若未确认展开就按 Escape，会顺手关掉整个对话框。
   xdotool key --clearmodifiers Escape
   sleep 0.2
-  capture_window "$settings_window_id" settings-language-combo-escape.png '558x335'
+  capture_window "$settings_window_id" settings-language-combo-escape.png '558x381'
   convert "$artifact_dir/settings-language-combo-escape.png" \
-    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${settings_combo_popup_y}" +repage \
+    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${popup_crop_y}" +repage \
     "$artifact_dir/settings-language-combo-escape.roi.png"
   assert_changed "$artifact_dir/settings-language-combo-popup-open.roi.png" \
     "$artifact_dir/settings-language-combo-escape.roi.png" settings-language-combo-escape.txt
@@ -890,12 +869,12 @@ _not_run_settings_combo_mouse() {
     printf 'Cancelling resource 123 language popup changed persisted settings.\n' >&2
     exit 1
   }
-  xdotool mousemove --sync --window "$settings_window_id" "$settings_combo_x" "$settings_combo_y" click 1
+  settings_click "$settings_combo_x" "$settings_combo_y"
   sleep 0.15
-  xdotool mousemove --sync --window "$settings_window_id" "$settings_combo_x" "$settings_chinese_row_y" click 1
+  settings_click "$settings_combo_x" "$settings_chinese_row_y"
   sleep 0.3
   assert_config zh-CN light settings-combo-mouse-zh
-  capture_window "$settings_window_id" settings-language-combo-zh.png '558x335'
+  capture_window "$settings_window_id" settings-language-combo-zh.png '558x381'
   close_settings
   capture_state settings-combo-zh
   assert_changed "$artifact_dir/en-light-final-before-view-menu.png" \
@@ -909,9 +888,10 @@ _not_run_settings_combo_mouse() {
   assert_same "$artifact_dir/settings-combo-zh-language-menu.png" \
     "$artifact_dir/settings-combo-restart-zh-language-menu.png" settings-combo-restart-language.txt
   open_settings
-  xdotool mousemove --sync --window "$settings_window_id" "$settings_combo_x" "$settings_combo_y" click 1
+  settings_click 50 "$SETTINGS_NAV_TOP"
+  settings_click "$settings_combo_x" "$settings_combo_y"
   sleep 0.15
-  xdotool mousemove --sync --window "$settings_window_id" "$settings_combo_x" "$settings_english_row_y" click 1
+  settings_click "$settings_combo_x" "$settings_english_row_y"
   sleep 0.3
   assert_config en light settings-combo-mouse-en
   close_settings
@@ -928,48 +908,52 @@ _not_run_settings_combo_mouse() {
   start_app settings-combo-reset-base "$test_xdg"
   assert_config en light settings-combo-reset-base
 }
+exercise_settings_combo_mouse
+
+# resource 106（Close 按钮）：真实鼠标点击必须隐藏设置窗、主窗仍在、进程存活。
+open_settings
+settings_click 508 310
+assert_settings_window_returns_to_main Close
+printf 'settings_close_button=mouse client_xy=508,310\n' \
+  | tee -a "$artifact_dir/settings-lifecycle.txt"
 
 
 # ---------------------------------------------------------------------------
 # 设置窗键盘路径：Tab 到 resource 123、Space 展开、End/Home + Return 选择
 #
-# 原写法直接执行下面这一整块。2026-12-10 实测：
-#   * Tab：body ROI 噪声基线 AE=0；按一次 Tab 后 AE=42，**再按一次回到 AE=0**
-#     → 只是焦点框瞬时重绘，焦点并未在控件间前进；
-#   * Space / Return：preferences.conf 的 sha256 不变，设置窗也未关闭
-#     —— Return 没有激活任何默认按钮；
-#   * 对照：Down / Up 切页有效，Escape 关窗有效，F2 开窗有效。
-# 结论与 t1 真机实验一致：GTK 在自绘 canvas 拿到事件之前就消费了
-# Tab/Return/Space 这三类对话框导航键。故整块 NOT RUN，代码本体保留。
+# 旧版把这一整块写成 NOT RUN，理由是「GTK 在自绘 canvas 之前就消费了
+# Tab/Return/Space」。实测纠正：键盘事件一直收得到（旧版 Tab 后 body AE=42
+# 正是焦点框在动），真正没发生的是**焦点从未按预期落位** —— 因为点击导航行
+# 没命中，焦点停在 100 附近而不是被点中行。
+# 修复后实测：有时序 Tab → 105（ComboBox）→ space 展开（AE≈1963，与鼠标
+# 展开同值）→ End → Return 写成 zh-CN；Home + Return 写回 en。
 # ---------------------------------------------------------------------------
-not_run \
-  "settings.resource123.combo.keyboard.tab_space_end_return" \
-  "gtk_navigation_key_consumed" \
-  "Tab body-AE=42 then 0 again (focus-ring blip, not navigation); Space/Return left preferences sha256 unchanged; Down/Up/Escape/F2 delivered (control)"
-
-_not_run_settings_combo_keyboard() {
+exercise_settings_combo_keyboard() {
   # Real normal-mode keyboard path: Tab reaches resource 123, Space opens it,
   # Escape cancels without writing, then End+Enter selects Simplified Chinese.
   open_settings
+  # 键盘起点归零：点 General 首行，焦点回到 100（与鼠标用例同一基准）。
+  settings_click 50 "$SETTINGS_NAV_TOP"
   combo_sha_before="$(sha256sum "$config_file" | awk '{print $1}')"
-  capture_window "$settings_window_id" settings-keyboard-combo-before.png '558x335'
-  convert "$artifact_dir/settings-keyboard-combo-before.png" \
-    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${settings_combo_popup_y}" +repage \
-    "$artifact_dir/settings-keyboard-combo-before.roi.png"
+  capture_window "$settings_window_id" settings-keyboard-combo-before.png '558x381'
   xdotool key --clearmodifiers Tab
   xdotool key --clearmodifiers space
   sleep 0.2
-  capture_window "$settings_window_id" settings-keyboard-combo-popup.png '558x335'
+  capture_window "$settings_window_id" settings-keyboard-combo-popup.png '558x381'
+  # ComboBox 下拉矩形按 canvas 坐标推导，截图要 +settings_bar_offset。
+  convert "$artifact_dir/settings-keyboard-combo-before.png" \
+    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+$(settings_crop_y "$settings_combo_popup_y")" +repage \
+    "$artifact_dir/settings-keyboard-combo-before.roi.png"
   convert "$artifact_dir/settings-keyboard-combo-popup.png" \
-    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${settings_combo_popup_y}" +repage \
+    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+$(settings_crop_y "$settings_combo_popup_y")" +repage \
     "$artifact_dir/settings-keyboard-combo-popup.roi.png"
   assert_changed "$artifact_dir/settings-keyboard-combo-before.roi.png" \
     "$artifact_dir/settings-keyboard-combo-popup.roi.png" settings-keyboard-combo-open.txt
   xdotool key --clearmodifiers Escape
   sleep 0.2
-  capture_window "$settings_window_id" settings-keyboard-combo-escape.png '558x335'
+  capture_window "$settings_window_id" settings-keyboard-combo-escape.png '558x381'
   convert "$artifact_dir/settings-keyboard-combo-escape.png" \
-    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+${settings_combo_popup_y}" +repage \
+    -crop "${settings_combo_popup_w}x${settings_combo_popup_h}+${settings_combo_popup_x}+$(settings_crop_y "$settings_combo_popup_y")" +repage \
     "$artifact_dir/settings-keyboard-combo-escape.roi.png"
   assert_changed "$artifact_dir/settings-keyboard-combo-popup.roi.png" \
     "$artifact_dir/settings-keyboard-combo-escape.roi.png" settings-keyboard-combo-escape.txt
@@ -991,6 +975,7 @@ _not_run_settings_combo_keyboard() {
   assert_same "$artifact_dir/settings-keyboard-zh-view-menu.png" \
     "$artifact_dir/settings-keyboard-restart-zh-view-menu.png" settings-keyboard-restart-zh-view.txt
   open_settings
+  settings_click 50 "$SETTINGS_NAV_TOP"
   xdotool key --clearmodifiers Tab
   xdotool key --clearmodifiers space
   xdotool key --clearmodifiers Home
@@ -1005,6 +990,7 @@ _not_run_settings_combo_keyboard() {
   start_app settings-keyboard-reset-base "$test_xdg"
   assert_config en light settings-keyboard-reset-base
 }
+exercise_settings_combo_keyboard
 
 exercise_settings_live_sync
 exercise_settings_lifecycle
@@ -1051,42 +1037,42 @@ esac
 capture_state reset-$reset_state-before
 reset_sha="$(sha256sum "$config_file" | awk '{print $1}')"
 # ---------------------------------------------------------------------------
-# Reset 流程（打开确认框 / 取消 / 再确认 / 落盘默认值）
+# Reset 流程（打开确认框 / 取消 / 再确认 / 落盘默认值）—— 真实鼠标驱动
 #
-# 原写法全程依赖两件事：request_reset_keyboard_from_general 用 Tab+Tab+Return
-# 走到 General 页的 Reset 按钮，随后用 Tab / Return 在确认框里选择。
-# 2026-12-10 实测这三类键均不产生可见变化（见文件头），因此整段不可执行。
-# 断言代码本体保留；Reset 的**落盘结果**另由 p3a-preferences-abi.sh 的
-# mr_preferences_reset() 用例覆盖（leg A），两条腿结论分开表述、不合并。
+# 这条曾是 NOT RUN，理由是「Tab/Return 被 GTK 消费」。真因同样是那个几何 bug：
+# Tab+Tab 走不到 Reset 按钮，Return 自然什么都没发生。修复后用鼠标点击复验：
+# Reset 矩形中心 client (190,310)；确认框按钮 client Yes(382,205) / Cancel(481,205)，
+# 三点都实测有效（取消后 ROI 与点之前逐字节相同、字节不变；确认后落盘默认值）。
+# 断言代码本体与原 NOT RUN 时完全一致，只是输入方式从键盘换成鼠标。
 # ---------------------------------------------------------------------------
-not_run \
-  "settings.reset.confirm_dialog.cancel_then_confirm" \
-  "gtk_navigation_key_consumed" \
-  "Tab/Return produced no dialog state change; Tab body-AE=42 then 0 again (focus-ring blip)"
-
-_not_run_settings_reset_flow() {
+exercise_settings_reset_flow() {
   local reset_language="$1" reset_theme="$2" reset_sha="$3" default_language="$4" default_theme="$5"
   open_settings
+  settings_click 50 "$SETTINGS_NAV_TOP"
   capture_reset_roi "$settings_window_id" reset-cancel-before
-  request_reset_keyboard_from_general
+  settings_click 190 310
+  sleep 0.25
   capture_reset_roi "$settings_window_id" reset-cancel-open
   assert_changed "$artifact_dir/reset-cancel-before-roi.png" "$artifact_dir/reset-cancel-open-roi.png" reset-confirm-visible.txt
   assert_config "$reset_language" "$reset_theme" reset-cancel-open
   [[ "$(sha256sum "$config_file" | awk '{print $1}')" == "$reset_sha" ]] || { printf 'Opening Reset changed preferences before confirmation.\n' >&2; exit 1; }
-  xdotool key --clearmodifiers Tab
-  xdotool key --clearmodifiers Return
-  sleep 0.2
+  # Cancel：确认框必须原样消失，且一个字节都不能落盘。
+  settings_click 481 205
+  settings_move 540 330
+  sleep 0.25
   capture_reset_roi "$settings_window_id" reset-cancel-after
   assert_same "$artifact_dir/reset-cancel-before-roi.png" "$artifact_dir/reset-cancel-after-roi.png" reset-cancel-dismissed.txt
   assert_config "$reset_language" "$reset_theme" reset-cancelled
   [[ "$(sha256sum "$config_file" | awk '{print $1}')" == "$reset_sha" ]] || { printf 'Cancelling Reset changed preferences.\n' >&2; exit 1; }
 
-  xdotool key --clearmodifiers Return
-  sleep 0.2
+  # 再打开一次，这次确认（Yes）必须落盘默认值。
+  settings_click 190 310
+  sleep 0.25
   capture_reset_roi "$settings_window_id" reset-confirm-open
   assert_changed "$artifact_dir/reset-cancel-before-roi.png" "$artifact_dir/reset-confirm-open-roi.png" reset-confirm-visible-again.txt
   assert_config "$reset_language" "$reset_theme" reset-confirm-before-write
-  xdotool key --clearmodifiers Return
+  settings_click 382 205
+  settings_move 540 330
   sleep 0.4
   assert_config "$default_language" "$default_theme" reset-confirmed
   [[ "$(sha256sum "$config_file" | awk '{print $1}')" != "$reset_sha" ]] || { printf 'Confirmed Reset did not change the non-default bytes.\n' >&2; exit 1; }
@@ -1105,21 +1091,18 @@ _not_run_settings_reset_flow() {
   printf 'settings_reopened=true reused_xid=%s\n' "$settings_window_id" | tee -a "$artifact_dir/settings-lifecycle.txt"
   close_settings
 }
-
-# 原主流程在这里直接跑 Reset 确认流程。现在改为：
-#   * Reset 的交互路径 NOT RUN（上面已登记）；
-#   * 但「重启后看到的就是当前 ndjson 里存着的那一态」这条**仍然断言** ——
-#     它不依赖任何输入注入，只依赖磁盘字节与渲染结果。
-# 注意：reset-confirmed 那条「确认后落盘默认值」的断言没有替代品留在 GUI 腿里，
-# 已如实登记为 NOT RUN；leg A（p3a-preferences-abi.sh）用 mr_preferences_reset()
-# 单独覆盖该语义。两条腿结论分开写，绝不合并成一句 F-04 PASS。
+exercise_settings_reset_flow "$reset_language" "$reset_theme" "$reset_sha" "$default_language" "$default_theme"
+# Reset 的交互与落盘现在都由 GUI 腿直接覆盖；leg A（p3a-preferences-abi.sh 的
+# mr_preferences_reset()）仍然独立覆盖 ABI 语义。两条腿结论分开写，绝不合并。
 close_app
 
 start_app reset-default-restart "$test_xdg"
-assert_config "$reset_language" "$reset_theme" reset-default-restart
+# Reset 现在真的执行了（旧版 NOT RUN 时这里还能断言「重启后仍是 reset 前那一态」）。
+# 语义变成：确认重置 → 落盘默认值 → 重启后仍是**默认态**，且与全新默认渲染逐字节相同。
+assert_config "$default_language" "$default_theme" reset-default-restart
 capture_state reset-default-restarted
-assert_same "$artifact_dir/reset-$reset_state-before-view-menu.png" "$artifact_dir/reset-default-restarted-view-menu.png" reset-default-restart-view.txt
-assert_same "$artifact_dir/reset-$reset_state-before-language-menu.png" "$artifact_dir/reset-default-restarted-language-menu.png" reset-default-restart-language.txt
+assert_same "$artifact_dir/fresh-default-view-menu.png" "$artifact_dir/reset-default-restarted-view-menu.png" reset-default-restart-view.txt
+assert_same "$artifact_dir/fresh-default-language-menu.png" "$artifact_dir/reset-default-restarted-language-menu.png" reset-default-restart-language.txt
 if grep -Eiq 'drop_caches|pkexec|polkit|swapoff|zramctl|mr_start_reclaim|memreduct-zamak-helper' "$artifact_dir"/fresh-default.log "$artifact_dir"/en-light-first.log "$artifact_dir"/restart-*.log; then
   printf 'Normal-mode GUI logs mention a privileged operation.\n' >&2
   exit 1
@@ -1132,14 +1115,15 @@ sha256sum "$artifact_dir"/*.png | sed "s#$artifact_dir/##" >"$artifact_dir/scree
 # ---------------------------------------------------------------------------
 printf '\n===== LEG B (GUI-driven persistence, this lane) =====\n'
 printf 'leg_b_passed: main-window View/Language menu mouse path writes and restarts for four states;'
-printf ' settings navigation rows via mouse; settings open/close via F2/Escape;'
-printf ' settings live-sync redraw; settings window reuse.\n'
+printf ' settings navigation rows via mouse/keyboard; settings open/close via F2/Escape/Close-button;'
+printf ' settings live-sync redraw; settings window reuse; settings ComboBox mouse+keyboard language select;'
+printf ' Windows-only checkbox feedback; Reset confirm dialog cancel+confirm.\n'
 if (( not_run_count > 0 )); then
   printf 'leg_b_not_run=%s (see %s)\n' "$not_run_count" "$artifact_dir/not-run.txt"
   sed 's/^/  /' "$artifact_dir/not-run.txt"
   # 只剩 NOT RUN 时不能报 PASS；但也不该因为环境限制判 FAIL。
   # 用独立标记，让 CI 与人工都能一眼区分「绿」「红」「环境受限」三者。
-  printf 'leg_b=PARTIAL (passed assertions are real passes; %s assertions NOT RUN due to input-injection limits)\n' \
+  printf 'leg_b=PARTIAL (passed assertions are real passes; %s assertions NOT RUN - no evidence obtainable on this lane)\n' \
     "$not_run_count" | tee "$artifact_dir/result.txt"
 else
   printf 'leg_b=PASS\n' | tee "$artifact_dir/result.txt"

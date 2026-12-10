@@ -94,3 +94,9 @@
 - **本机 sudo 被 no-new-privileges 挡死**（沙箱内外一致）：openbox 安装（F-04 Xvfb 持久化验收前置）与 workingset helper 重装（mode-3 真机验收前置）都需用户执行：`sudo pacman -S --needed openbox`、`sudo install -o root -g root -m 0755 build/memreduct-zamak-workingset-helper /usr/local/bin/memreduct-zamak-workingset-helper`。
 - run_batch 平静窗复查（12-09 12:50）：PSI some 4.76% ✓ 但换入 ~3988 页/s ✗（门 <200）——主机持续换入是环境状态，哨兵会正确拒绝；继续等双条件窗口。
 - F-04 盘点修正（重要）：**main.zm 的持久化接线已闭环**（启动 load main.zm:3791、菜单/设置页/键盘三条 persist_language 路径、persist_theme、reset），语言下拉 id=123 linux_enabled=true，store 单测 26 OK。上一轮记忆「剩控件启用+接线」过时。真正剩：Xvfb 重启对比验收（p3a-preferences-xvfb.sh 在库）+ ADR-0004 治理推进。
+## 2026-12-10 F-04 Xvfb 持久化验收收口（leg_a/leg_b 双 PASS）
+- 上轮记的「6 条设置窗断言 NOT RUN，原因本机无指针注入 / GTK 吞键」**归因是错的**。真因是产品缺陷：`mr_gui_lock_window_sizes()` 的 settings 分支把 335 直接写进 min/max/base 又传给 `gtk_window_resize`，而尺寸提示面向**整个 toplevel**；设置窗挂了 GtkHeaderBar（实测 46 px）后客户区只剩 548×279，于是 `draw_settings`（画布坐标）与 `settings_mouse`（558×335 常量）成了两套坐标系，越靠窗口底部偏移越大（底边约 51 px）。现场表现：可见的 Reset 点不中、可见的确认框 Yes 实际落在 Cancel 上、导航行点得中但页面对不上。
+- 修复（native/gui_window.c，一处）：settings 也按主窗同样的办法量 `gtk_window_get_titlebar()` 首选高度，`settings_total_h = 335 + bar`，min/max/base 与 resize 全用它；客户区回到 558×335，绘制与命中重新共用一套坐标。
+- 验证（队长本人重跑，不采信成员结论）：设置窗 toplevel 558×381、bar 46；点可见 Reset → 确认框 AE>0 且不写盘；Cancel 不写盘；Yes → 33 B `a641d3ad…` 默认态；**leg_b=PASS（exit 0，119 条断言，FAIL 0，NOT_RUN 0，not-run.txt 不再产出）**；**leg_a=PASS（exit 0）**。真实用户配置 `~/.config/memreduct-zamak/preferences.conf` sha 与 mtime 全程未变。
+- 脚本：p3a-preferences-xvfb.sh 新增 `settings_bar_offset`（断言 ==46，几何回归即红）、设置窗指针统一走 `settings_move/settings_click`、6 条原 NOT RUN 全部改为真断言；p3a-preferences-abi.sh 只改注释口径。三处改动均未提交。
+- 附带确认的产品行为（非缺陷）：手写的外来 preferences.conf 会被存储层拒绝覆盖（界面提示 "Current preference file blocked this change"），合法的非默认态必须由程序自己写入。

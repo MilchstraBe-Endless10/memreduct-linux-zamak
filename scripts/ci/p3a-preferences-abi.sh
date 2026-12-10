@@ -31,12 +31,15 @@
 # 与其它脚本的边界
 # ---------------------------------------------------------------------------
 # * 本脚本**不**断言 GUI 行为，GUI 那部分仍归 p3a-preferences-xvfb.sh。
-#   该脚本内 6 条依赖设置窗鼠标点击 / Tab / Return / Space 的断言已显式登记为
-#   NOT RUN，逐条落在它自己产出的 artifacts/not-run.txt 里，格式：
-#     assertion=<名称> status=NOT_RUN reason=<gtk_navigation_key_consumed|no_pointer_injection> evidence=<命令与观测>
-#   可用 `grep -c 'status=NOT_RUN' <artifact_dir>/not-run.txt` 复核条数；
-#   也可 `grep -n 'not_run \\\\' scripts/ci/p3a-preferences-xvfb.sh` 看到登记点。
-#   保留了主窗菜单（View/Language 鼠标路径）的全部写入与重启断言 —— 那条路径实测可用。
+#   该脚本里曾经有 6 条设置窗断言（ComboBox 鼠标选择、Close 按钮、Windows-only
+#   复选框反馈、Reset 确认框取消/确认、键盘 Tab+Space+End+Return、Enter 保持
+#   当前页）被登记为 NOT RUN，理由写作「本机无指针注入 / GTK 吞键」。
+#   **那个归因是错的**（2026-12-10 已推翻）：真因是设置窗 canvas 被挤成
+#   548x279 而命中测试仍用 558x335 常量，属坐标系 bug；修复后六条全部转正，
+#   该脚本的 artifacts/not-run.txt 已不再产生。若将来又出现 NOT RUN，格式是：
+#     assertion=<名称> status=NOT_RUN reason=<可复验的环境事实> evidence=<命令与观测>
+#   可用 `grep -c 'status=NOT_RUN' <artifact_dir>/not-run.txt` 复核条数。
+#   主窗菜单（View/Language 鼠标路径）的全部写入与重启断言也照常保留。
 # * 两条腿的结论必须分开表述，**不允许**合并成一句「F-04 PASS」。
 #   本脚本只打印 leg_a 的结论。
 #
@@ -377,5 +380,5 @@ printf 'LEG A asserts: symbols in .symtab only; load(ABSENT)=0, can_save=1; set_
 printf ' file is canonical bytes, mode 600, owner %s, dir 700; a fresh process reads back VALID with zh-CN/dark;' "$(id -u)"
 printf ' reset() restores canonical default bytes.\n'
 printf 'LEG B (GUI-driven persistence) is NOT covered by this script. It runs in scripts/ci/p3a-preferences-xvfb.sh:\n'
-printf '  - passed there: main-window View/Language menu mouse path, four state save/restart, settings nav rows, F2/Escape, live-sync.\n'
-printf '  - NOT RUN there: 6 assertions needing settings-window mouse clicks or Tab/Return/Space (see that script artifact not-run.txt).\n'
+printf '  - passed there: main-window View/Language menu mouse path, four state save/restart, settings nav rows (mouse+keyboard), F2/Escape/Close-button, live-sync, window reuse.\n'
+printf '  - the six settings-window assertions once parked as NOT RUN (ComboBox mouse, Close button, Windows-only feedback, Reset cancel/confirm, Tab+Space+End+Return, Enter keeps page) now run as real assertions and pass.\n'

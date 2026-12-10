@@ -862,21 +862,37 @@ int64_t mr_gui_lock_window_sizes(int64_t main_width, int64_t main_height,
         prepare_main_geometry(main_window);
     }
     if (settings_window_found != NULL) {
+        /* Same measurement as the main window above: geometry hints apply to
+         * the WHOLE toplevel, so pinning the bare client height (335) shorted
+         * the canvas by the header bar height and put draw_settings
+         * (canvas-relative) and settings_mouse (toplevel-relative) in two
+         * different coordinate systems. Add the header bar back. */
+        int settings_bar_h = 0;
+        {
+            GtkWidget *settings_bar = gtk_window_get_titlebar(settings_window_found);
+            if (settings_bar != NULL) {
+                int min_h = 0;
+                int nat_h = 0;
+                gtk_widget_get_preferred_height(settings_bar, &min_h, &nat_h);
+                settings_bar_h = nat_h > 0 ? nat_h : min_h;
+            }
+        }
+        const int settings_total_h = (int)settings_height + settings_bar_h;
         MrGdkGeometry settings_pin;
         memset(&settings_pin, 0, sizeof(settings_pin));
         settings_pin.min_width = (int)settings_width;
-        settings_pin.min_height = (int)settings_height;
+        settings_pin.min_height = settings_total_h;
         settings_pin.max_width = (int)settings_width;
-        settings_pin.max_height = (int)settings_height;
+        settings_pin.max_height = settings_total_h;
         settings_pin.base_width = (int)settings_width;
-        settings_pin.base_height = (int)settings_height;
+        settings_pin.base_height = settings_total_h;
         settings_pin.width_inc = 1;
         settings_pin.height_inc = 1;
         settings_pin.gravity = MR_GDK_GRAVITY_NORTH_WEST;
         gtk_window_set_geometry_hints(settings_window_found, NULL, &settings_pin,
                                       MR_GDK_HINT_MIN_SIZE | MR_GDK_HINT_MAX_SIZE |
                                       MR_GDK_HINT_BASE_SIZE);
-        gtk_window_resize(settings_window_found, (int)settings_width, (int)settings_height);
+        gtk_window_resize(settings_window_found, (int)settings_width, settings_total_h);
         /* The settings dialog is modal in v3.5.2 and has no maximize affordance,
          * so it keeps the fixed path. */
         gtk_window_set_resizable(settings_window_found, 0);
