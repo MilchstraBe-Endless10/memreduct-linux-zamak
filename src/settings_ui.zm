@@ -11,6 +11,8 @@ pub fn action_close() -> i64: 1
 pub fn action_select_english() -> i64: 10
 pub fn action_select_simplified_chinese() -> i64: 11
 pub fn action_reset_preferences() -> i64: 12
+pub fn action_toggle_always_on_top() -> i64: 13
+pub fn action_toggle_confirm_clear() -> i64: 14
 
 struct TestPreview:
     resource_id: i64
@@ -36,9 +38,18 @@ pub struct State:
     emit_geometry: bool
     region_scroll: i64
     logged_region_scroll: i64
+    # Live values of the two settings this build actually persists (schema 2).
+    # They are seeded from the store every time the dialog opens, so the boxes
+    # can never show a value the disk does not hold.
+    always_on_top: bool
+    confirm_clear: bool
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1)
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true)
+
+pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool):
+    s.always_on_top = always_on_top
+    s.confirm_clear = confirm_clear
 
 fn checkbox_preview_spec(id: i64) -> settings_resources.ControlSpec:
     if id == 116: return settings_resources.lookup(0, id)
@@ -60,6 +71,8 @@ fn checkbox_enabled(s: &State, id: i64, resource_enabled: bool) -> bool:
 
 fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
     if s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id: return s.test_preview.checked
+    if id == 116: return s.always_on_top
+    if id == 120: return s.confirm_clear
     resource_checked
 
 fn toggle_preview_checkbox(s: &mut State, id: i64, source: string, zh: bool):
@@ -716,7 +729,10 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
     return 0.0
 
 fn unavailable_status(target: i64, zh: bool) -> string:
-    if target == 119: return text(zh, "UAC is Windows-only; Polkit is never bypassed. This upstream state is read-only.", "UAC 为 Windows 专有；不会绕过 Polkit。此上游状态仅供只读参考。")
+    if target == 117: return text(zh, "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own.", "未实现：开机自启需要写入会话级自启动项，本版本不会自行创建。")
+    if target == 118: return text(zh, "Not implemented: starting minimized needs a tray icon to restore the window; this build has no tray.", "未实现：启动时最小化需要托盘图标才能找回窗口；本版本没有托盘支持。")
+    if target == 119: return text(zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
+    if target == 121: return text(zh, "Not implemented: this product has no network component, so nothing checks for updates.", "未实现：本产品无联网组件，不会检查更新。")
     if target == 124 or target == 125 or target == 126 or target == 127 or target == 128 or target == 129 or target == 130 or target == 131 or target == 132 or target == 153:
         return text(zh, "Cleanup is disabled; upstream defaults are read-only and are not saved", "清理功能已禁用；上游默认值仅供只读参考且不会保存")
     if target == 133 or target == 134 or target == 135 or target == 136 or target == 137 or target == 139 or target == 140:
@@ -803,10 +819,26 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
         let index = i64(target - 1400.0)
         s.status = unavailable_status(140, zh)
         if s.test_mode: println(f"CI_SETTINGS_DISABLED resource=140 row={index} action=none")
+    elif target == 116.0:
+        s.focus = 116
+        s.always_on_top = not s.always_on_top
+        s.status = text(zh,
+            if s.always_on_top: "Always on top enabled and saved" else: "Always on top disabled and saved",
+            if s.always_on_top: "窗口置顶已开启并保存" else: "窗口置顶已关闭并保存")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=116 always_on_top={s.always_on_top} persistence=immediate")
+        return action_toggle_always_on_top()
+    elif target == 120.0:
+        s.focus = 120
+        s.confirm_clear = not s.confirm_clear
+        s.status = text(zh,
+            if s.confirm_clear: "Cleanup confirmation enabled and saved" else: "Cleanup confirmation disabled and saved",
+            if s.confirm_clear: "清理确认已开启并保存" else: "清理确认已关闭并保存")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} persistence=immediate")
+        return action_toggle_confirm_clear()
     elif target >= 116.0 and target <= 154.0:
         let id = i64(target)
         s.status = unavailable_status(id, zh)
-        if s.test_mode: println(f"CI_SETTINGS_DISABLED resource={id} action=none")
+        if s.test_mode: println(f"CI_SETTINGS_DISABLED resource={id} action=none reason=platform-or-unimplemented")
     action_none()
 
 pub fn scroll(s: &mut State, x: f64, y: f64, width: f64, height: f64, delta: i64) -> bool:
@@ -954,6 +986,20 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
             s.page = s.focus - 100
         elif preview_checkbox_on_page(s) != 0 and s.focus == preview_checkbox_on_page(s):
             toggle_preview_checkbox(s, s.test_preview.resource_id, "keyboard-space", zh)
+        elif s.focus == 116 and s.page == 0:
+            s.always_on_top = not s.always_on_top
+            s.status = text(zh,
+                if s.always_on_top: "Always on top enabled and saved" else: "Always on top disabled and saved",
+                if s.always_on_top: "窗口置顶已开启并保存" else: "窗口置顶已关闭并保存")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=116 always_on_top={s.always_on_top} source=Space")
+            return action_toggle_always_on_top()
+        elif s.focus == 120 and s.page == 0:
+            s.confirm_clear = not s.confirm_clear
+            s.status = text(zh,
+                if s.confirm_clear: "Cleanup confirmation enabled and saved" else: "Cleanup confirmation disabled and saved",
+                if s.confirm_clear: "清理确认已开启并保存" else: "清理确认已关闭并保存")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} source=Space")
+            return action_toggle_confirm_clear()
         elif s.focus == 106:
             s.focus = 701
             s.modal = 1
@@ -980,7 +1026,10 @@ fn test_settings_resource_mapping_is_complete():
     assert page_control_ids(4) == "153,154"
 
 fn test_only_language_and_shell_actions_are_enabled():
-    assert unavailable_status(119, false) == "UAC is Windows-only; Polkit is never bypassed. This upstream state is read-only."
+    assert unavailable_status(119, false) == "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here."
+    assert unavailable_status(117, false) == "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own."
+    assert unavailable_status(118, false) == "Not implemented: starting minimized needs a tray icon to restore the window; this build has no tray."
+    assert unavailable_status(121, false) == "Not implemented: this product has no network component, so nothing checks for updates."
     assert unavailable_status(153, false) == "Cleanup is disabled; upstream defaults are read-only and are not saved"
     assert unavailable_status(154, false) == "Result logging is not implemented; no log was written"
 
@@ -1005,10 +1054,10 @@ fn test_upstream_default_checks_are_read_only_reference_state():
 
 fn test_disabled_settings_click_does_not_change_reference_defaults():
     let mut s = initial(true)
-    assert upstream_default_checked(120, -1)
-    assert click(&mut s, 120.0, false) == 0
-    assert upstream_default_checked(120, -1)
-    assert s.status == unavailable_status(120, false)
+    assert upstream_default_checked(121, -1)
+    assert click(&mut s, 121.0, false) == 0
+    assert upstream_default_checked(121, -1)
+    assert s.status == unavailable_status(121, false)
 
 fn test_regions_list_scroll_is_bounded_and_keeps_all_rows_read_only():
     let mut s = initial(true)
@@ -1372,12 +1421,12 @@ fn test_tab_order_uses_only_live_controls_and_wraps():
 
 fn test_disabled_native_settings_never_toggle_or_open():
     let mut s = initial(true)
-    assert not settings_resources.lookup(0, 116).linux_enabled
-    pointer(&mut s, 116.0, true)
+    assert not settings_resources.lookup(0, 117).linux_enabled
+    pointer(&mut s, 117.0, true)
     assert settings_resources.checkbox_visual_state(false, false, false, true, true) == 1
-    assert release(&mut s, 116.0, false) == 0
+    assert release(&mut s, 117.0, false) == 0
     assert not upstream_default_checked(116, -1)
-    assert s.status == unavailable_status(116, false)
+    assert s.status == unavailable_status(117, false)
     s.page = 3
     assert not settings_resources.lookup(3, 148).linux_enabled
     assert settings_resources.combo_visual_state(false, false, true, true, true) == 1
@@ -1386,7 +1435,9 @@ fn test_checkbox_preview_is_test_only_transient_and_side_effect_free():
     let mut s = initial(false)
     enable_widget_preview_checkbox(&mut s, 116)
     assert s.test_preview.resource_id == 0
-    assert not checkbox_enabled(&s, 116, settings_resources.lookup(0, 116).linux_enabled)
+    # Preview is test-only; the control itself is now genuinely available.
+    assert settings_resources.lookup(0, 116).linux_enabled
+    assert checkbox_enabled(&s, 116, settings_resources.lookup(0, 116).linux_enabled)
 
     s = initial(true)
     enable_widget_preview_checkbox(&mut s, 125)

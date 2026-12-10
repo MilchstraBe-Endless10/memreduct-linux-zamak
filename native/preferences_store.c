@@ -33,7 +33,14 @@
 struct preferences {
     int64_t language;
     int64_t theme;
+    /* Schema 2 extension. Both keep their upstream defaults so that the
+       canonical default file stays byte-identical to schema 1. */
+    int64_t always_on_top;
+    int64_t confirm_clear;
 };
+
+#define MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT 0
+#define MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT 1
 
 struct config_snapshot {
     int64_t status;
@@ -54,7 +61,8 @@ struct store_state {
 };
 
 static struct store_state state = {
-    .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT},
+    .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+              MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT},
     .values_known = 1,
     .can_save = 1
 };
@@ -444,7 +452,10 @@ static int parse_schema(const unsigned char *value, size_t length, int *future) 
         }
         schema = schema * 10 + digit;
     }
-    if (schema != 1) *future = 1;
+    /* Schema 2 adds optional always_on_top / confirm_clear lines. A schema 1
+       file is still valid: it simply means both extensions hold their
+       defaults. Anything above 2 was written by a newer build. */
+    if (schema != 1 && schema != 2) *future = 1;
     return 0;
 }
 
@@ -452,10 +463,14 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_schema = 0;
     int seen_language = 0;
     int seen_theme = 0;
+    int seen_always_on_top = 0;
+    int seen_confirm_clear = 0;
     int future_schema = 0;
     int invalid_known_fields = 0;
     int64_t language = MR_PREFERENCES_EN;
     int64_t theme = MR_PREFERENCES_LIGHT;
+    int64_t always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
+    int64_t confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
 
     for (size_t i = 0; i < length; i++) {
         unsigned char c = bytes[i];
@@ -506,6 +521,24 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                     theme = MR_PREFERENCES_DARK;
                 else invalid_known_fields = 1;
             }
+        } else if (key_length == 13 && memcmp(field, "always_on_top", 13) == 0) {
+            if (seen_always_on_top) {
+                invalid_known_fields = 1;
+            } else {
+                seen_always_on_top = 1;
+                if (value_length == 1 && field_value[0] == '0') always_on_top = 0;
+                else if (value_length == 1 && field_value[0] == '1') always_on_top = 1;
+                else invalid_known_fields = 1;
+            }
+        } else if (key_length == 13 && memcmp(field, "confirm_clear", 13) == 0) {
+            if (seen_confirm_clear) {
+                invalid_known_fields = 1;
+            } else {
+                seen_confirm_clear = 1;
+                if (value_length == 1 && field_value[0] == '0') confirm_clear = 0;
+                else if (value_length == 1 && field_value[0] == '1') confirm_clear = 1;
+                else invalid_known_fields = 1;
+            }
         }
 
         position = end < length ? end + 1 : length;
@@ -516,6 +549,8 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     if (invalid_known_fields || !seen_language || !seen_theme) return MR_PREFERENCES_CORRUPT;
     value->language = language;
     value->theme = theme;
+    value->always_on_top = always_on_top;
+    value->confirm_clear = confirm_clear;
     return MR_PREFERENCES_VALID;
 }
 
@@ -597,8 +632,30 @@ static int read_config(int app_fd, struct config_snapshot *snapshot) {
 static size_t serialize_preferences(const struct preferences *value, unsigned char *buffer, size_t capacity) {
     const char *language = value->language == MR_PREFERENCES_ZH_CN ? "zh-CN" : "en";
     const char *theme = value->theme == MR_PREFERENCES_DARK ? "dark" : "light";
-    int count = snprintf((char *)buffer, capacity, "schema=1\nlanguage=%s\ntheme=%s\n", language, theme);
-    return count > 0 && (size_t)count < capacity ? (size_t)count : 0;
+    /* Sparse write: extension lines appear only when they differ from the
+       upstream default. A file holding only default values therefore stays
+       byte-identical to schema 1 (33 bytes, a641d3ad...), which is what the
+       ABI leg asserts. Schema 2 is emitted only when it actually carries an
+       extension, so an older build reading a default file sees nothing new. */
+    int extended = value->always_on_top != MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT ||
+                   value->confirm_clear != MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+    int count = snprintf((char *)buffer, capacity, "schema=%d\nlanguage=%s\ntheme=%s\n",
+                         extended ? 2 : 1, language, theme);
+    if (count <= 0 || (size_t)count >= capacity) return 0;
+    size_t used = (size_t)count;
+    if (value->always_on_top != MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "always_on_top=%d\n",
+                         value->always_on_top ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->confirm_clear != MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "confirm_clear=%d\n",
+                         value->confirm_clear ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    return used;
 }
 
 static int random_bytes(unsigned char *buffer, size_t length) {
@@ -726,6 +783,8 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
     } else if (snapshot->status == MR_PREFERENCES_ABSENT) {
         state.value.language = MR_PREFERENCES_EN;
         state.value.theme = MR_PREFERENCES_LIGHT;
+        state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
+        state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
         state.values_known = 1;
         state.can_save = allow_save;
     } else {
@@ -758,7 +817,9 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
     int64_t readback_status = -1;
 
     if (!reset && ((field == 0 && requested_value != MR_PREFERENCES_EN && requested_value != MR_PREFERENCES_ZH_CN) ||
-                   (field == 1 && requested_value != MR_PREFERENCES_LIGHT && requested_value != MR_PREFERENCES_DARK))) {
+                   (field == 1 && requested_value != MR_PREFERENCES_LIGHT && requested_value != MR_PREFERENCES_DARK) ||
+                   (field == 2 && requested_value != 0 && requested_value != 1) ||
+                   (field == 3 && requested_value != 0 && requested_value != 1))) {
         result = MR_PREFERENCES_INVALID_ARGUMENT;
         error = MR_PREFERENCES_ERROR_INVALID_ARGUMENT;
         goto done;
@@ -799,15 +860,23 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         goto done;
     }
 
-    struct preferences candidate = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT};
+    struct preferences candidate = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+                                    MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
+                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
         candidate.language = MR_PREFERENCES_EN;
         candidate.theme = MR_PREFERENCES_LIGHT;
+        candidate.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
+        candidate.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
     } else if (field == 0) {
         candidate.language = requested_value;
-    } else {
+    } else if (field == 1) {
         candidate.theme = requested_value;
+    } else if (field == 2) {
+        candidate.always_on_top = requested_value;
+    } else {
+        candidate.confirm_clear = requested_value;
     }
 
     unsigned char canonical[MAX_CONFIG_BYTES];
@@ -964,14 +1033,20 @@ done:
     return finish_store(result, stage, error, renamed, readback_status);
 }
 
+static void adopt_absent_defaults(int allow_save) {
+    state.value.language = MR_PREFERENCES_EN;
+    state.value.theme = MR_PREFERENCES_LIGHT;
+    state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
+    state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+    state.values_known = 1;
+    state.can_save = allow_save;
+}
+
 int64_t mr_preferences_load(void) {
     int root_fd = -1;
     int root_status = open_config_root(&root_fd);
     if (root_status != MR_PREFERENCES_VALID) {
-        state.value.language = MR_PREFERENCES_EN;
-        state.value.theme = MR_PREFERENCES_LIGHT;
-        state.values_known = 1;
-        state.can_save = 0;
+        adopt_absent_defaults(0);
         return root_status;
     }
 
@@ -979,17 +1054,11 @@ int64_t mr_preferences_load(void) {
     int app_status = open_app_directory(root_fd, 0, &app_fd);
     (void)close(root_fd);
     if (app_status == MR_PREFERENCES_ABSENT) {
-        state.value.language = MR_PREFERENCES_EN;
-        state.value.theme = MR_PREFERENCES_LIGHT;
-        state.values_known = 1;
-        state.can_save = 1;
+        adopt_absent_defaults(1);
         return MR_PREFERENCES_ABSENT;
     }
     if (app_status != MR_PREFERENCES_VALID) {
-        state.value.language = MR_PREFERENCES_EN;
-        state.value.theme = MR_PREFERENCES_LIGHT;
-        state.values_known = 1;
-        state.can_save = 0;
+        adopt_absent_defaults(0);
         return app_status;
     }
 
@@ -1001,15 +1070,9 @@ int64_t mr_preferences_load(void) {
         state.values_known = 1;
         state.can_save = 1;
     } else if (status == MR_PREFERENCES_ABSENT) {
-        state.value.language = MR_PREFERENCES_EN;
-        state.value.theme = MR_PREFERENCES_LIGHT;
-        state.values_known = 1;
-        state.can_save = 1;
+        adopt_absent_defaults(1);
     } else {
-        state.value.language = MR_PREFERENCES_EN;
-        state.value.theme = MR_PREFERENCES_LIGHT;
-        state.values_known = 1;
-        state.can_save = 0;
+        adopt_absent_defaults(0);
     }
     return status;
 }
@@ -1036,6 +1099,22 @@ int64_t mr_preferences_set_language(int64_t language) {
 
 int64_t mr_preferences_set_theme(int64_t theme) {
     return store_transaction(1, theme, 0);
+}
+
+int64_t mr_preferences_always_on_top(void) {
+    return state.values_known ? state.value.always_on_top : -1;
+}
+
+int64_t mr_preferences_confirm_clear(void) {
+    return state.values_known ? state.value.confirm_clear : -1;
+}
+
+int64_t mr_preferences_set_always_on_top(int64_t always_on_top) {
+    return store_transaction(2, always_on_top, 0);
+}
+
+int64_t mr_preferences_set_confirm_clear(int64_t confirm_clear) {
+    return store_transaction(3, confirm_clear, 0);
 }
 
 int64_t mr_preferences_reset(void) {

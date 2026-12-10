@@ -140,6 +140,8 @@ extern void gtk_widget_set_size_request(GtkWidget *widget, int width, int height
 extern void gtk_widget_set_hexpand(GtkWidget *widget, int expand);
 extern void gtk_widget_set_vexpand(GtkWidget *widget, int expand);
 extern void gtk_window_get_default_size(GtkWindow *window, int *width, int *height);
+/* _NET_WM_STATE_ABOVE via GTK; declared for the same header-free ABI reason. */
+extern void gtk_window_set_keep_above(GtkWindow *window, int setting);
 extern void *gdk_display_get_default(void);
 extern unsigned int g_timeout_add(unsigned int interval, int (*callback)(void *data), void *data);
 
@@ -450,6 +452,37 @@ static struct mr_decoration_state main_decoration = {"Mem Reduct", NULL,
                                                      "appmenu:minimize,maximize,close", 0};
 static GtkWindow *main_window_ref = NULL;
 static GtkWindow *settings_window_ref = NULL;
+
+/* Settings > Always on top. GTK maps this to _NET_WM_STATE_ABOVE through the
+ * running window manager; the property is per-window, so setting it while the
+ * Settings dialog is open still applies to the main window and survives until
+ * the process exits (the preference makes it survive restarts too). */
+int64_t mr_gui_set_always_on_top(int64_t on)
+{
+    GList *windows = gtk_window_list_toplevels();
+    GtkWindow *main_window = NULL;
+
+    for (GList *item = windows; item != NULL; item = item->next) {
+        GtkWindow *window = (GtkWindow *)item->data;
+        const char *title = gtk_window_get_title(window);
+        if (title != NULL && strcmp(title, "Mem Reduct") == 0) {
+            main_window = window;
+            break;
+        }
+    }
+    if (main_window == NULL) main_window = main_window_ref;
+    if (main_window == NULL) return 0;
+
+    gtk_window_set_keep_above(main_window, on != 0);
+    if (getenv("MEMREDUCT_CI") != NULL) {
+        fprintf(stderr, "CI_GUI_KEEP_ABOVE on=%lld applied=%d\n",
+                (long long)(on != 0), 1);
+        fflush(stderr);
+    }
+    return 1;
+}
+
+
 /* The settings dialog is modal in the original and has no maximize affordance;
  * asking for one would surface a visible-but-disabled button (Issue #11). */
 static struct mr_decoration_state settings_decoration = {"Settings - Mem Reduct", "Mem Reduct",
