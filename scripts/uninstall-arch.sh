@@ -4,6 +4,7 @@ set -euo pipefail
 rm -f -- /usr/bin/memreduct-zamak \
     /usr/libexec/memreduct-zamak-helper \
     /usr/libexec/memreduct-zamak-crossproc-helper \
+    /usr/local/bin/memreduct-zamak-workingset-helper \
     /usr/share/applications/memreduct-zamak.desktop \
     /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy \
     /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy
