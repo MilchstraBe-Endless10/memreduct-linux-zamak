@@ -109,3 +109,15 @@
 - 本机实测（队长自己跑，不是转述）：候选 sha256 `0e51e0993da677041ea07eb15db8b729a85415b969e8b390feb04604422721c6`（m1 生产配置，无测试钩子）；**leg_a = PASS，36 ok / 0 fail / 0 NOT RUN，exit 0；leg_b = PASS，96 ok / 0 fail / 0 NOT RUN，exit 0**；638 个 unittest OK（skipped=6, xfail=1）；`zam check` OK。真实用户 `~/.config/memreduct-zamak/preferences.conf` 全程未被触碰（33 B、sha `a641d3ad…`、mtime 13:30:52 不变）。
 - **踩坑（重要，会误导排障）**：`zam build` 的对象缓存键只看**列入 sources 的那个文件自己的字节**，不看它 `#include` 进来的依赖。`native/gui_window_prod.c` 只是 `#define MR_GUI_PRODUCTION` + `#include "gui_window.c"`，所以改了 `gui_window.c` 后缓存仍然 HIT，链上的是旧对象 → 报 `undefined reference to 'mr_gui_set_always_on_top'`。**看见「新函数 undefined reference」先清 `~/.zam/cache/*.obj`，别去改代码**（本次实测：清缓存后同一份源码一次链过，产物 sha 与代理独立构建完全一致）。
 \n## 2026-12-11 06:5x PRD F-05 / F-06 / F-07 三条腿同时推到 PR\n\n三个功能分支各自从 (45e6770) 重建，不再共享工作树（上一轮两个 subagent 混在一个 worktree， 交叠，分离时靠 hunk 过滤+手工嫁接，代价极高）。\n\n- **PR #18 F-06 ZRAM 只读**： 单一 ，strace 证 24 次 zram/swaps 全 O_RDONLY、0 次 swapon/swapoff、0 次 zram ioctl。leg_a 36/0，leg_b 97/0（含现场 OCR 对  实测）。设备缺失分支端到端没跑通： 本机 EPERM。\n- **PR #19 F-05 自动模式**：默认关、稀疏 schema-2、关掉逐字节回 33 B 、无特权子进程、冷却走 CLOCK_MONOTONIC。leg_b 107/0。缺口：冷却只有决策层证据（现场压测需破坏性测试，等用户批准）。CI 首跑  红在  403 拉源，与本 PR 无关，已 rerun。\n- **PR #17 F-07 打包**：/ 都加 （不写文件、不需 root、不需先构建），卸载列表由同一个  派生。（正则抠 rm 行）已被 （跑脚本比集合）取代。 是**未跑过 makepkg 的草案**， 首节即证据表：源码构建/路径清单已验证，root 安装/卸载、makepkg 未验证（本机无免交互 sudo、Zamak 是 npm 包不在 Arch 源）。\n\n教训：构建脚本的产物（crossproc 候选）在 Xvfb 下**没有  会自己退出**，想截图看窗口必须带这个 env；我这一轮白跑了几次。\n\n检索词：F-05 F-06 F-07 PR17 PR18 PR19 manifest zram 自动模式 回滚
+
+## 2026-12-11 06:5x PRD F-05 / F-06 / F-07 三条腿同时推到 PR
+
+三个功能分支各自从 origin/main (45e6770) 重建，不再共享工作树（上一轮两个 subagent 混在一个 worktree，src/main.zm 交叠，分离时靠 hunk 过滤+手工嫁接，代价极高）。
+
+- **PR #18 F-06 ZRAM 只读**：`native/zram_status.c` 全文只有一处 `fopen(path, "r")`；strace 证 24 次 zram/swaps 打开全 O_RDONLY、0 次 swapon/swapoff、0 次 zram ioctl。leg_a 36/0，leg_b 97/0（含现场 OCR 对 /proc/swaps 实测值比对）。设备缺失分支端到端未跑通：unshare -m 本机 EPERM。
+- **PR #19 F-05 自动模式**：默认关、稀疏 schema-2、关掉后逐字节回 33 B a641d3ad…、无特权子进程、冷却走 CLOCK_MONOTONIC 且每 60 s 最多判一次。leg_b 107/0。缺口：冷却只有决策层证据（现场压测属破坏性测试，等用户批准）。CI 首跑 GTK Canvas input 红在 packages.microsoft.com 403 拉源，与本 PR 无关，已 rerun。
+- **PR #17 F-07 打包**：install-arch.sh / uninstall-arch.sh 都加 --manifest（不写文件、不需 root、不需先构建），卸载列表由同一个 manifest_targets() 派生。旧 tests/test_install_uninstall_parity.py（正则抠 rm 行，清单改成函数即失效）被 test_install_uninstall_package.py（直接跑脚本比集合）取代。packaging/PKGBUILD 是**未跑过 makepkg 的草案**，docs/ROLLBACK.md 首节即证据表：源码构建与路径清单已验证，root 安装/卸载、makepkg 未验证（本机无免交互 sudo、Zamak 是 npm 包不在 Arch 源）。
+
+教训：生产候选在 Xvfb 下不带 MEMREDUCT_CI=1 会自己 exit 0，想截图看窗口必须带这个 env；本轮为此白跑了几次。
+
+检索词：F-05 F-06 F-07 PR17 PR18 PR19 manifest zram 自动模式 回滚
