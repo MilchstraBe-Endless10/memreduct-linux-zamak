@@ -40,7 +40,13 @@
   治理状态：ADR-0004 仍 PROPOSED 未批准；Issue #8 开放中。
   `memory/MEDIUM_TERM.md` 中过期的"尚未实现"表述已同步纠正。
   `p3a-preferences-abi.sh` NOT RUN（缺预构建 crossproc artifact，非回归）。
-- 本轮未推送任何远端操作；工作树仅本地提交。
+- **批准后执行（2026-12-11）**：① `clean/pr7-necessary-files` 已推送，远端
+  SHA `73fe69b5` 与本地一致；② Issue #3 正文已应用 SHA 纠正：全部资源链接
+  改为 tag `v.3.5.2` → `2f5c55d15f69…`，并附纠正注记（保留 04402de8 旧值
+  于注记内作审计痕迹）；链接路径已在 tag 提交下逐一验证可达。PR 建议链接：
+  https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/new/clean/pr7-necessary-files
+  （开 PR/合并仍待用户后续批准）。本地记忆提交：`bb2f360` + 本次更新。
+- 已推送分支与 Issue #3 纠正（均为用户 2026-12-11 批准的操作）；其余保持仅本地提交。
 
 
 本项目的历史开发笔记不随功能变更进入仓库；与均衡清理相关的证据和结论见
