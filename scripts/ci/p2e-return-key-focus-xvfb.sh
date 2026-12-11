@@ -108,7 +108,18 @@ for _ in {1..50}; do
 done
 [[ "$wm_ready" == true ]] || { cat "$artifact_dir/p2e-openbox.log" >&2; exit 1; }
 
-MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=90000 stdbuf -oL "$app" >"$artifact_dir/p2e-client.log" 2>&1 &
+# MEMREDUCT_P2E_GDB=1 runs the client under gdb --batch so a startup crash
+# (observed once on the CI runner's older glib/gtk, silent in the plain log)
+# leaves a full backtrace in the artifact instead of an unexplained death.
+if [[ "${MEMREDUCT_P2E_GDB:-0}" == "1" ]] && command -v gdb >/dev/null 2>&1; then
+  MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=90000 stdbuf -oL gdb --batch \
+    -ex 'set confirm off' -ex 'set pagination off' \
+    -ex 'handle SIGSEGV SIGBUS SIGABRT stop nopass' \
+    -ex run -ex 'thread apply all bt' --args "$app" \
+    >"$artifact_dir/p2e-client.log" 2>&1 &
+else
+  MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=90000 stdbuf -oL "$app" >"$artifact_dir/p2e-client.log" 2>&1 &
+fi
 app_pid="$!"
 client_alive() { kill -0 "$app_pid" 2>/dev/null; }
 
