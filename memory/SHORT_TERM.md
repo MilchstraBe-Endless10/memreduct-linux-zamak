@@ -40,6 +40,10 @@
   治理状态：ADR-0004 仍 PROPOSED 未批准；Issue #8 开放中。
   `memory/MEDIUM_TERM.md` 中过期的"尚未实现"表述已同步纠正。
   `p3a-preferences-abi.sh` NOT RUN（缺预构建 crossproc artifact，非回归）。
+- **已合并/已关闭（2026-12-11，用户批准）**：PR #20 以 merge commit
+  `e681cae` 合入 main（main 现在 origin/main = e681cae，73fe69b 保留在
+  main 历史中）；PR #7 已关闭并附审计交接评论（指向 #20、SHA 纠正、
+  png 排除原因）。
 - **PR #20 已创建并全绿**：base=main ← head=clean/pr7-necessary-files@73fe69b5，
   3 文件 +41/−2；7/7 CI + CodeRabbit 全部 PASS。首跑 X11 Xvfb 车道
   flake（"Client did not exit within 10s of WM close"，与既有记录一致，
