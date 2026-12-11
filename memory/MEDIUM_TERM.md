@@ -260,7 +260,9 @@ Weston 13 Headless/Pixman 客户端退出 0；Wayland 输入 `NOT RUN`。保留 
 
 ## P3A-pre：无特权偏好持久化设计
 
-只设计 English/简体中文与应用亮/暗主题持久化，默认建议 `zh-CN + light`。Zamak 0.2.0 `std/fs` 文档未提供安全原子写所需的 no-follow、mode、锁和 fsync 接口；ADR-0004 草案建议固定 XDG 路径、版本化 key/value 与窄 C 用户态存储桥接。尚未实现、不属于稳定产品决策。跟踪 Issue [#8](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/issues/8)；不含清理、Polkit、自动清理、Swap/ZRAM 或其他设置。
+只设计 English/简体中文与应用亮/暗主题持久化，默认建议 `zh-CN + light`。Zamak 0.2.0 `std/fs` 文档未提供安全原子写所需的 no-follow、mode、锁和 fsync 接口；ADR-0004 草案建议固定 XDG 路径、版本化 key/value 与窄 C 用户态存储桥接。跟踪 Issue [#8](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/issues/8)；不含清理、Polkit、自动清理、Swap/ZRAM 或其他设置。
+
+**2026-12-11 实现状态与治理状态分离（纠正旧记录）**：早期记录的“尚未实现”已过期。实现层：main 已含 `native/preferences_store.c/.h`（schema 2、F-05 自动清理偏好、14 阶段持久化、故障注入测试钩子）、`src/main.zm` FFI 接线、`tests/test_preferences_store.py` 34/34 PASS，全量回归 672 OK；真机 Hyprland 实测 `CI_PREFERENCES load_status=1 language=1 theme=1 can_save=true`，非安全权限下 `load_status=6 can_save=false`（安全门正确拒绝）。治理层：ADR-0004 仍 PROPOSED 未批准，Issue #8 仍开放，正式验收未完成。不得再写“P3A 完全没有实现”。
 
 ## PR 集成审计
 

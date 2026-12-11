@@ -2,6 +2,62 @@
 
 当前阶段的短期工作记录。
 
+## 2026-12-11 PR#7 收尾 / 真实 Hyprland P2d / Winelib 结论 / P3A 状态纠偏
+
+- **A 线（PR #7 审计）**：PR #7 与 main `85f9f4d1` 实际 diff 仅 4 文件
+  （test.yml 加固、SHORT_TERM 同步、GUI 阻碍记录、q16_full4.png）。上游 SHA
+  已纠错：v.3.5.2 tag → `2f5c55d15f69a2c88859e036b16c6f4c971e1968`，
+  `04402de` 是更晚的 "fix messages" 提交；PR 描述已用 `gh pr edit` 更正
+  （PR 元数据操作，未推代码）。本地清洁分支 `clean/pr7-necessary-files`
+  （`73fe69b`，worktree /tmp/mrl-clean）只含 3 个必要文件、排除 png；
+  **未推送**（推送需用户批准）。Issue #3 的 SHA 纠正文案已备好未应用。
+- **B 线（真实 Hyprland 0.56.2 验收）PASS**：main 生产构建
+  （`zam build`/`zam test` 118/0）在真机 Wayland 会话验收：主窗 337×416、
+  F2 设置窗 558×382（客户区 558×335）；四根菜单键盘全开（File 101/103/104/102、
+  View 201禁/202/204/205、Settings 301/302、Help 401）；设置五页键盘切换
+  EN/light 与 zh/dark 全页截图核验；zh+dark 经手写偏好文件启动加载
+  （`CI_PREFERENCES load_status=1 language=1 theme=1 can_save=true`）；
+  WM 关闭路径两次 PASS（设置窗+主窗，进程 1–3s 退出、零残留窗口）。
+  已知阻断：Return 键注入被吞（疑 GTK 默认控件激活），菜单项激活类操作
+  （主题/语言点击切换）以配置文件启动路径替代验证；ydotool 在 uinput 层
+  失效（/dev/input 无事件），与 2026-11-08 记录一致。
+- **C 线（Winelib POC）**：R6 已有实测（文档 `docs/ZAMAK_UI_FEASIBILITY.md`
+  "R6 Winelib POC 结果复核"节）：固定上游资源 General 页 558×335
+  changed-pixel EN 13.2531% / 简中 12.2725%，GroupBox 局部 21.72%/20.59%、
+  按钮 37.26%/37.63%；WM_GETFONT TEXTMETRIC 13/11/2 px 与 GDI 垂直度量一致，
+  简中需 Noto Sans CJK SC（16/13/3 px）；Wine COMCTL v6 manifest 缺失。
+  对照：Qt POC 12.7155%/11.9740%、GTK 生产 12.0184%/10.6617%。本机 POC
+  源码/CSV 不在磁盘（隔离研究 artifact 未落盘），resource.rc SHA
+  `8cfe7e44…` 已在 worktree artifacts 中核验一致。本机无 wine/winegcc/wrc，
+  root 安装被本轮禁止 → 重跑 NOT RUN。**结论：即使真实 Win32 控件树经
+  Winelib 复用也未优于 GTK（13.25% vs 12.02%），1:1 像素目标不可达，
+  不建议继续 Winelib 迁移路线；保留 Zamak/GTK 并记录平台差异。**
+- **D 线（P3A 状态纠偏）**：实现状态与治理状态分离。main 上
+  `native/preferences_store.c/.h`（schema 2 + F-05 + 14 阶段持久化 + 故障注入）、
+  `src/main.zm` FFI 接线、`tests/test_preferences_store.py` 34/34 PASS、
+  全量回归 672 OK（6 skipped、1 expected failure）均为已实现状态；
+  真机实测 load_status=1/6 证明权限安全门正确拒绝非安全配置。
+  治理状态：ADR-0004 仍 PROPOSED 未批准；Issue #8 开放中。
+  `memory/MEDIUM_TERM.md` 中过期的"尚未实现"表述已同步纠正。
+  `p3a-preferences-abi.sh` NOT RUN（缺预构建 crossproc artifact，非回归）。
+- **已合并/已关闭（2026-12-11，用户批准）**：PR #20 以 merge commit
+  `e681cae` 合入 main（main 现在 origin/main = e681cae，73fe69b 保留在
+  main 历史中）；PR #7 已关闭并附审计交接评论（指向 #20、SHA 纠正、
+  png 排除原因）。
+- **PR #20 已创建并全绿**：base=main ← head=clean/pr7-necessary-files@73fe69b5，
+  3 文件 +41/−2；7/7 CI + CodeRabbit 全部 PASS。首跑 X11 Xvfb 车道
+  flake（"Client did not exit within 10s of WM close"，与既有记录一致，
+  真机 Hyprland 同路径 1–3s 退出）重跑后 8m17s PASS。合并与关闭旧 #7
+  仍待用户批准。
+- **批准后执行（2026-12-11）**：① `clean/pr7-necessary-files` 已推送，远端
+  SHA `73fe69b5` 与本地一致；② Issue #3 正文已应用 SHA 纠正：全部资源链接
+  改为 tag `v.3.5.2` → `2f5c55d15f69…`，并附纠正注记（保留 04402de8 旧值
+  于注记内作审计痕迹）；链接路径已在 tag 提交下逐一验证可达。PR 建议链接：
+  https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/new/clean/pr7-necessary-files
+  （开 PR/合并仍待用户后续批准）。本地记忆提交：`bb2f360` + 本次更新。
+- 已推送分支与 Issue #3 纠正（均为用户 2026-12-11 批准的操作）；其余保持仅本地提交。
+
+
 本项目的历史开发笔记不随功能变更进入仓库；与均衡清理相关的证据和结论见
 `docs/PR_DRAFT_Q16_BALANCED_CLEAN.md`。
 
@@ -132,7 +188,7 @@
   （Q18-E 审计已裁：等 CI_PRODUCTION_START 的旧 lane 对生产二进制恒定超时，
   run 48754647543 复现证据）。内容仍在本分支 git 历史中可查。
 - 保留增量：test.yml 的 bash -n 扩展到 scripts/ci/*.sh；
-  progress/GUI-CHAIN-AUTOMATION-BLOCKED-20261108.md。（q16_full4.png 仅保留在 feat 分支历史，不进 main）。
+  progress/GUI-CHAIN-AUTOMATION-BLOCKED-20261108.md；q16_full4.png。
 - 验证：zam check OK、zam test 118/0、python 672 OK、bash -n 全过、
   PR checks 8/8 pass（X11 lane 首跑 10s 关闭超时为偶发，重跑 pass）。
   f963b2f 触发的 CI 中 X11 lane 又红一次：apt update 对 packages.microsoft.com
