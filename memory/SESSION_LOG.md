@@ -34,12 +34,28 @@
 - 文档验收记录提交 `9b5177e992eb1c86b72643a0ae2c0cda9a570555` 的 Actions 也通过：push run `40170749833`、pull_request run `40170752581`；当时 PR head 与远端 SHA 一致。
 - PR 保持 Draft，未合并；等待 ChatGPT 复审和用户批准。未进入 P2。
 
+> 本文件按日期追加。旧条目中的 OPEN/Draft 与“未开始”描述只表示其记录时状态；当前 GitHub 状态见 memory/SHORT_TERM.md。
+
 ## 2026-10-25 — P2A-R6 文档与隔离 GUI CI 补强（进行中）
 - 规格分支基于 P1 SHA `11b0b9444cd94f0026b855abe3849a06106426f2`，PR #4 测试分支 HEAD `a522e5629fc89969533527b4d806e71e58fb9be7`；PR #2/#4 均 OPEN / Draft，未合并。
 - 迁入并审阅上游 v.3.5.2 UI 基线、交互矩阵、差异报告、可行性、截图采集清单和 Linux 能力映射；强化官方紧凑尺寸约束：主窗口 224×214 DLU、五个设置页模板各 260×168 DLU，R6 336×348 CI 探针不作为生产尺寸。
 - 本机项目验证 29 项、3 项 C 测试、4 个 shell 语法、Zamak 0.2.0 check、5 项 Zamak tests/build、Arch helper build 以及 diff whitespace 检查通过；未启动本机 GUI。
 - R6 Actions：build push/PR runs `40189616005`/`40189619010` PASS；Wayland Headless jobs 在 `40189616016`/`40189619021` PASS；Xvfb 两次运行在独立 `windowclose` 测试失败。日志证据：未触发 `CI_WINDOW_CLOSE`，Xvfb 未运行 WM，GDK 报 unexpected destroy 与 GTK critical。hover→pressed ROI 与 pressed→release ROI 各有 8004 changed pixels。修复计划是在 Xvfb 中启动/跟踪/清理本次子进程 Openbox，再真实复测，不屏蔽 GTK 错误。
 - 未做真实清理、Polkit、Swap/ZRAM、Hyprland IPC 或主机 GUI 测试；真实 Windows 源图、DLU 实际像素换算和 2 px overlay 仍 BLOCKED / NOT RUN。P2B 未开始。
+
+## 2026-10-25 — P2A-R6 isolated GUI CI follow-up
+- PR #4 test branch final recorded validation source SHA `1cb7b77246275962f092fa0c0ccc27fbf982ce8b`; base remains P1 `11b0b9444cd94f0026b855abe3849a06106426f2`. PR #2/#4 remain OPEN / Draft; no merge.
+- Fixed ROI test now compares same-pointer hover-only vs held-press and pressed vs release (8004 changed pixels each). Preserved all nine original pure Zamak tests; added three compact geometry/locale tests for 12 total.
+- Corrected close-test semantics after reading upstream xdotool implementation: `windowclose` calls `XDestroyWindow`, so it does not test WM_DELETE/GTK close and caused expected GDK teardown warnings. Under isolated Xvfb + Openbox, XTEST Alt+F4 exercised the WM close path and emitted `CI_WINDOW_CLOSE`, `CI_APP_RETURNED`; process exited 0 and the window disappeared without close teardown criticals. A separate `windowquit` attempt did not invoke the callback and is not claimed as passing.
+- GUI Actions push/PR `40191087455` / `40191091618` passed both Xvfb and Weston jobs; build push/PR `40191087528` / `40191091733` passed. Artifacts were uploaded. Source file SHA `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`.
+- Weston 13 Headless/Pixman logged one `gdk_seat_get_keyboard` critical per run; `wl_seat` was not advertised. Client still connected, drew the Canvas, returned from `app.run` and exited 0. Cause is consistent with headless missing input seat but not proven; GTK diagnostics remain visible.
+- Official UI size contract is now explicit: `IDD_MAIN` 224×214 DLU; five settings templates 260×168 DLU. Production must follow the official compact resources, no enlargement. The 336×348 / 312×324 values are CI probe-only and do not establish a Windows pixel target.
+- The independent P2A spec branch has local first commit `367efce8dcdecb487595507ff7e9f275bedd96bc`; Windows-native screenshots, measured DLU conversion, paired overlays/2px acceptance remain BLOCKED / NOT RUN. No production UI, host GUI, compositor IPC, memory cleanup, Polkit, Swap, or ZRAM operation.
+
+## 2026-10-25 — R6 close-test provenance correction
+- Final full-diff review found `tests/gui/canvas_probe/README.md` and `SOURCE_PROVENANCE.md` still describing `xdotool windowclose` as the passing close path. Corrected them to the actual XTEST Alt+F4 WM_DELETE path under the Xvfb-owned Openbox process; documented that `windowclose` calls `XDestroyWindow`. Corrected two stale shell failure messages to refer to the WM close request.
+- `bash -n scripts/ci/p2a-xvfb-gui.sh` and `git diff --check` passed. No change to Canvas probe source or event/test logic; source SHA remains `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`. Push and PR Actions are rerun for the documentation/diagnostic update.
+- Final head `6ad0f401d2b831ee71a1387a858e7456bbe444e5` passed the rerun: GUI push/PR `40192348460` / `40192351634` and build push/PR `40192348489` / `40192351591`; all jobs successful. Fresh GUI artifacts were uploaded. The PR remains Draft.
 
 ## 2026-10-25 — P2A-R6 隔离 GUI CI 复测完成
 - 在 `test/issue-3-isolated-gui` 修正窗口关闭说明后提交 `e2d3c5e4481e9494472913f41636580369038cd8` 并推送；`git ls-remote` 与本地 HEAD 相同。PR #4 仍 OPEN / Draft，base 为 P1 分支 `fix/issue-1-zamak-build`。
@@ -55,6 +71,25 @@
 - PR #5 创建时 head `b94731b9a9bc52a4834358f9f71fcf86a2033925`；创建后继续提交了记忆与会话日志同步，因此最终 head 另有推进，以当前远端 `docs/issue-3-p2a-ui-spec` SHA 为准。Push 与 pull_request build-and-test 已触发。
 - 源码规格 head `90d62100e840aa408e4ea99cbbd866ef2025e99e` 的 PR `40191901022` 与 push `40191896559` build-and-test 均 PASS；验证治理文件、shell syntax、C safety tests、Zamak 0.2.0 check/test/build。随后本次记忆同步提交只变更 Markdown；提交后需要再核对 PR head 与其新 Actions。
 - 真实 Windows 3.5.2 截图、实际 DLU 像素换算、双边截图 overlay/diff 和 2 px 验收仍 BLOCKED / NOT RUN。该 PR 是源码级规格审阅交付，不是 P2A 像素验收或 P2B 实现批准。
+## 2026-10-25 — P2A-R7 开工状态（历史快照）
+> 以下是当日记录的审查与分支状态；其中 OPEN/Draft、截图缺口和“尚未实现”均不代表当前状态。后来取得的 P2B/P2C 证据见同期报告和当前状态快照。
+
+- 当日记录的 PR #5 规格来源 SHA 为 `6b3862b0e6d105f42dbf8d2d6c679cdfb182ad16`，PR #4 最终测试来源 SHA 为 `1bca068d4efc27b04aa74a9111cd65cb5cd9bfd1`；对应 PR #4 GUI/build Actions 为 `40192531809` / `40192531948`，push runs 为 `40192528601` / `40192528611`。
+- 当日明确 `IDD_MAIN=224×214 DLU` 是主窗口模板，五个 `IDD_SETTINGS_* = 260×168 DLU` 各为设置子页面模板，不是完整外框。可开始未校准的生产主窗口候选，但 Windows 原生截图、字体/DPI 像素校准、overlay 与 2 px 验收当时仍 `BLOCKED / NOT RUN`。
+- 该历史快照后来不再代表当前 PR 状态；上述 SHA 与旧 CI 结果仅用于追溯，不替代当前 main、PR #5/#6/#7 的状态或后续验证。
+
+## 2026-10-27 — P2A-INTEGRATION-PRE：PR #5 本地集成模拟
+
+- 核验源：main=459415001a7e3538e9496eeb90b8ee75a7378f14，PR #5 head=d89d74fde433da1863b4de0223f974c824fb590e。PR #2/#4 已合并；#5/#6/#7 仍 OPEN / Draft，base/head 详见同期 memory/SHORT_TERM.md。
+- git merge-tree --write-tree origin/main origin/docs/issue-3-p2a-ui-spec 生成虚拟 tree a2ef41463d55915b93f90ee1abe5adfbf1c2efab；唯一内容冲突为 memory/SHORT_TERM.md 与 memory/SESSION_LOG.md。
+- 在隔离 worktree 中模拟合并并手动保留 PR #4 独立探针/CI 记录和 PR #5 P2A 规格记录；没有创建合并提交、更新远端分支、改 Base 或修改 main。
+- 修订范围包括历史截图状态快照、当前 P2C-4R1 验收边界、12 项中文文案差异的待决状态，以及 P2B/P2C Draft 证据未集成至 main 的标注。
+- 合并候选验证：项目治理 29 项 PASS；Python/C 安全测试 3 项 PASS；8 个 Shell 脚本 `bash -n` PASS；root Zamak 0.2.0 check/test（5/5）/build PASS；独立探针 check/test（12/12）/build PASS；`git diff --check HEAD` PASS。敏感路径/凭据/私钥/云密钥/Windows 二进制与字体扫描 PASS。
+- 探针源码 SHA-256 `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3` 与原分支清单一致。未运行 GUI/特权清理或活动 Hyprland 测试；未创建提交或修改远端状态。
+
+## 2026-10-28 — 合并冲突中保留 PR #6 历史记录
+
+> 以下原始记录来自 PR #6 分支历史，原记录日期为 2026-10-25。其中当时的 PR 开放状态、Actions 编号和截图缺口仅供历史追溯；当前状态以 `memory/SHORT_TERM.md` 顶部快照为准。
 
 ## 2026-10-25 — P2A-R7 规格门槛核对与 P2B-1 生产主窗口
 
@@ -170,3 +205,68 @@
 - 已更新 `docs/PR_INTEGRATION_READINESS.md` 的当前 PR 快照、P2C-4R1 归档、#4 测试能力保留、记忆文件冲突处理、PR #6 Review 拟回复和 P3A Review 对应表。三个 ADR inline 线程仅记录处理，不直接 resolve；PR #6 thread 仍未回复/未关闭。
 - exact-head #7 CI 基线 runs `40465893251`、`40465893241`、`40465893268` 均成功；PR#7 7/7。已下载 Xvfb artifact `12717146938` 并核验 `client.log` 中采样失败、失效 redraw 与 unavailable/em-dash 标记；artifact digest 和日志 SHA 写入集成报告。
 - 本地验证 PASS：治理检查 33 项、Python/C 安全测试 3/3、Shell 语法、Zamak 0.2.0 check/test/build（30/30）、`git diff --check`。变更仅文档/记忆。待提交推送后检查新 HEAD Actions，再向 Issue #8 添加带最终 SHA/CI 结果的 P3A-PRE-R1 评论。
+## 2026-10-28 — P2B-INTEGRATION-PRE：PR #6 本地集成模拟
+
+- 核对远端：main `b78785af233dbae7a80085fd7a9f45f30ae42711`；PR #6 head `911a3d0b99b05f15bd0109dca475b0b5174e7888`，旧 base 分支 `docs/issue-3-p2a-ui-spec` 当前为 `a19474ca3f79de65a18e76f6852ab503ce11b173`；PR #7 head `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`。PR #6 为 OPEN/Draft 且 GitHub 报 DIRTY；PR #7 为 OPEN/Draft 且报 CLEAN。未改远端状态。
+- 在独立 worktree 从 PR #6 head 执行 `git merge-tree --write-tree origin/main origin/feat/issue-3-p2b-main-window`；四个文档冲突：`docs/UI_FIDELITY_TEST_PLAN.md` 与三层记忆中的 MEDIUM_TERM、SHORT_TERM、SESSION_LOG。解决草稿分别保留 P2A/PR #4/PR #5 与 P2B 历史，更新当前 PR #5 已合并状态；未提交，未改 Base。
+- 保留 P2B 生产源、GUI 测试和报告；候选树包含 PR #4 独立探针、12 项测试、Xvfb/Weston 脚本、来源清单及 APT 诊断脚本，probe 源 SHA-256 `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3` 与清单一致。
+- `.github/workflows/p2b-production-gui.yml` 本地 CI 草稿加入 main 与 Base 编辑/同步事件、分离 APT update/install 诊断步骤、有限步骤及 60 分钟 job 超时、Node 24 固定 Action SHA、`if-no-files-found: error` 与不取消运行中证据作业的并发策略。PyYAML 语法解析 PASS；actionlint 未安装。
+- 本地结果：治理 29 项、C/Python 安全 3 项、Shell 语法、主项目 Zamak 0.2.0 test 13/13 与 check/build、Arch 原生构建、生产 GUI build、独立 Canvas probe test 12/12、`git diff --cached --check` / `git diff --check` PASS。没有 Xvfb/Openbox/Weston/wayland-info，因此隔离生产 GUI XTEST 与 Weston 生命周期本地运行 NOT RUN；无 root 安装、Hyprland 输入或内存/Swap/ZRAM 写入。
+- 实际复核 PR #6 head `911a3d0…` 的旧-base GUI run `40208944364` 与 build run `40208944120`，两者均成功；X11 artifact `12604299350`、Weston artifact `12604988043`。截图确认三组竖排、双语及语言菜单边界；采样失败截图显示三组数值即时失效。此类旧-base CI 不代表 main-base CI。两条结构/语言菜单旧 review thread 仍未解决，采样失败重绘 thread 已解决；本轮没有关闭任何 GitHub thread。
+- PR #7 仍堆叠于 PR #6。相对原 base `911a3d0…`，PR #7 为 30 个路径；P2B 与当前 PR #7 同时修改 `p2b-production-gui.yml`、MEDIUM_TERM、SHORT_TERM，后续合并要手工合并这些差异。PR #7 的 `apt-diagnostics.sh` 与 main 为相同 blob。其他 #4 文件在 PR #7 树中缺失属于旧分支基线差异，不是其相对 PR #6 的删除；PR #6 集成后须按新祖先关系复核。
+- 未创建 commit、未 push、未改 PR Base/Ready 状态或 main/#7；无 GitHub main-base 新 CI。
+
+## 2026-10-28 — P2C-MAIN-INTEGRATION-R1 本地合并候选验证
+
+- 只读复核远端：main `83dbf58fb039645f08e08bc89170adcdaa7997be`，PR #7 head `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`；PR #7 base 分支 `feat/issue-3-p2b-main-window` 当前远端 HEAD `483ac837cd51d3293baf6c3d8b72309dd02f2ff9`，旧 head 的共同祖先为 `911a3d0b99b05f15bd0109dca475b0b5174e7888`。PR 仍 OPEN/Draft，GitHub 报 mergeable=false；8 条历史 Review 线程 outdated/unresolved。
+- 隔离候选以 PR #7 原 head 为第一父、main 为第二父；初始 `git merge-tree --write-tree` 的结果 `73ab4bed3a3a9c0d09f0c4b63caf996a007ab030` / exit 1，真实冲突为 P2B workflow 和 MEDIUM_TERM、SESSION_LOG、SHORT_TERM。`test.yml` 自动合并，APT 诊断脚本两侧 blob 相同；在 SHORT_TERM 中恢复并标注 PR7 分支的 P3A-PRE-R1 历史快照。
+- PR #4 的 12 项 Canvas 探针源码、CI 与来源文件均保留；probe build/check/test 12/12 通过，source SHA-256 为 `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`。PR #6 生产 GUI 路径保留；`p2b-production-xvfb.sh` 只有基于 12 px 内容内缩校准的鼠标坐标变化；`p2b-production-wayland.sh` 保留主窗生命周期并增加私有 Weston 设置窗表面/退出验证，不声称 Wayland 输入；`build-production-gui.sh` 增加设置 UI 与 GTK bridge 源文件 SHA；失败采样后的清空/重绘/不可用值断言仍存在。
+- 本地 PASS：治理 33 项、Python/C 安全 3/3、Shell 语法、Zamak 0.2.0 check/test 30/30/build、Arch 原生构建、四个 workflow YAML 解析、candidate 对 main 与原 PR7 head 的 `git diff --check`。本机缺少 Xvfb、Weston、actionlint，故真实隔离 XTEST/Weston 与 actionlint 为 NOT RUN。
+- 候选未推送；无新的精确候选 HEAD GitHub Actions。未改 PR #7 Base/Ready/merge，未更改 main/#6 远端；未执行特权操作或活动 Hyprland 输入。
+
+## 2026-10-28 — 第三方界面路线复核与内存 helper 测试硬化
+
+- 起始本地安全工作树 `codex/p2c-main-integration-r1@cd6703d670d82f9712e83012dde0325efec5e615`。只读核验 PR #7 仍 OPEN / Draft、Base main、远端 Head `019a7f1e0755570c2c3a0b1202a6c764540f14e2`；远端 main `83dbf58fb039645f08e08bc89170adcdaa7997be`。本轮未推送、未改分支 Base/main；旧 P2B 审计工作树未触碰。
+- 查阅 Microsoft、Qt、GTK、wxWidgets、Wine/Winelib 与 Linux kernel 官方资料，并复核现有 GDI/Pango/截图证据。Qt 6.12 `QWindowsStyle` 在本机仍映射 Liberation Sans，单纯换库不会复制 Win32 GDI 控件；推荐后续固定尺寸 General 单页 Qt `QProxyStyle` POC，保留原文资源与状态像素验收。字体/暗色和几何现有 PASS 项不扩大为整体 1:1。
+- 更新 `docs/ZAMAK_UI_FEASIBILITY.md` 的第三方工具路线、字体与真实差异、单页 POC 建议；`docs/ADR/0005-manual-page-cache-reclaim.md` 保持 PROPOSED，限制为未来手动页缓存候选，不连接 GUI。
+- harden `native/memreduct_helper.c`：生产路径固定，测试宏单独开放临时普通文件；拒绝 symlink/非 regular target，EINTR 一次重试、短写/close 错误作为 outcome uncertain，不自动重试。`tests/test_native.py` 与 `tests/native_write_shim.c` 注入 EINTR/短写并测试临时文件，无真实 `/proc/sys/vm/drop_caches` 写入。
+- 本轮最新生产脚本：治理 34 项、C/Python 安全 7/7、Zamak 0.2.0 check/test（41/41）及 GUI/helper build PASS；独立 Canvas probe 12/12 PASS。构建 Artifact 写入外部报告目录。Xvfb/Openbox/Weston 工具缺失，本机隔离 GUI 输入/生命周期未运行，用户活动 Hyprland 未触碰。
+- 新增/修改文件仍在工作树，待做最终 diff/SHA 与完整回归；不推 PR #7，不改 Ready/Merge。
+
+## 2026-10-29 — Winelib/Qt/GTK 路线核验与内存核心提交
+
+- 从 `codex/p2c-main-integration-r1@cd6703d670d82f9712e83012dde0325efec5e615` 继续；只读核对远端 main `83dbf58fb039645f08e08bc89170adcdaa7997be`、PR #7 `019a7f1e0755570c2c3a0b1202a6c764540f14e2`，PR #7 保持 OPEN / Draft / Base main。没有远端写入；`p2b-r6-integration-audit` 预暂存 worktree 未触碰。
+- 官方资料确认 Winelib 的 `winegcc`/`wrc` 可重编译 Win32 C/RC 资源；Qt `QProxyStyle` 可局部重画，`QCommonStyle` 适用于完整自定义样式；GTK CSS/Pango 仍受主题级联与 Linux 字体 fallback 影响。Winelib 是优先验证的原资源单页 POC，不保证 Windows GDI 像素一致。最新 WineHQ 开发版 11.20；2026-08 的 11.15 Arch Wayland bug 报告仅作为待复验风险。当前本机缺少 Wine/Winelib、Xvfb、Weston，故 Winelib 与本机隔离 GUI 交互均 NOT RUN。
+- 内存 core 修改 8 个文件，提交 `f8bd6cc876b3cbb4623d6dbe6f5d4b94a348c05d`、Tree `eaa616a12bc17761881fbf86d5cc9a209a96a670`、父 `cd6703d670d82f9712e83012dde0325efec5e615`。严格检查 `/proc/meminfo` 的 kB 单位并拆分 Cached/SReclaimable；helper 仅 pagecache 固定路径，测试临时文件注入 symlink/FIFO/EINTR/短写/close/waitpid 故障。GUI 未调用 helper，测试没有触碰 `/proc/sys/vm/drop_caches`。
+- 回归 PASS：治理 34、C/Python 11/11、Shell 脚本语法、Zamak 0.2.0 check/43 tests/build、生产 GUI/helper build、独立 Canvas 12/12、Arch build、`git diff --check`。本地无新 GitHub CI。
+- 视觉事实沿用现有精确基线：设置几何 184/184、最大 1.5 px；同源文本 25/120 在 2 px 内；整页 1:1 NOT PASS；12 项简中差异 DECISION_REQUIRED。有限 Wayland 图像有 SHA，但没有 compositor 外框物理尺寸，且不是本次交互验收。报告已追加在 `docs/ZAMAK_UI_FEASIBILITY.md`，README 与 MEDIUM/SHORT/SESSION memory 随此文档候选更新。
+- 不运行清理、Polkit、Swap/ZRAM、root GUI、活动桌面输入；未推送、未改 PR Base/Ready/Merge、未改 main。
+
+## 2026-10-29 — 用户反馈后的视觉差异盘点与路线校正
+
+- 复核用户指出的窗口观感、字体及布局问题。设置页几何 184/184（最大分量 1.5 px）仍只覆盖控件矩形；同源 120 条文本仅 25 条宽高差≤2 px，95 条超差。有效配对五页浅色整页 changed-pixel 为 5.0741%–14.8853%，深色为 5.4004%–12.6625%；整页 1:1 均未通过。简中资源 12 项差异仍 `DECISION_REQUIRED`。主窗历史 20.9436% 配对因数据/边界/安全状态不一致，不是有效验收率。
+- 现有 Wayland capture 报告 GTK main client allocation 337×369、scale factor 1；GDK_SCALE 1/2 旧截图尺寸相同。没有 Hyprland decoration/物理外框测量，因此“大窗口”成因未确认；本轮没有擅自缩小固定 DLU 尺寸或操作活动桌面。
+- 查阅 WineHQ 官方资料并校正先前过度谨慎表述：Wayland driver 已在 Wine 9.22 发布说明中注明进入默认配置；Bug 60152 的 Wine 11.15 启动回归在上游标记为 11.16 已修，当前 Arch 仓库为 11.20-1。Wine/Winelib 仍不等于 Windows GDI，尚未安装或实测 Winelib；下一项前端试验改为官方 `resource.rc`/Win32 标准控件的 Winelib General 单页 POC，不再先做 Qt 平行演示。
+- 本轮重新运行 `scripts/ci/build-production-gui.sh`（治理34、C/Python 11/11、Zamak 43/43、GUI/helper build）、Canvas probe 12/12、`scripts/build-arch.sh` check/test/native build、全 Shell 语法及 diff check，均 PASS。测试未写真实内核、不运行 helper、未触碰桌面。没有新 GitHub CI，PR #7 与 main 未修改。
+## 2026-10-29 — R6 Winelib 结果收口与共享设置重绘修复
+
+- 在 `codex/p2c-main-integration-r1` 继续完成此前开始的 UI 路线核验。代码修复提交 `640fb5df044475df827308388c3da5be25d4ffad`，Tree `f30cac1ce113016dfef58eca46417549253d2be2`，父提交 `f8bd6cc876b3cbb4623d6dbe6f5d4b94a348c05d`。远端 main、PR #7 与 PR 状态没有变化；未推送、未改 Base、未 Ready、未合并。
+- R6 Winelib General 页证据来自固定上游 `2f5c55d15f69a2c88859e036b16c6f4c971e1968` 的 `.rc`/标准控件子集。校正背景与焦点后，558×335 changed-pixel 为 English `13.2531%`、简中 `12.2725%`，背景样本 0/2500 不同；GroupBox 仍 20.5864%–21.7213%，按钮 37.2570%–37.6336%。英文 Winelib/GDI 垂直度量均为 ascent/descent `11/2 px`；简中需要 Noto Sans CJK SC，Winelib 为 `13/3 px`。Wine Common Controls v6 manifest 报缺 assembly。结果证明可复用资源，但不是 Windows GDI 1:1。
+- 修复 `src/main.zm`：共享主题/语言动作现在会使已打开设置 Canvas 重绘；加入相关状态断言。`tests/test_native.py` 增加 fake `pkexec`，覆盖异步桥退出码 `1`、`3`、`126` 且验证不重复调用。
+- 本轮最终本机结果：治理 34、C/Python 12/12、Zamak 44/44、生产 GUI/helper 构建、Canvas 探针 12/12、Shell 语法、`git diff --check` PASS。Wine/winegcc/wrc、Xvfb、Weston 未安装，本机 Winelib/隔离图形测试未运行；活动 Hyprland 未操作；未执行真实清理、Polkit 或内核写入。
+- 前端差异清单：设置文本 95/120 宽高差大于 2 px；有效配对浅色 changed-pixel 5.0741%–14.8853%，深色 5.4004%–12.6625%；全页 1:1 NOT PASS。主窗 GTK 客户区 337×369 的 Windows DLU 换算仍 provisional，Hyprland 外框未测；12 项原版简中来源差异仍 `DECISION_REQUIRED`。完整技术路线与来源见 `docs/ZAMAK_UI_FEASIBILITY.md`。
+- R6/当前构建证据保留在用户 AI 产出目录的 R6/R7 子目录；没有覆盖原截图。本地候选未取得 GitHub CI 结果。
+- 文档、可行性路线、ADR、README 和记忆修订单独提交为 `84dcd46af45d0f30f7b64d25256054fefe569388`（父为代码提交 `640fb5df044475df827308388c3da5be25d4ffad`）；未推送。
+
+## 2026-10-29 — 本地候选真实 Wayland 限时启动与截图
+
+- 使用本地代码 HEAD `640fb5df044475df827308388c3da5be25d4ffad` 对应的生产二进制（SHA-256 `fe5c609e2718a2f348c7724ff44ccee43349488dcf9780afd1762075d9b08658`），通过 `GDK_BACKEND=wayland` 和内置 7000 ms 测试计时器打开 Main 与 English/Light General Settings。当前环境有 Wayland/Hyprland 会话标记；未调用 Hyprland IPC、未注入键鼠、未触碰其他窗口。
+- GTK 3.24.52，scale factor 1，Adwaita Sans label style 11 pt，Canvas 请求 8 pt，记录 ascent/descent `11/3 px`。Main allocation/client `337×369`、Settings `558×335`；两个 app-owned capture 成功，GDK frame extent 与 client 相同，仍未量到 Hyprland 可见装饰边界。日志未见 Gtk-WARNING/CRITICAL/ERROR；`CI_QUIT source=bounded_test_timer`、`CI_APP_RETURNED`，退出码 0。
+- PNG：Main `fe90da01aac4cfa96861d8db42bdbbe0127087b694071f893ec9d7b21f0e0f3a`；General `ee33df415eacd6e69d448cc269b44be7fd17092ee436bab616e0d494798e1551`。日志、环境记录和 PNG 在 AI 产出目录 R7 的 `verification-640fb5df/real-wayland/`。本次只验收启动/绘制/采样/计时器退出；鼠标键盘、五页切换、深色/简中、关闭重开仍 NOT RUN，整页 1:1 NOT PASS。
+
+## 2026-10-30 — P2C-R8 资源控件本地实现
+
+- 在 `codex/p2c-main-integration-r1` 完成源码提交 `3c41879d7589472fd64b7f8563268d60bc0b99bb`，Tree `c0cdd138aa1633dc46893e11e13edb60a64338e7`，父 `307cd889d9878ec01cf72937f84f67ee8252f50f`。新增资源映射与 GroupBox/AutoCheckbox/ComboBox 生产渲染/交互状态、滚轮事件桥、CI/Xvfb 测试扩展和 Windows 原生采集字段；没有包含 README、报告和记忆变动在这个代码 commit。
+- 完整本地回归：Zamak 68/68、治理34、C/Python13/13、全 Shell12/12、生产 GUI/helper build、Arch/native build、独立 Canvas probe12/12、`git diff --check` PASS。当前 UI 执行脚本未获得运行环境：Xvfb script exit2（`Xvfb` 缺失）、Weston lifecycle script exit2（`weston` 缺失）；`wine`、`winegcc`、`wrc` 缺失，故 Winelib A/B NOT RUN。没有新 GitHub Actions。
+- General English/Light 的历史截图在 GroupBox 修正前/后全页差异 9.3388%/7.6649%；这是早于最终 ComboBox 箭头改动的截图，不标为 exact-head。最终箭头栅格有 source test，无新截图。95/120 文本度量仍超 2 px；全页 1:1 NOT PASS。现有 184/184 等视觉计数不冒用为当前源码重验。
+- PR #7 仍远端 OPEN / Draft、Base `main`、HEAD `019a7f1e0755570c2c3a0b1202a6c764540f14e2`，main `83dbf58fb039645f08e08bc89170adcdaa7997be`；未推送或修改 PR。Hyprland 活动桌面未操作；未运行清理、Polkit、Swap/ZRAM 或 root GUI。R8 exact tests/logs/source hashes 在 AI 产出目录 `报告与研究/Mem Reduct P2C-R8-2026-10-30/r8-closeout-20261030-v3/`。

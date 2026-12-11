@@ -1,6 +1,269 @@
 # 短期记忆 / Latest Handoff
 
-## 最新复核（2026-10-27；P2C-EXIT / P3A-PRE）
+## 2026-10-30 — P2C-R8 指定推送后的 CI 故障与本地修正
+
+- **远端状态：**PR #7 OPEN / Draft、Base main、Head  faa3426a6b17f50b088c86ab56e7d7cae689af5e，main 83dbf58fb039645f08e08bc89170adcdaa7997be，mergeable=true。R8 源码提交 3c41879d7589472fd64b7f8563268d60bc0b99bb Tree c0cdd138aa1633dc46893e11e13edb60a64338e7；指定文档提交 FAA 的 Tree 60b212bca5e6b3c9d632adfdead3dbf81fb8a83b，父为源码提交。仅该指定提交已普通快进推送。
+- **新 HEAD Actions：**Build [40997247457](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40997247457) PASS，68/68 Zamak 测试；P2A [40997247341](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40997247341) 两个 Job PASS、Canvas probe 12/12；P2B [40997247380](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40997247380) Weston 生命周期 PASS，Xvfb FAIL；P2C [40997247232](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40997247232) Linux Xvfb 与 Windows 采集 FAIL，compare 因依赖失败跳过。Artifacts：P2A X11 12951842817 SHA 10b619ee05b90d4a209e9012f9f415d70227e1c4a32fbcc1d4cb5d4388e80d3c，Weston 12952255887 SHA da8b1eaa77755d2b6636ef4d31efebd4de84dab1c51ec3430f6f14a30a97b743；P2B X11 12952017231 SHA 4eec193940773cebbd5a7f5d8888c9d576a7fd50b6711a740f7f2d99959a0dcc、Weston 12951947271 SHA 473176db67722b42664d75210f25803f9c0591c8346fba0e85851a9c05818e16；P2C Windows 12952140838 SHA 617a239530a8179cf1a5d42d02d852b1290d80a8d401c925909e6383e4d5d4b8、Linux 12951349916 SHA 723f89e6f0562361562afacb26a02bc01d59efea1ff753ddf68a113e091fbe75、APT 12951364620 SHA 9aef4e5fb3b12efeab758ce4915b0933461a08ed7f950d23191f503839f59187。
+- **复现与修复：**P2B 正则要求 title=Physical memory usage，而真实 R8 日志包含 title=Physical memory collapsed=false usage=...；对上传的 client.log，旧式匹配退出 1、新式匹配退出 0，所以旧脚本在任何主窗 XTEST 前退出，GroupBox 折叠/展开及随后设置页步骤未执行。P2C 的两个 xdotool key Space 被 xdotool 拒绝为未知 keysym；替换为有效 X11 名称 space，保留 Checkbox 键盘事件断言。Windows 在捕获初始英文 General 后，经 PowerShell [ref] RECT 调用 MapDialogRect 以 0xC0000005 崩溃；改为在 C# helper 内构造/传递 RECT，并向 PowerShell 返回值对象，避免 PowerShell 的 ref-struct 边界。
+- **P2C 事件证据：**故障前 Linux artifact 已完成主菜单、五页中英浅/暗截图、语言 ComboBox 鼠标和键盘切换、列表滚轮与关闭等脚本断言；checkbox 预览录到了鼠标 hover/press/check/focus 图，失败发生在 Space 键之后，故键盘切换和第二个 Appearance checkbox 流程未通过。比较 Job 被跳过。首张 normal-preview PNG 含左上黑块，后续状态截图无此块；截图保留，根因未确认，不纳入视觉验收。P2B collapse 事件在新 HEAD 运行中计数为 0，不得宣称实际 XTEST 已验证。
+- **本地修复候选：**提交 9b5895026ae1c48a301aaf285e3cffab8f17a446，Tree e79ecab33e11b6da06480bdb38f4f1ae56446d20，父为 FAA。变更 scripts/ci/p2b-production-xvfb.sh、scripts/ci/p2c-settings-xvfb.sh、scripts/ci/windows-native-baseline.ps1、src/settings_resources.zm（移除 EOF 空行）。该修复提交未推送；远端仍为 FAA，所以没有新 HEAD Actions。
+- **本地验证：**治理 34 项、C/Python 13/13、Shell 全脚本语法、Zamak 0.2.0 check/test/build（68/68）、生产 GUI/helper 构建、对 main 的 diff check 均 PASS。当前主机无 Xvfb、pwsh；脚本真实交互和 Windows P/Invoke 修复未本机运行。Build evidence 输出在用户 AI 产出目录 报告与研究/Mem Reduct P2C-R8-2026-10-30/r8-ci-repair-local-20261030/。没有访问活动 Hyprland 或执行清理/特权操作；像素 1:1 仍 NOT PASS。
+- **停止边界：**遵守本轮授权，不再推送任何后续提交。需要新 PR HEAD 的四条 Actions 才能证明这些 CI 修复；PR 保持 Draft、未合并。
+
+## 历史快照（2026-10-30；P2C-R8 指定提交推送前）
+
+- **Git：**继续使用 `codex/p2c-main-integration-r1`；PR #7 远端 HEAD 仍 `019a7f1e0755570c2c3a0b1202a6c764540f14e2`、Base `main`，main `83dbf58fb039645f08e08bc89170adcdaa7997be`。R8 源码提交 `3c41879d7589472fd64b7f8563268d60bc0b99bb`、Tree `c0cdd138aa1633dc46893e11e13edb60a64338e7`、父 `307cd889d9878ec01cf72937f84f67ee8252f50f`。未推送、未改 Base、未 Ready/Merge；PR #6 审计工作树未触碰。原有 untracked `artifacts/` 保留。
+- **实际源码：**增加 `src/settings_resources.zm`，按固定上游资源列出五页 ID/class/style/exstyle/DLU/control defaults 与 Manifest/DPI 状态；在生产 Canvas 实现资源驱动 GroupBox、AutoCheckbox、ComboBox 绘制和相应焦点/hover/pressed/checked/dropdown/keyboard 状态；新增滚轮事件桥及设置列表派发；测试脚本覆盖鼠标 wheel、Checkbox 预览、语言下拉和 Win32 DLU/字体状态采集。安全边界保留：所有未实现设置只读/disabled，Checkbox preview 仅 CI allowlist、进程内、不保存、不清理。
+- **前后对照：**历史 English/Light/General 558×335 图在 GroupBox 修正前全页差异 9.3388%，修正后 7.6649%；组框顶线 ROI 91.0256%→25.3846%，标题 ROI 39.0000%→28.6923%。截图二进制的 `settings_ui.zm` SHA 是 `c63264ad2d60fb109ddd2f6e92eea0d9f40554984ad0ae47654fff83d67af499`，早于最终 ComboBox 箭头改动，不能当作当前源的 exact-head 截图。CI Checkbox preview 的 ROI 50/483 pixels differ；是测试状态，非生产设置。最终箭头模板已更新并有单测，但没有箭头代码后的生产 PNG。
+- **回归：**Zamak 0.2.0 68/68、项目治理 34、C/Python 13/13、全 Shell 12/12、生产 GUI/helper build、Arch/native build、Canvas probe 12/12、`git diff --check` PASS。Xvfb 与 Weston 测试脚本实际尝试后分别因缺 `Xvfb` / `weston` 在 GUI 启动前退出 2；`wine`/`winegcc`/`wrc` 不存在，R8 Winelib A/B NOT RUN。没有新 GitHub CI。
+- **差异/安全：**原来 95/120 同源文字仍有 >2 px 差异，未更换字体；简中 12 项仍 `DECISION_REQUIRED`。184/184、1.5 px、导航 10/10、树线 102/102、栅格 36/36、滚动 2/2 仍是先前 checkpoint 历史值，本轮未对当前源通过新图片重测；整页 1:1 `NOT PASS`。当前会话有 Wayland/Hyprland 标记，但没有连接 IPC、启动 GUI、键鼠输入或触碰其他桌面窗口；没有内存清理、Polkit、Swap/ZRAM 或 root GUI。
+- **证据：**测试日志、环境、源码/二进制 SHA、Canvas probe 与脚本缺依赖原始退出信息在用户 AI 产出目录 `报告与研究/Mem Reduct P2C-R8-2026-10-30/r8-closeout-20261030-v3/`；历史截图/overlay/CSV 保存在同主题 `r8-final-local-20261030-v1/` 与 `r8-final-verification-2026-10-30-v2/`。完整修复说明见 `docs/P2C-4_FONT_THEME_MENU_REPORT.md`。
+
+## 2026-10-29 — 用户反馈后修复共享状态重绘并复核第三方路线
+
+- **Git：**隔离分支 `codex/p2c-main-integration-r1`。本地代码提交 `640fb5df044475df827308388c3da5be25d4ffad`、Tree `f30cac1ce113016dfef58eca46417549253d2be2`、父 `f8bd6cc876b3cbb4623d6dbe6f5d4b94a348c05d`；文档提交 `84dcd46af45d0f30f7b64d25256054fefe569388`、Tree `f732194385b63a7faf2a142ab72bb45b8450d6c0`。远端 main `83dbf58fb039645f08e08bc89170adcdaa7997be`、PR #7 `019a7f1e0755570c2c3a0b1202a6c764540f14e2` 未变；PR #7 仍 OPEN / Draft / Base main，未推送。
+- **实际修复：**主窗口语言或主题菜单更新后，现会通知已打开的设置 Canvas 重绘；Zamak 新增状态选择回归。fake `pkexec` 测试覆盖异步桥退出码 1、3、126，确认不重复启动；没有真实 Polkit 或内核写入。
+- **Winelib 实测：**已有 R6 隔离 General 页 POC 以官方 `resource.rc` 和 Win32 控件树编译。背景/焦点状态对齐后，558×335 changed-pixel 英文 13.2531%、简中 12.2725%，背景样本 0/2500 不同；GroupBox 仍 20.6%–21.7%，按钮约 37.3%–37.6%。英文垂直字体度量与 Windows GDI 同为 11/2 px，但 CJK 使用 Noto Sans CJK SC (13/3 px) 且字形/栅格仍不同。Wine Common Controls v6 manifest 缺 assembly 的 warning 未解决。该 POC 不是完整原版或生产迁移，状态不能与 GTK 截图直接排名。
+- **界面问题：**设置页同源文本仅 25/120 宽高差≤2 px、95/120 超差；全页 1:1 仍 NOT PASS。设置页禁用灰度源自未实现功能，不能假装启用；主窗旧 20.9436% 比较因动态值、边界和安全状态不匹配，不是验收率。详见 `docs/ZAMAK_UI_FEASIBILITY.md`。
+- **验证：**治理 34 项、C/Python 12/12、Shell 全脚本语法、Zamak 0.2.0 44/44、生产 GUI/helper build、Canvas 探针 12/12、`git diff --check` 均 PASS。本轮另以真实 Wayland 会话变量启动本地 GUI 7 秒：主窗和 English/Light General 页捕获成功，退出码 0，无 GTK warning/critical/error。Xvfb/Openbox/Weston/Wine/winegcc/wrc 未安装；没有新 GitHub CI。真实键鼠、五页切换、主题/语言切换、内存清理、Polkit、Swap/ZRAM 和 root GUI均未执行。
+- **证据：**R6 并排/Overlay/Difference/Heatmap、比较 CSV、字体输出与 PNG SHA 保存在用户 AI 产出数据目录的 `P2C-UI-Core-Fidelity-R6-20261029` artifact；R7 构建与探针日志在 `P2C-UI-Core-Fidelity-R7-20261029/verification-640fb5df/`。本轮 Wayland Main SHA `fe90da01aac4cfa96861d8db42bdbbe0127087b694071f893ec9d7b21f0e0f3a`，General SHA `ee33df415eacd6e69d448cc269b44be7fd17092ee436bab616e0d494798e1551`。原始证据未覆盖。
+
+## 历史快照（2026-10-29，R6 Winelib 小样与重绘修复之前）— UI 路线与内存核心并行收口
+
+- **远端边界：**当前隔离候选分支 `codex/p2c-main-integration-r1`。PR #7 仍 OPEN / Draft、Base `main`、远端 HEAD `019a7f1e0755570c2c3a0b1202a6c764540f14e2`；`main@83dbf58fb039645f08e08bc89170adcdaa7997be` 未改。本地代码提交 `f8bd6cc876b3cbb4623d6dbe6f5d4b94a348c05d`，Tree `eaa616a12bc17761881fbf86d5cc9a209a96a670`，父 `cd6703d670d82f9712e83012dde0325efec5e615`；文档/记忆收口在后续本地提交，未推送。
+- **实修与并行：**生产 GUI 已在之前本地提交修复平铺窗口可拉伸及首屏焦点框；当前代码另行校验 `/proc/meminfo` 必需/可选字段必须使用 kB，并把 `Cached` 与 `SReclaimable` 分开。helper/异步桥只接受固定 `pagecache` 动作与固定生产路径；拒绝 `metadata/all`、符号链接与非普通测试目标；EINTR 仅重试一次，短写/close 错误返回不确定且不自动重试。UI 不调用 helper；未做 Polkit、真实内核写入、Swap/ZRAM 或 root GUI。
+- **UI 事实：**P2C 几何 184/184、最大分量 1.5 px；文本 25/120 宽高差≤2 px、95/120 超过；有效深色配对 changed-pixel 5.4004%–12.6625%；全页 1:1 仍 NOT PASS；12 项简中来源差异维持 `DECISION_REQUIRED`。GTK 主窗客户区 337×369、设置客户区 558×335；历史主窗 20.9436% 图像差异是数据/状态/边界不一致的定位样本，不是验收率。R6 有界 Wayland 启动截图退出 0；本轮不重新打开用户窗口或注入输入。
+- **第三方路线结论：**Qt 6.12 `QProxyStyle` 单页 POC 与 Wine Tahoma 字体测试没有降低整页差异；当前 GTK/Pango/Cairo 也没有 Win32 GDI 字体/控件。下一步以官方 v3.5.2 `.rc`/控件树做 Winelib 单页 POC。Wine 官方 Winelib 可用 `winegcc`/`wrc` 编译 Win32 源码；Wine 9.22 起 Wayland driver 进入默认配置，11.15 启动回归已在 11.16 标记修复，Arch 仓库当前 Wine 为 11.20-1。当前本机未安装 `wine`/`winegcc`/`wrc`、Xvfb、Weston；Winelib 与本机隔离 GUI 交互仍为 NOT RUN。Wine/Winelib 不等于 Windows GDI，不承诺像素一致。
+- **本轮验证：**`scripts/ci/build-production-gui.sh` PASS：治理 34、C/Python 11/11、Shell 4 项、Zamak 0.2.0 check、43/43 tests、生产 GUI/helper build；`scripts/ci/build-canvas-probe.sh` 12/12；`scripts/build-arch.sh` check/test/native build PASS（未运行安装器）；全 Shell 语法与 `git diff --check origin/main...HEAD`、工作树/暂存区检查 PASS。没有本轮 GitHub CI；远端 PR #7 无变化。
+- **证据限制：**主窗/设置页 PNG SHA-256 分别为 `afe45efcfd72317bc99880e7c6602ab71f6b8c7aebb5e0b56b3259df1875c573` / `ee33df415eacd6e69d448cc269b44be7fd17092ee436bab616e0d494798e1551`。当前会话环境报告 `GDK_SCALE=2`，但 GTK factor 1 及逻辑尺寸不变；未取得 compositor 装饰框物理尺寸，不能据此断言缩放为“大窗口”原因。完整上游路线资料见 `docs/ZAMAK_UI_FEASIBILITY.md`；独立报告和截图保存在用户 AI 产出目录。
+- **本次最终复跑：**生产 GUI 检查治理 34、C/Python 11/11、Zamak 43/43、GUI/helper build PASS；独立 Canvas 探针 12/12；Arch check/test/native build PASS；全 Shell 语法和 diff check PASS。没有新的 GitHub CI、Winelib POC 或本机 GUI 输入结果；PR #7/main 未修改。
+
+## 2026-10-28 P2C toolkit/core follow-up（本地未推送）
+
+- 用户指出不应把 1:1 目标包装成已达成，并要求同时推进界面路线和内存核心。复核确认：设置页 `184/184` 只测控件矩形；当前 General 页配对 PNG 的 Qt POC 整页 English/简中差异为 `12.7155%/11.9740%`，GTK 为 `12.0184%/10.6617%`，截图状态不同，只用于定位，不作为工具包公平排名。Qt General group ROI 有局部改善，但导航/按钮没有；Qt Reset/Close ROI 差异约 55%，目前没有生产迁移证据。
+- 当前主窗候选请求 GTK logical `337×369`、Canvas `313×345`；固定 Windows 原版主窗图为 `352×407`，截图/客户区边界并非相同类型，不能据此声称完全同尺寸。早期 R1 探针曾被平铺为 `941×1030`，已作废；R6 有界 Wayland 启动记录 scale factor 1，但未测 compositor 外框或物理显示比例，也未操作 Hyprland。
+- 内存核心安全收敛：helper 与异步桥现只接收 `pagecache`（固定写值 `1`），拒绝 `metadata/all`；测试构建才允许临时 regular-file 目标；`EINTR` 一次重试，短写/close 错误返回不确定且不自动重试。GUI 未连接 helper；ADR-0005 仍为 PROPOSED；未运行真实内核写入。
+- 修正字体统计：P2C 的 120 条同源设置文本为 25 项宽高差≤2 px、95 项>2 px。P2C 设置页 Pango 度量是 10/3 px；P2B 主窗口记录为 11/3 px，两者来自不同 Canvas 采集。历史“9/120”是误记，已按 `docs/P2C-3_VISUAL_FIDELITY_REPORT.md` 更正。
+- 最终本机回归：Zamak `0.2.0` check/test/build PASS，测试 `43/43`；生产 GUI/helper build PASS；独立 Canvas probe `12/12` PASS；治理 34 项、C/Python 安全 `11/11`、Shell `12/12`、Arch build、候选相对 `origin/main` diff check 均 PASS。精确日志、PNG/Qt/Wine 字体 POC 与构建 SHA 在用户输出目录 `.../P2C-UI-Core-Fidelity-R4-20261028/`。
+- Qt 6.12 可用；GTK3 为 3.24.52。Wine/winegcc、Xvfb/Openbox、Weston 本机缺失。未安装包、启动活动桌面 GUI、查询 Hyprland IPC 或注入输入；因此 real Hyprland interaction NOT RUN。PR #7/main 未修改。
+
+## 2026-10-28 P2C 工具路线初次复核快照（helper 单动作收紧前；本地，未推送）
+
+- **Git：**安全工作树 `codex/p2c-main-integration-r1`，开始 HEAD `cd6703d670d82f9712e83012dde0325efec5e615`；远端 PR #7 OPEN / Draft、Base `main@83dbf58fb039645f08e08bc89170adcdaa7997be`、Head `019a7f1e0755570c2c3a0b1202a6c764540f14e2`，本轮未推送/改 Base/Ready/合并。另一 `p2b-r6-integration-audit` 工作树有预暂存内容，本轮未触碰。
+- **UI 调查：**正式 3.5.2 逻辑字体 `MS Shell Dlg 2` 在核验 Windows 文档中映射 Tahoma；P2C 设置页 Linux Pango 为 Sans 8 pt、度量 10/3 px，P2B 主窗口另记录 11/3 px；Windows GDI 为 8.25 pt、11/2 px。120 条同源设置文本中 25 项宽高差≤2 px、95 项仍不同；12 项中文来源差异依旧 `DECISION_REQUIRED`。历史“9/120”已更正。Liberation Sans 候选 English 64/66 改善，但 CJK 12 改善、12 退化，未采用。Qt 6.12 `QWindowsStyle` 离屏探针匹配 Liberation Sans、度量 10/2 px，控件图仍不接近原版；默认切换控件库不能得到 1:1。新增 `docs/ZAMAK_UI_FEASIBILITY.md` 的第三方路线、字体证据及单页 Qt `QProxyStyle`/`QCommonStyle` POC 建议。
+- **差异诚实分级：**P2C 设置页 184/184 几何（最大分量 1.5 px）、10/10 导航、102/102 树线、36/36 栅格仍 PASS；有效暗色 changed-pixel 5.4004%–12.6625%，整页 1:1 NOT PASS。主窗旧 20.943604% 是数据/禁用状态/渲染未配对样本，不能作为等价验收率。真实完整外框和 Hyprland 键鼠交互当前 NOT RUN。
+- **内存核心并行进展：**新增 PROPOSED `docs/ADR/0005-manual-page-cache-reclaim.md`；helper 固定生产路径 `/proc/sys/vm/drop_caches`，仅测试构建可写临时目标，拒绝 symlink/非 regular 文件，`EINTR` 最多重试一次，短写/close 错误返回“不确定”且不自动重试。7 项 C/Python 测试用临时文件/注入 write fault，无真实内核写入；UI 仍未连接 helper，清理仍禁用。
+- **本轮最新构建：**生产脚本 PASS：治理 34 项、C/Python 安全 11/11、Zamak 0.2.0 check、主项目 43/43、production GUI/helper build；Canvas 独立探针 check/test/build 12/12 PASS。另有全仓 Shell 12/12 与 Arch build PASS。Artifacts 写入外部 `.../P2C-UI-Core-Fidelity-R4-20261028/final-build/` 和 `probe-final/`，没有覆盖原 `artifacts/`。Xvfb/Openbox/Weston/Wine 未安装，因此本机隔离交互 GUI/Winelib 未运行；活动 Hyprland 未触碰。当前文档修正后的最终回归已完成，远端 PR 与 main 未修改。
+
+## 本地 P2B-R6 界面复验（2026-10-28；未推送）
+
+- **Git 基线：** 当前安全工作树 `codex/p2c-main-integration-r1`。生产/测试代码已本地提交 `5101be104500e61a41d102747216c5ff407b7595`，Tree `36b5f2428a7663842d124b668101fc2dc17d5ac9`，父提交 `16eae08d95cd3f8ca19ccad205ae1cce3bcc4901`；提交只包含 8 个源码、测试与 GUI CI 文件。README、P2B 报告、交互矩阵及短/中期记忆已同步更新并本地提交，未推送。远端 PR #7 仍 `019a7f1e0755570c2c3a0b1202a6c764540f14e2`、`main` 仍 `83dbf58fb039645f08e08bc89170adcdaa7997be`；没有改 Base、Ready 或合并。
+- **复现与修复：** 同尺寸官方 Windows/Linux 客户区对照发现 Linux 首屏错误地在 `File` 周围绘制键盘焦点框。原因是 `src/main.zm` 初始逻辑焦点为 index 0；现改为无焦点 `-1`，Tab 首次转到 File，方向键/Enter 从无焦点状态仍可进入 File，并新增焦点初始化/循环回归测试。旧截图保留，未覆盖。
+- **本地回归：** 最终 `scripts/ci/build-production-gui.sh` PASS（治理 33/33、C/Python 安全 3/3、Shell 4/4、Zamak 0.2.0 check、测试 `41/41`、GTK GUI 与 C helper build）；独立 Canvas 探针 check/build PASS、`12/12` PASS；最终 `git diff --check` PASS。最终构建记录及二进制位于 AI 产出目录的 `P2B-Frontend-Cal-20261028-R6/build-r5/`，生产二进制 SHA-256 `50f17c01c5e4764b4febcafb1cb8e69ebf781208ef1e3d3dcbd88ede451af9a5`；`src/main.zm` SHA-256 `81c910ff5343ed5d3bdb7e2aeb028098fef61f8e0e4045c692cd72627f81799b`。独立探针最终产物与 12 项日志在该目录下的 `probe-build-r5/`。
+- **真实 Wayland 有界截图：** 普通用户以 `GDK_BACKEND=wayland` 启动生产 GUI，测试计时器 6 秒后退出码 0；GTK 没有 `WARNING/CRITICAL`，报告 scale factor 1，主窗分配/客户端为 `337×369`、Canvas `325×357`。完成窗口是应用本身的 337×369 客户区；GTK 该次没有给出可用于核实 compositor 可见标题栏尺寸的独立数据。因此证据没有证明客户区“很大”，也没有测完整屏幕装饰尺寸。没有发送键鼠输入。
+- **1:1 对照：** 官方 Windows v3.5.2 client crop 与 Linux 截图都是 `337×369`，English/light/第三组选中；Windows crop SHA-256 `d61e4c22d72c7fe647a5ed347873370140db1fd36256524ce600b0c95bd37857`，Linux 修正后 SHA-256 `8536d5de806916afeb11310b65572eb363fea11aa712f287804d59200e5fa9fc`。原始 exact RGB 参考差异为 `26,044/124,353 = 20.943604%`。该 pair 仍非语义像素验收：Linux 实时 `/proc/meminfo` 值不同、System working set 不支持故显示 em dash、清理按钮必须禁用，且 Win32/GDI 与 GTK/Pango 字体栅格不同。全页 1:1 `NOT PASS`，P2C 设置页 `184/184` 几何不代表主窗像素通过。
+- **GUI 运行边界：** 本机无 `Xvfb`、`xvfb-run`、Openbox、Weston，未安装系统包；因此本地 XTEST、五页 GUI 自动切换和 Weston 生命周期未运行。旧 PR #7 HEAD `019a7f1…` 的 GitHub 8/8 PASS 不验证此未推送候选。真实 Wayland 鼠标/键盘、Alt+F4/WM_CLOSE、设置窗五页实机交互继续 `NOT RUN`。没有真实清理、Polkit、Swap/ZRAM、root GUI 或活动桌面输入。
+- **证据：** R6 主窗截图、Windows/Linux 并排图、Overlay、Difference、Heatmap、像素指标 JSON、运行日志和 SHA 文件位于 AI 产出目录的 `P2B-Frontend-Cal-20261028-R6/visual/main-r6-final/`。含设计差异与迭代历史的 `design-qa.md` 位于同一项目目录。
+
+## 本地 P2B-R2/R3 复验（2026-10-28；未推送）
+
+- **Git 状态：** 在安全工作树分支 `codex/p2c-main-integration-r1`，本地 HEAD `16eae08d95cd3f8ca19ccad205ae1cce3bcc4901`（父 `55cba2275a35e4a0b889578143c506dff885b343`），比 PR #7 远端 `feat/issue-3-p2c-settings-ui@019a7f1e0755570c2c3a0b1202a6c764540f14e2` 多两条本地文档提交，另有未提交源码/文档修改。远端 HEAD、Base 和 main 未改；没有推送。旧 `p2b-r6-integration-audit` 工作树未触碰，`artifacts/` 未跟踪内容保留。
+- **最终本地构建：** 在最后的 `src/main.zm` 和 `native/gui_test.c` 修改后再次运行 `scripts/ci/build-production-gui.sh`：治理 33/33、C/Python 安全 3/3、Zamak 0.2.0 check PASS、Zamak 37/37、Zamak build PASS、GTK 生产 GUI 与 C helper build PASS。独立 Canvas 探针 check/test/build PASS，12/12；所有 `scripts/*.sh` 和 `scripts/ci/*.sh` 语法 PASS；最终文档修改后的 `git diff --check` 仍待最后执行。无 Xvfb/Openbox/Weston，本机 GUI 自动化 lanes 未运行；该本地源没有新 GitHub CI。
+- **真实 Wayland 启动和截图：** 最终二进制以普通用户、`GDK_BACKEND=wayland` 运行约 5 秒，测试计时器使应用正常退出码 0。主窗与 General 设置窗均被捕获，日志无 GTK warning/critical；这是实际 GTK/Wayland 启动和绘制证据，不是键鼠交互或 WM close 验收。主窗 client `337×369`、Canvas `325×357`；设置窗 client `558×335`；GTK `scale_factor=1`。
+- **尺寸调查：** 外层环境有 `GDK_SCALE=2`，但 GTK 的 widget scale factor 是 1。分别以 `GDK_SCALE=1` 与 `GDK_SCALE=2` 启动得到同一 factor 和相同 client 尺寸，故 `GDK_SCALE` 没有解释本轮所说“窗口太大”；撤回此前“尺寸翻倍”的推断。GTK 应用捕获不含 compositor 外框，所以完整可见外框仍未测量；未擅自缩小 DLU 派生尺寸，也未调用 Hyprland IPC 或抓取整桌面。
+- **本地改动：** 保留此前的紧凑固定窗口、Canvas 内缩修正、分组 disclosure/collapse、分隔线、Usage 百分比、隐藏未映射设置窗捕获保护；修正菜单快捷键宽度按 8 pt 绘制也按 8 pt 测量。最终源码哈希见输出目录 `source-and-binary-sha256.txt`。菜单弹出像素和 collapse 真实点击未在本机 GUI 自动化，本地 Xvfb/Openbox 不存在。
+- **证据归档：** 原始报告、PNG、日志、build manifest 位于 AI 产出目录的 `P2B-Real-Wayland-20261028-R4/`。最终 main PNG SHA-256 `68c9f133bc73a38dabd485a3bfb299d45f9cf21e281934e6264e6e55d910241f`，General PNG `ee33df415eacd6e69d448cc269b44be7fd17092ee436bab616e0d494798e1551`，Wayland log `aad95dd5179e0871e91f8079fe658077bd5f1d4bc9ebd330d5f556fca4a2a570`。Windows HWND 与 Linux client 的自然尺寸并排图仅供观察，不是像素对齐差异图。Windows 3.5.2 全页 1:1 继续 NOT PASS；184/184、36/36 等既有 P2C 设置指标不为主窗背书。真实 Wayland 键鼠交互、五页实机切换、HiDPI 和完整外框比较仍 NOT RUN。
+
+## 当前真实状态（2026-10-28；PR #7 main-base CI 已验收）
+
+- **主线及 PR：** `main@83dbf58fb039645f08e08bc89170adcdaa7997be`。PR #7 为 OPEN / Draft、未合并，Base=`main`，Head=`019a7f1e0755570c2c3a0b1202a6c764540f14e2`，Tree=`5cd9e6fe978570bc63fc626e5bccaccf5a43cc5f`，双亲依序为 `b7ea31e6aea121b0b606866704f52ac0ddfe8be8` 和 `83dbf58fb039645f08e08bc89170adcdaa7997be`。GitHub 当前报告 `mergeable=true`。改 Base 没有修改 main、PR HEAD 或提交历史；未标记 Ready、未合并。
+- **main-base CI（均针对 PR #7 Head `019a7f1…` 的新运行）：** [Build 40653975796](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653975796)、[P2A GUI 40653976301](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653976301)、[P2B production GUI 40653975764](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653975764)、[P2C Windows/Linux 40653975755](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653975755) 全部 SUCCESS。Build 的治理、Shell、安全、Zamak check/test/build 步骤均 PASS。P2A 的 Xvfb/XTEST 与 Weston/Pixman 两条 lane 均 PASS，Canvas 探针 12/12、APT update/install 退出码 0；Weston 仅验生命周期，不声称真实键鼠输入。P2B 的生产 Xvfb 与 Weston 两条 lane 均 PASS；Xvfb 30 项 Zamak tests、C 安全 3/3、Alt+F4/WM close 退出码 0。P2B workflow 内设置页步骤按分支条件跳过；设置页覆盖由 P2C 专用工作流执行，不构成覆盖缺失。
+- **真实 Hyprland 启动检查（2026-10-28 早期历史状态，已由上方 R2/R3 复验更新）：** 本机环境为 `XDG_SESSION_TYPE=wayland`、`WAYLAND_DISPLAY=wayland-1`、Hyprland instance 存在，GTK 3.24.52、Zamak 0.2.0。早期以普通用户和 `GDK_BACKEND=wayland` 启动当前 PR #7 构建产物；`ss -xap` 显示进程与 Hyprland 的 `wayland-1` socket 已连接，持续运行约 8 分钟，无 stdout/stderr。随后只对该测试进程发送 SIGTERM；这不是 WM_CLOSE/Alt+F4 验证。该次没有截图或输入；当时记录的 tiled 窗口放大假设已被上方 R2/R3 截图、尺寸和 GTK scale factor 复验取代。
+- **本机隔离 GUI 运行限制：** `Xvfb`、`openbox`、`weston` 均未安装。生产 Xvfb/XTEST 脚本和私有 Weston 生命周期脚本尝试后均因首个缺失工具退出码 2；未安装系统包。对应 PR HEAD 的 GitHub Actions 仍为上述 8/8 jobs PASS，不能替代本机实测。治理 33 项、C/Python 安全 3/3、Shell 语法、Zamak 0.2.0 check/test（30/30）/build、生产 GUI 构建本轮均 PASS。
+- **P2C 视觉与交互结果：** Windows 原版来源、Linux Xvfb 截图与比较 job 全 PASS。几何 184/184、控件栅格 36/36、导航选中 10/10、树线像素 102/102、中间滚动 2/2；10 组 P2C-2 回归全部改善。深色语义配对 20/20，主题/语言切换顺序比较 10/10，深浅色几何 210 个资源矩形一致。整页像素 1:1 仍 **NOT PASS**。12 项简中来源差异继续 `DECISION_REQUIRED`；PR #7 的 8 条历史 Review threads 已逐条回复并 Resolved，当前 unresolved threads 为 0。完整指标和图片清单位于 [P2C 比较 artifact 12801450123](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653975755/artifacts/12801450123)，ZIP SHA-256 `9dfe05278ca8bca375ce9630f35d4d3480340aa7fdf368685b6d9deac3fc62d6`；[Windows artifact 12801170097](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653975755/artifacts/12801170097)，SHA-256 `0ce2c551f8b7081256c8cd76ac9a3568a965bb8e994aca108389ca783f50f201`；[Linux screenshot artifact 12801041004](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40653975755/artifacts/12801041004)，SHA-256 `b7d821bb58af856723b249a547b8c862940d3340be23a12732b626258d664b4a`。
+- **阶段边界：** PR #7 尚待独立复审；真实 Wayland/Hyprland 键鼠输入 NOT RUN，托盘与清理确认/结果仍受限，实际清理、Polkit、Swap/ZRAM、root GUI 和活动桌面操作不在验收范围。ADR-0004 仍 PROPOSED。
+
+## 历史快照（2026-10-28；PR #7 集成提交推送前的本地候选审计）
+
+- **主线已核实：** main@83dbf58fb039645f08e08bc89170adcdaa7997be 是 PR #9 文档/记忆 Merge Commit，Tree a10f22817479a9e91052420f40921e8446fd3a24；父提交依次为 c0f616e5b0f3c7511cedcfe7d0b4536e8d54f0f2 和 de19d6aa7bb9eb7cf82fd253b6b6d4e4cff200aa。该 merge 相对第一父提交只改 memory/MEDIUM_TERM.md、memory/SHORT_TERM.md。PR #9 CLOSED/Merged，主线 Push Build [40642082611](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40642082611) SUCCESS。
+- **PR #7 远端状态只读复核：** OPEN / Draft，head `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`；base 分支仍为 `feat/issue-3-p2b-main-window`，该远端分支当前 HEAD 为 `483ac837cd51d3293baf6c3d8b72309dd02f2ff9`，且已是 main 的祖先。PR API 的 `base_sha=911a3d0b99b05f15bd0109dca475b0b5174e7888` 与旧 head 的共同祖先相符；PR 仍报告 `mergeable=false`。8 条历史 Review 线程均为 outdated / unresolved。本轮没有写入远端。
+- **三方结果：** merge-base 为 911a3d0b99b05f15bd0109dca475b0b5174e7888。git merge-tree --write-tree 返回 tree 73ab4bed3a3a9c0d09f0c4b63caf996a007ab030、退出码 1，确证四个内容冲突：.github/workflows/p2b-production-gui.yml、memory/MEDIUM_TERM.md、memory/SESSION_LOG.md、memory/SHORT_TERM.md。.github/workflows/test.yml 自动合并；scripts/ci/apt-diagnostics.sh 两侧 blob SHA 均为 dabb4a04b74c8e9763ccfda7dc1bc170dede8971。
+- **本地验证：** 治理 33 项、Python/C 安全 3/3、Shell 语法、Zamak 0.2.0 check/test（30/30）/build、Arch 原生构建、Canvas 探针 check/test/build（12/12）、四个 workflow YAML 解析、对 main 的 diff check 均 PASS。该环境没有 Xvfb、Weston 或 actionlint，故生产 XTEST/Weston 运行与 actionlint 为 NOT RUN；候选未推送，所以新 HEAD GitHub Actions 也 NOT RUN。
+- **集成净差异：** 候选相对 PR #7 原 head 有 23 个路径变化；相对 main 有 29 个路径变化、无路径删除。PR #4 探针及 PR #6 主窗口验证脚本保留；`p2b-production-xvfb.sh` 仅调整已测量窗口内容内缩后的 XTEST 点击坐标；`p2b-production-wayland.sh` 在保留主窗生命周期检查的基础上增加私有 Weston 设置窗表面/退出验证，不声称 Wayland 输入；`build-production-gui.sh` 纳入设置 UI 与 GTK bridge 源文件 SHA。采样失败清空旧值、重绘和 `em-dash` 检查仍在。P2C 几何 184/184（最大分量偏差 1.5 px）与局部采样结果不代表整页像素 1:1；该项仍 NOT PASS。真实 Wayland/Hyprland 输入 NOT RUN，托盘与清理确认/结果仍受限，12 项简中来源差异仍 DECISION_REQUIRED。
+- **安全边界：** 未执行内存清理、Polkit、Swap/ZRAM、root GUI 或活动 Hyprland 操作；ADR-0004 仍 PROPOSED，不实现偏好持久化。
+
+## 历史快照（2026-10-28；PR #6 合并前的 main-base 验收）
+
+- `main` 为 `b78785af233dbae7a80085fd7a9f45f30ae42711`。PR #6 仍 OPEN / Draft、未合并，Base 为 `main`，Head 为 `36d548d3dedcefffc37dceab13be887a1473187f`；当前 GitHub 报告 `mergeable=true`。Head `36d548d…` 的父提交是此前双亲集成提交 `3b73868287c9ed13d3e8fc25f3b9d6fbe06cdc5a`。
+- 记忆修正前 Head `36d548d…` 的 main-base PR 检查通过：[Build 40632783618](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40632783618)、[P2A GUI 40632783623](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40632783623)、[P2B GUI 40632783657](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40632783657)。Build 的 Linux job、两条 GUI workflow 的 Xvfb/XTEST 与 Weston Headless/Pixman jobs 均成功；PR 事件针对 `main` 与该 Head。**这些 PASS 只属于 `36d548d…`；记忆修正产生的新 Head 必须独立复验，不能沿用旧结果。** P2A artifacts：X11 `12792291897` SHA-256 `7393d70168a11587a382bfece61a1bb1233c4a14c67e7c0b8c3850988c9ea242`，Weston `12792560638` SHA-256 `57d030b5ad64ebb89c9722e5b431e45caa8b34d32e45ad9c17b521ff30c53119`。P2B artifacts：X11 `12792660966` SHA-256 `8b2a9d099b8992c8901788eeb62ed294619472ef3e536b90dfae43e1684f20d2`，Weston `12791754327` SHA-256 `92063912e303491206bee5ccbb2a672d32578ec401a9868f4371a5cd31059815`。
+- 本次复核发现两条尚未解决的记忆状态 Review：[`SHORT_TERM.md` #4396911245](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/6#discussion_r4396911245) 与 [`MEDIUM_TERM.md` #4396911255](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/6#discussion_r4396911255)。本次只修正状态记录并保留旧阶段历史；线程状态留待独立复审，不在这里代替审查者解决。
+- PR #7 仍 OPEN / Draft，Head `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`，Base 分支仍指向 PR #6。该 PR 有独立集成冲突且未获本轮修改授权；本轮未改 PR #7。GitHub API 此次仍报告 `mergeable=false`，并返回旧 Base SHA `911a3d0b99b05f15bd0109dca475b0b5174e7888`，需后续单独核实其基线刷新与冲突解决。
+- Windows Mem Reduct 3.5.2 整页 1:1 像素验收未通过；真实 Wayland/Hyprland 键鼠输入未验收。实际内存清理、Polkit、Swap/ZRAM 操作不属于本轮验收；相关功能继续保持未验收状态。
+
+## 历史快照（2026-10-28；PR #6 Base 改为 main 前）
+
+> 以下保留本轮授权改 Base 之前的完整状态与测试记录。“尚未改 Base”及 main-base CI 未运行仅描述该时点，不代表当前 GitHub 状态。
+
+- `main` 为 `b78785af233dbae7a80085fd7a9f45f30ae42711`，PR #2、#4、#5 已合并；PR #6 的生产窗口仍未合入 `main`。
+- PR #6 仍 OPEN / Draft，Base 仍为 `docs/issue-3-p2a-ui-spec`（该分支 HEAD `a19474ca3f79de65a18e76f6852ab503ce11b173`）。PR #6 已普通快进推送双亲集成 Merge Commit `3b73868287c9ed13d3e8fc25f3b9d6fbe06cdc5a`，Tree `22022b50f6233c2e729b02cf678b426e12af0d21`；父提交按序为原 PR #6 HEAD `911a3d0b99b05f15bd0109dca475b0b5174e7888`、当时 `main` `b78785af233dbae7a80085fd7a9f45f30ae42711`。GitHub 报告 `mergeable=true` **仅针对当前旧 Base**，不能据此视为新 main-base 验收。
+- 该集成 Head 的 [GUI Push 40627628308](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40627628308)、[GUI PR 40627633632](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40627633632)、[Build Push 40627628264](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40627628264)、[Build PR 40627633638](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40627633638) 全部 SUCCESS；Xvfb/XTEST、Weston Headless 各两条 GUI lane 通过，APT update/install 诊断 PASS，主项目 Zamak 13/13。PR GUI 事件 Base 仍为旧 P2A 分支；**PR #6 新 main-base CI NOT RUN**。本次文档状态修正的后续 HEAD 与 CI 应另以 GitHub 远端结果核验。
+- PR #6 生产 UI 的三条原始缺陷 Review 已有对应证据并解决；2026-10-28 新增的两条记忆状态审查需要在本状态修正提交推送后复核。本次状态修正不改生产 GUI、清理权限或测试逻辑。
+- PR #7 OPEN / Draft，HEAD `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`，Base 分支指向 PR #6，但旧 HEAD 尚未继承本轮集成历史，GitHub 当前 `mergeable=false/dirty`。新 #6 与旧 #7 两点 Tree 比较有 46 个路径差异（含 10 个表观删除），三点 PR 比较为 30 个 P2C 变更路径；这些不是未来真实三方合并的删除结论。#7 未修改，后续必须独立冲突解决，保护 PR #4 探针与 PR #6 生产 GUI CI。
+- P2C-4R1 几何 184/184 PASS、最大分量偏差 1.5 px，**整页 Windows/GTK 1:1 未通过、真实 Wayland/Hyprland 输入 NOT RUN**；托盘、清理确认/结果及特权清理未验收。12 项简中原版来源差异仍为 `DECISION_REQUIRED`；未经另行授权不得改 Base、标记 Ready、合并或修改 PR #7。
+
+## 历史快照（2026-10-28；PR #6 本地集成审计、推送前）
+
+> 以下记录属于当时仅完成本地冲突模拟、尚未推送的阶段；旧 HEAD、旧合并状态与旧 Review 线程信息不代表当前 GitHub 状态，当前状态以上方记录为准。
+
+- `main` 当前为 `b78785af233dbae7a80085fd7a9f45f30ae42711`；PR #2、#4、#5 已合并。PR #5 的原分支 Head 为 `a19474ca3f79de65a18e76f6852ab503ce11b173`，其集成 Merge Commit 已进入 main。
+- PR #6 OPEN / Draft，Head `911a3d0b99b05f15bd0109dca475b0b5174e7888`，base 分支 `docs/issue-3-p2a-ui-spec`；远端该分支 Head 为 `a19474ca3f79de65a18e76f6852ab503ce11b173`。GitHub PR 状态报告 `mergeable=false / DIRTY`。本地 merge-tree 与合并模拟在 `docs/UI_FIDELITY_TEST_PLAN.md`、`memory/MEDIUM_TERM.md`、`memory/SHORT_TERM.md`、`memory/SESSION_LOG.md` 发现冲突；只在独立 worktree 形成解决草稿。
+- PR #7 OPEN / Draft，Head `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`，base 为 PR #6 Head，GitHub 当前报 CLEAN。任何 #6 Head 更新后必须重新审计 #7 的二点/三点差异。
+- PR #6 的最终旧-base GUI/build Actions 为 [40208944364](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40208944364) / [40208944120](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40208944120)，均 PASS；这不构成 main-base CI。采样失败后清空旧值、重绘及禁用清理的证据见 P2B-2 Review、`src/main.zm` 与 Xvfb/XTEST 脚本；两条结构/菜单旧 Review 仍未解决。
+- PR #6 生产 GUI CI 草稿已在独立 worktree 准备：保留 push/旧 base，加入 main 与 `opened/synchronize/reopened/edited`；APT update/install 复用 `apt-diagnostics.sh` 并分步限时，Runner job 60 分钟，Action 固定到 Node 24 版本，artifact 缺失时失败且并发不取消证据作业。尚未提交或推送。
+- 本地合并候选验证：治理 29 项、C 安全单测 3 项、Shell 语法、Zamak 0.2.0 check/test/build（13/13）、Arch 原生构建、生产 GUI 构建、Canvas 探针（12/12）、PyYAML 工作流语法和 `git diff --check` 均 PASS。当前环境没有 Xvfb、Openbox、Weston/wayland-info、actionlint；生产 XTEST/Weston 图形运行和 actionlint 校验 NOT RUN，未安装依赖，也未操作活动桌面。以上是本地候选，不是新 GitHub main-base CI。
+- P2B/P2C 功能仍不属于 main。P2C-4R1 几何 184/184 PASS（最大偏差 1.5 px），整页 1:1 NOT PASS，真实 Wayland/Hyprland 输入 NOT RUN，托盘/清理确认与结果仍受限；12 项简中来源差异为 `DECISION_REQUIRED`。
+
+## 历史快照（2026-10-28；PR #5 集成前状态）
+
+- main 为 `459415001a7e3538e9496eeb90b8ee75a7378f14`；PR #2、#4 已合并。PR #5 仍 OPEN / Draft，当前旧 Base 为 `fix/issue-1-zamak-build`（`11b0b9444cd94f0026b855abe3849a06106426f2`）。其 P2A 集成 Merge Commit `4996c83103c72484f20a435118711cddc0aea244` 已推送到 `docs/issue-3-p2a-ui-spec`，Tree 为 `3afdf06d4dd3e1375ba7864d78f9572229950cca`；按序双亲是原 PR #5 Head `d89d74fde433da1863b4de0223f974c824fb590e`、main `459415001a7e3538e9496eeb90b8ee75a7378f14`。
+- 此快照记录的是 PR #5 改 Base 前状态，不能当作改 Base 后的当前目标。PR #6 仍 OPEN / Draft，Head `911a3d0b99b05f15bd0109dca475b0b5174e7888`，以 PR #5 分支为 Base；GitHub 当前报告 `mergeable=false`，需单独解决与复审。PR #7 仍 OPEN / Draft，Base 为 PR #6，Head `b7ea31e6aea121b0b606866704f52ac0ddfe8be8`。#5/#6/#7 均未合并。
+- P2B/P2C 生产 UI、Windows 原生采集与视觉比较仍来自未合并的 #6/#7 分支，不代表当前 main；P2C-4R1 几何为 184/184 PASS，最大偏差 1.5 px；整页 1:1 NOT PASS，Wayland/Hyprland 真实输入 NOT RUN，托盘及清理确认/结果受限。
+- 12 项简中来源差异仍为 `DECISION_REQUIRED`；未批准文案改动。
+- 本地模拟集成的原始历史和来源 SHA 保留在下方及 `memory/SESSION_LOG.md`；该历史条目描述的是当时的本地模拟，不再代表 PR #5 当前远端状态。
+- 已推送集成树的本地验证记录：治理 29 项、C/Python 安全测试 3 项、Shell 语法、根项目 Zamak 0.2.0 check/test（5/5）/build、独立探针 check/test（12/12）/build、`git diff --check` 与敏感内容审计均 PASS。探针源码 SHA-256 为 `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`。这些结果来自改 Base 前的 `4996c831…`。
+
+
+## 历史验收记录：PR #4 main Base 迁移（2026-10-27）
+> 本记录描述 #4 合并前的 Base/CI 验收；当前合并状态以文件顶部快照为准。
+
+- 所有者授权后，仅将 PR #4 base 从 `fix/issue-1-zamak-build` 调整为 `main`；没有改 main、rebase、merge、标记 Ready 或处理 PR #5/#6/#7。PR 保持 OPEN / Draft。
+- 为保证 Base 编辑触发检查，提交 `ada1d82ef57ab76277dd6b088999e577e4f3a834`，在 `.github/workflows/p2a-r4-isolated-gui.yml` 显式加入 `pull_request.edited`；发现 `test.yml` 仍使用默认活动类型后，提交 `0067b97c6a9a3763af62e1a6990db413bc198820` 为 build-and-test 也加入 `edited`，并借真实 `synchronize` 事件取得最终 head 的完整 PR 检查。
+- 在 `0067b97c6a9a3763af62e1a6990db413bc198820` 上，PR Base 为 `main` SHA `86169a1c4c1da0150ff3495290ae165b8c80d49a`；GitHub 为 PR 合成 checkout `3d8927eac872b791ac70e08e2ae182876c56dfca`。main-base GUI run [40501262596](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40501262596) 的 Weston 与 Xvfb job 均 PASS；build run [40501262352](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40501262352) PASS。治理、shell、C 安全、Zamak 5 项单测和 Arch 原生构建均执行通过；探针 check/test/build 通过，12/12 测试通过。
+- Weston、Xvfb APT update/install 均有诊断记录且 `apt_exit_code=0`。Xvfb APT install 约 17 分钟后成功，尚无证据确认更深层原因；步骤设置 40 分钟时限。Alt+F4 触发 `CI_WINDOW_CLOSE` 与 `CI_APP_RETURNED`，两客户端退出码均为 0；Xvfb hover/press 与 press/release ROI 差各 8004 像素，语言切换差 4697，返回英文后差 0。
+- 本次 Wayland artifact ID `12733767416`，GitHub digest/独立 ZIP SHA-256 `cf6b5fcd1740df07996fa3756f431788d5f086241d3ba6f95c7e155f6c21dab9`；X11 artifact ID `12734377907`，GitHub digest/独立 ZIP SHA-256 `d9aa083317660cba7c29212fb6ebd1d62ac8199f1d1197bc54d7743fd3bb1b7f`。两包中的探针二进制 SHA-256 均为 `9f7cb6db085fc3b247a62203b2e7f60d994620639c7dc5d51997c6edd9204ce6`，源文件哈希核验通过。
+- 当前 PR #4 改动仍是隔离探针、报告/记忆及两个 CI 工作流；没有生产 UI 或特权功能改动。一个 inline review thread 仍未解决，内容是确保 Base 编辑触发检查；本轮已通过显式 `edited` 和 main-base PR CI 提供证据，留待 ChatGPT 正式复审。
+- 本记录对应已完整验收的 `0067b97…`。短期记忆随后单独提交时，必须对新 HEAD 重新运行 CI；不得将上述成功结果冒称为该后续 HEAD 的检查。
+
+
+## 历史快照：P2A-R7 规格修正及 P2B-1 开发（2026-10-25）
+> 以下内容是 2026-10-25 的规格/开发阶段记录；其中 PR 状态与截图缺口不代表当前状态。
+
+### 开工核验与纠正
+- PR #2、PR #4、PR #5 均为 OPEN / Draft；PR #5 head `6b3862b0e6d105f42dbf8d2d6c679cdfb182ad16`，base `11b0b9444cd94f0026b855abe3849a06106426f2`；PR #4 最终 head `1bca068d4efc27b04aa74a9111cd65cb5cd9bfd1`。没有合并任何 PR，未修改 main、P1 或 PR #4。
+- PR #4 最终 GUI PR Actions `40192531809`、build PR Actions `40192531948` 已在规格文档中刷新；同 SHA push runs 为 `40192528601`、`40192528611`。
+- 尺寸约束更正：`IDD_MAIN=224×214 DLU` 是主窗模板；每个 `IDD_SETTINGS_* =260×168 DLU` 是设置子页面模板，不能当作含导航、底部按钮和边框的完整设置窗口尺寸。P2B 可开发参数集中、明确未校准的紧凑候选，真实 Windows 像素验收独立保持 BLOCKED。
+
+### 本轮开发状态
+- 在规格 PR 分支更新了最终 CI 证据、DLU 页面/外框说明及 P2B 候选与最终像素验收的门槛区分。
+- P2B-1 将从修正规格分支新建独立功能分支，实现生产 `src/main.zm` UI；PR #4 的 12 项探针测试保持原样。最终构建、隔离生产 GUI CI、截图哈希和各控件状态待实施后记录。
+- 不在主机启动 GUI，不连接活动 Hyprland IPC，不执行清理、Polkit、Swap 或 ZRAM 操作。Windows 原版真实截图、DLU 实测换算及 2 px 对照仍 BLOCKED / NOT RUN。
+
+## 历史记录：P2B-2 原版主窗口结构与数据可靠性修复（2026-10-25）
+
+- 按用户任务核对 PR #6 最新 ChatGPT Review 与 3 条行内评论。PR #6 保持 OPEN / Draft；base `docs/issue-3-p2a-ui-spec` SHA `d89d74fde433da1863b4de0223f974c824fb590e`。修复后代码 HEAD `e4fccb6293c698015c8f4105947669bfdc4693d6` 与远端一致；未修改或合并 main、PR #2/#4/#5。
+- 生产主窗口改回三个纵向分组，每组各自显示 Usage、Available、Total available 标签和值；简体中文 Pagefile/Swap 标题为“交换空间”。System working set 保持 `—`，说明放在状态区。DLU/控件/弹窗几何集中于 `src/ui_geometry.zm`，仍为 `PROVISIONAL`，不是 Windows 实测像素目标。
+- 菜单弹窗矩形按 Canvas 视口翻转/约束，根菜单、英语/简中语言子菜单和清理菜单均有 `fits=true` 日志。必需 meminfo 字段缺失、非法、负数或关系不一致时采样失败；真实 SwapTotal=0 有效；失败会清空旧值并请求重绘。保留/新增 Zamak parser 与几何测试，13/13。
+- 精确 HEAD `e4fccb6...` 的 GitHub Actions：生产 GUI run [40208121223](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40208121223) 两项作业 Xvfb/XTEST、Weston Headless/Pixman 均 PASS；build/test run [40208121224](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40208121224) PASS。X11 artifact `12604402691`，Wayland artifact `12604102361`。源码、二进制、截图 SHA-256 和精确映射记录在 `docs/P2B-1_PRODUCTION_UI_REPORT.md`。
+- Xvfb 中实际生产窗口为 337×369，Canvas 313×345，scale 1；英语、简中三组布局及各菜单通过，边界都在 Canvas 内；鼠标、键盘、Esc 焦点恢复、WM close 通过，进程退出码 0。采样失败注入使旧值失效并显示 em dash；清理按钮和选项记录 `action=none`，未触发特权调用。
+- Weston 私有 Headless/Pixman socket 下生产客户端连接、绘制、读取真实 `/proc/meminfo`、从 `app.run` 返回并以 0 退出。仍保留 1 条 `gdk_seat_get_keyboard` critical、无 `wl_seat` 广播、受控清理时 compositor layer BUG；因果未确定。未操作活动 Hyprland/桌面，未在本机启动 GUI。
+- 本轮既有本机验证结果：项目检查 29 项、Python/C 单测 3 项、shell 语法、Zamak 0.2.0 check、test 13/13、build、Arch build、`git diff --check` PASS。没有执行清理/Polkit/内核写入、Swap/ZRAM 修改或 root GUI。
+- Windows 3.5.2 原生截图、真实字体/DPI DLU 换算和 2 px overlay 继续 `BLOCKED / NOT RUN`。设置页、托盘等不在本轮实现。最新 Linux 英文/中文实际生产截图与来源 SHA 记录在测试报告；尚无原生 Windows 截图，不能宣称像素级或 1:1 验收。
+
+## 历史记录：P2B-1 生产主窗口候选与 CI 复测（2026-10-25）
+
+- PR #5 的 R7 规格修正 head `d89d74fde433da1863b4de0223f974c824fb590e` 已核对，仍 OPEN / Draft，CI 2/2 PASS；正式 `IDD_MAIN=224×214 DLU` 为主窗口模板，每个 `IDD_SETTINGS_* =260×168 DLU` 是子页模板。R6 Actions `40192531809` / `40192531948` 与对应 push runs `40192528601` / `40192528611` 已记录。没有合并 PR #2/#4/#5。
+- P2B 独立分支 `feat/issue-3-p2b-main-window` 从 PR #5 修正规格分支派生；PR #6 OPEN / Draft，base 为 `docs/issue-3-p2a-ui-spec`。生产代码 head `a6df90389a69fc9cad12272c2daa2f273c834385` 通过 PR GUI run `40199653180`、build-and-test run `40199653440`；push GUI/build runs `40199649320` / `40199649284` 也通过。远端分支 SHA 已核对。
+- 生产 `src/main.zm` 以真实 `/proc/meminfo` 显示 RAM/Swap，System working set 显示不可用；英文/简中独立切换；清理按钮和八项 Windows 清理选择全部禁用，不触发 Polkit 或内核写操作。DLU 转换参数集中在 `src/ui_geometry.zm`，仍为未校准估算。
+- Xvfb/XTEST 实测正式窗口：top-level 337×369、Canvas 313×345，scale 1；点击语言菜单、split button、禁用区域、Tab/方向键/Enter/Escape 与 Alt+F4 close 均通过，退出码 0。实际截图及 SHA-256 在 `docs/P2B-1_PRODUCTION_UI_REPORT.md` 和 artifact `12601156413`。
+- Weston 13.0.0 Headless/Pixman 私有 Wayland socket 下正式客户端连接、绘制、读 meminfo、退出码 0；不测试 Wayland 输入。诊断保留：一次 `gdk_seat_get_keyboard` critical、`wl_seat` 未公告；Weston SIGTERM 清理日志含 `BUG: finalizing a layer with views still on it.`，尚未确认为应用故障，不隐藏日志。
+- 本机 `verify_project.py` 29 项、C 安全单测 3 项、shell syntax、Zamak 0.2.0 check/test/build（7/7）、`scripts/build-arch.sh`、`git diff --check` 均 PASS。没有在主机启动 GUI、访问活动 Hyprland IPC、操作用户桌面或执行特权清理。
+- Windows 原生 v3.5.2 截图、真实字体/DPI DLU 校准、配对 overlay/2 px 验收仍 BLOCKED / NOT RUN；Hyprland 鼠标/键盘、HiDPI、设置页与托盘未实现。PR #4 保留独立 12/12 探针测试，未并入 PR #6。
+
+## 历史记录：P2A-R6 规格入库与隔离 GUI CI（2026-10-25）
+
+## 本轮基线与结果
+- 文档分支 `docs/issue-3-p2a-ui-spec` 独立基于 P1 `11b0b9444cd94f0026b855abe3849a06106426f2`，不包含 PR #4 测试代码；已创建 [Draft PR #5](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/5)，base `fix/issue-1-zamak-build`，引用 Issue #3。PR 创建时 head `b94731b9a9bc52a4834358f9f71fcf86a2033925`；本次最后的记忆同步提交会推进 head，最终 SHA 以 PR 远端核验为准。
+- PR #2 仍 OPEN / Draft，head `11b0b9444cd94f0026b855abe3849a06106426f2`；PR #4 仍 OPEN / Draft，base `fix/issue-1-zamak-build`，最终本轮 head `e2d3c5e4481e9494472913f41636580369038cd8`，远端 SHA 已核对一致。
+- R6 GUI Actions push [40191454446](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191454446) 与 PR [40191456330](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191456330) 均 PASS；build-and-test push [40191454361](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191454361) 与 PR [40191456339](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191456339) 均 PASS。Artifacts 已下载核验；含 X11/Wayland 日志、PNG、协议/几何状态和 SHA 清单。
+- 9 项既有 Zamak 事件路由测试函数原样保留，新增 3 项紧凑几何/双语用例；Zamak 0.2.0 共 12/12 PASS。探针源码 SHA-256：`d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`。
+- Xvfb + Openbox 下实际 XTEST 验证 hover/pressed/release、按钮及箭头命中、菜单、Tab/Enter/Escape、双语和 resize；同按钮 ROI hover→pressed、pressed→release 差异均为 8004 像素。WM close 通过 Alt+F4 传递 WM_DELETE，记录 `CI_WINDOW_CLOSE`、`CI_APP_RETURNED`、退出码 0 且窗口消失。`xdotool windowclose` 实际用 `XDestroyWindow` 销毁 X 窗口，不作为 WM close 证据。
+- Weston Headless/Pixman Wayland socket、312×324 Canvas 绘制、受控退出及进程退出码 0 均 PASS。每个运行记录一次 `gdk_seat_get_keyboard` critical，未公告 `wl_seat`；两者相符但因果未证实，未隐藏 GTK 诊断。
+
+## 文档与尺寸约束
+- 已整理 P2A 源码规格、互动矩阵、Linux 能力映射、版本差异、可行性及真实 Windows 截图采集清单；官方基准固定 `v.3.5.2` / `2f5c55d15f69a2c88859e036b16c6f4c971e1968`。
+- 新增明确尺寸规则：主对话框 224×214 DLU、五个设置页模板各 260×168 DLU；生产 GUI 必须保持官方紧凑比例，不得放大。R5/R6 336×348 顶层、312×324 Canvas 仅为 96-DPI 估算的 CI 探针尺寸，不是 Windows 测量或产品目标。
+- 官方 Windows 原生截图及真实 DLU→物理像素换算仍 BLOCKED；overlay/diff/2px 结果 NOT RUN。336×348 top-level / 312×324 Canvas 仅为 CI 探针尺寸。没有新增或公开私人截图/路径。
+
+## 本机只读/非 GUI 验证
+- `python3 scripts/verify_project.py` PASS（29 项）；`python3 -m unittest discover -s tests -v` PASS（3 项 C 安全测试）。
+- 所有 `scripts/*.sh` 语法检查 PASS；Zamak `0.2.0`、`zam check .`、`zam test .`（5 passed）、`zam build .`、`bash scripts/build-arch.sh`、`git diff --check` PASS。
+- 未启动 GUI/Compositor，未使用 Hyprland IPC、鼠标键盘注入或特权清理接口；未触碰 Swap/ZRAM/Polkit。
+- 规格分支更新官方 3.5.2 源码规格、资源/交互矩阵、Linux 语义、安全边界、真实 Windows 截图缺口、Zamak 技术结论及紧凑尺寸约束；长期规则写入 AGENTS/PRD/ARCHITECTURE/LONG_TERM。PR #5 创建时的源码规格 head `90d62100e840aa408e4ea99cbbd866ef2025e99e` 上，build-and-test push `40191896559` 与 PR `40191901022` 均 PASS。记忆同步提交会使 head 前进，但不改程序源码；最终 branch SHA 以远端校验为准。Windows release 截图和真实像素比较仍 BLOCKED。
+- 未启动本机 GUI 或 compositor，未访问 Hyprland IPC，未执行 Polkit、内存清理、Swap/ZRAM 操作。PR #2/#4/#5 不合并；P2B 不开始。下一步等待 PR #5 Actions 完成并交付两个 Draft PR 供复审。
+
+
+## 历史记录：P2A-R6 隔离 GUI CI 与规格提交（2026-10-25）
+
+- 规格分支 `docs/issue-3-p2a-ui-spec` 基于 P1 `11b0b9444cd94f0026b855abe3849a06106426f2`；已提交源码级规格首版 `367efce8dcdecb487595507ff7e9f275bedd96bc`，仍待更新最终 CI 记录和创建独立 Draft PR。
+- 测试分支 `test/issue-3-isolated-gui` 的 R6 验证源码 SHA `1cb7b77246275962f092fa0c0ccc27fbf982ce8b`。PR #4 为 OPEN / Draft，base P1 分支；PR #2 为 OPEN / Draft。没有改 main、P1 功能或生产 UI。
+- 保留原 9 个 Zamak 测试函数，新增 3 项紧凑几何/双语测试；Zamak 0.2.0 `check/test/build` PASS，12/12 probe tests PASS。探针 SHA `d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`。
+- X11 修正：`xdotool windowclose` 的上游实现是 `XDestroyWindow`，不发 WM_DELETE，不能用于正常 GTK 关闭验收；调用它导致异常销毁和 GTK critical。隔离 Xvfb 下启动 Openbox 后，实际通过 XTEST Alt+F4 验证 WM close：`WM_PROTOCOLS` 含 `WM_DELETE_WINDOW`，日志顺序包含 `CI_WINDOW_CLOSE`、`CI_APP_RETURNED`，退出码 0 且 X 窗口消失。Openbox 运行后 `xdotool windowquit` 尝试仍未触发回调，未将其标为通过。hover-only 与 held-press ROI、pressed 与 release ROI 像素差各为 8004。
+- R6 Push/PR CI：GUI runs [40191087455](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191087455) / [40191091618](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191091618) PASS；build runs [40191087528](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191087528) / [40191091733](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191091733) PASS。Artifacts 附有截图、ROI 差异、源码/二进制 hash、协议状态和日志。
+- Weston 13 Headless/Pixman：Wayland socket、Canvas 312×324 绘制、事件循环返回、退出码 0 PASS；没有广告 `wl_seat`，每次记录到一次 `gdk_seat_get_keyboard` critical。缺失输入 seat 是相符解释但非已证因果；没有屏蔽 GTK 诊断。
+- 文档尺寸硬约束已明示：Mem Reduct 3.5.2 主窗 224×214 DLU；五个设置页模板各 260×168 DLU。生产 GUI 必须维持原版官方紧凑尺寸，禁止放大；CI 336×348 仅为探针估值。真实 Windows 截图、DLU→物理像素实测、Hyprland 输入、HiDPI 和 2px overlay 均 BLOCKED / NOT RUN。
+- 本机非 GUI 检查：`verify_project.py` 29 项、C 测试 3 项、4 个 shell 脚本语法、Zamak 0.2.0 check、5 项项目 tests/build、Arch helper build、`git diff --check` 均 PASS。未操作本机 GUI/Hyprland IPC，未执行 Polkit、drop_caches、Swap/ZRAM 操作。
+- 下一步：更新规格分支记忆/文档，推送并创建独立 Issue #3 Draft PR；保留 PR #4 Draft，等待 ChatGPT 复审；不合并 PR #2/#4，不进入 P2B。
+- 纠正文档/诊断后的 PR #4 head `6ad0f401d2b831ee71a1387a858e7456bbe444e5` 再次通过全部 CI：GUI push/PR `40192348460` / `40192351634`，build push/PR `40192348489` / `40192351591`。Artifacts 重新上传；probe SHA 未变。本轮没有生产 UI 或特权代码改动。
+
+## 历史记录：P2A-R5 尺寸修正与隔离 GUI CI（2026-10-25）
+
+- 工作分支 `test/issue-3-isolated-gui`，P1 基线 `11b0b9444cd94f0026b855abe3849a06106426f2`；PR #2 仍 OPEN / Draft、未合并。PR #4 仍 OPEN / Draft，base 为 `fix/issue-1-zamak-build`。
+- 用户要求 GUI 按官方紧凑尺寸，不要放大。核对 Mem Reduct v.3.5.2 tag 源码 `2f5c55d15f69a2c88859e036b16c6f4c971e1968`：`IDD_MAIN` 为 224×214 Dialog Units，字体 `8 pt Ms Shell Dlg`。以 96 DPI 常见 6×13 px base-unit 估算，测试窗口请求 336×348；GTK Canvas 实测 312×324。该换算尚未在真实 Windows 上测量，也不是像素级基准。
+- 仅收紧无特权 Canvas 探针窗口、修正 GTK Tab/Enter 字符事件名称并缩短占位文案；没有改生产 UI、P1 构建链路或特权功能。9 项已有路由测试函数体保持不变。
+- 本机：`python3 scripts/verify_project.py` PASS（29 项）；C unittest PASS（3 项）；7 个 shell 脚本 `bash -n` PASS；Zamak 0.2.0 probe check/test/build PASS；9/9 probe 测试 PASS；源哈希验证和 `git diff --check` PASS。没有在本机启动 GUI、触碰活动桌面、安装依赖或执行内存/Swap/ZRAM操作。
+- GitHub：测试源 SHA `6e0a4a79d56633603a298e5e0ef6520028c71b80` 的 push run [40187178574](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40187178574) 与 PR run [40187181722](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40187181722) 均 PASS；Wayland Headless/Pixman 与 Xvfb/XTEST 两个 job 均通过，截图、版本、日志和测试记录已作为 artifact 上传。
+- 仍未完成：真实 Windows 3.5.2 截图与像素对照、Hyprland 实机输入验收、正式生产 UI 复刻。P2A 尚不可宣称正式验收；等待 ChatGPT 复审 PR #4，不进入 P2B、不合并任何 PR。
+
+---
+
+## 历史记录：P1 Zamak 0.2.0 编译与原生构建验收（2026-10-25）
+
+
+## 执行范围
+按 Issue #1 修复 Zamak 0.2.0 编译/构建问题，保留现有 GUI 与特权边界；运行本机 Arch/Omarchy 验收，准备关联 Issue 的 Draft PR。工作分支 `fix/issue-1-zamak-build`，基于 `origin/main` / `080417e153d91bf2adac756e5154311fef49333f`。未修改 main，未扩展功能。
+
+## 实际改动
+- `zam.toml`：Zamak `project.name` 从非法连字符形式改为合法标识符 `memreduct_zamak`；产品显示名、仓库名、安装命令和 helper 仍保留 `memreduct-zamak`。
+- `src/memory.zm`：将不存在的无参 `split()` 调整为 Zamak 0.2.0 支持的 `words()`，并正确传播解析错误。
+- `scripts/install-arch.sh`：按 `memreduct_zamak-<hex-hash>` 匹配 GUI 二进制，避免把 `-test-` 测试产物当作应用。
+- `scripts/verify_project.py`：将 manifest 标识符检查同步为 `memreduct_zamak`。
+
+## 本机验证证据
+环境：Omarchy 4.0.6、Hyprland 0.56.2、Wayland、GTK 3.24.52、Zamak 0.2.0。
+
+| 命令 / 验收 | 状态与实际结果 |
+|---|---|
+| `python3 scripts/verify_project.py` | PASS，29 项检查。 |
+| `python3 -m unittest discover -s tests -v` | PASS，3 项 C 安全测试。 |
+| `bash -n`，逐个检查 `scripts/*.sh` | PASS，4 个脚本。 |
+| `zam --version` | PASS，`0.2.0`。 |
+| `zam check .` | PASS，`CHECK OK memreduct_zamak`。 |
+| `zam test .` | PASS，5 passed，0 failed。 |
+| `zam build .` | PASS，输出 `build/memreduct_zamak-00ee9d44b77125b6721133332f35be3f1f9d3d518e7ab20b40d8265940928d57`。 |
+| `bash scripts/build-arch.sh` | PASS；Zamak 检查/测试/构建及 C Helper 均成功。 |
+| Helper `--dry-run` | PASS；未修改内核状态。 |
+| Hyprland GUI smoke test | PASS；普通用户 Wayland 窗口，中文/内存数据/控件/刷新可见，`xwayland=false`，正常关闭，退出码 0。未点击清理、未启用自动清理。 |
+
+安装器候选扫描只匹配 GUI 产物；之前的动态库检查未发现缺失库。未执行涉及 `/usr` 的安装/卸载；Polkit E2E、真实 `drop_caches`、Swap/ZRAM 操作均未运行。无任何真实内核清理写入。
+
+## GitHub / 下一步
+- 当前已验证 `gh` 账号为目标 `MilchstraBe-Endless10`；目标仓库仅为 `MilchstraBe-Endless10/memreduct-linux-zamak`。
+- 代码提交 `1d4654867f59154981010007288cff1fda42f457` 使用 GitHub noreply 邮箱；文档验收记录后续提交 `9b5177e992eb1c86b72643a0ae2c0cda9a570555`。记录该状态时，`git ls-remote` 与本地 HEAD 相同，工作树干净。
+- Draft PR #2：<https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/2>，base `main`，该次核验的 head 为 `9b5177e992eb1c86b72643a0ae2c0cda9a570555`，正文 `Refs #1`。PR 仍为 OPEN / Draft。
+- Actions `build-and-test` 对代码提交成功：push run [40170617141](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170617141)，pull_request run [40170634633](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170634633)。只含文档记录的后续提交也成功：push run [40170749833](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170749833)，pull_request run [40170752581](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170752581)。
+- 等待 ChatGPT 复审及用户决定是否合并；不得自动合并或进入 P2。
+
+## PR #7 P2C 分支历史快照（来源 head b7ea31e6；记录于 2026-10-27）
 
 - 开始本轮时分支与 `origin/feat/issue-3-p2c-settings-ui` 同为 `663a9d3e627ccb2d9bcb884cd708f140006f58a5`；PR #7 OPEN / Draft，base #6 `911a3d0b99b05f15bd0109dca475b0b5174e7888`。本轮待提交内容是集成报告时间/文件数更正及记忆补录，未改生产 UI、测试源码或 workflow。
 - PR #7 当前 checks 7/7 PASS。P2C run [40463959137](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40463959137) 原版采集、生产 Xvfb、比较 3/3 PASS；P2B run [40463959086](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40463959086) 最终 Xvfb/Weston 2/2 PASS。Weston 首次 attempt 因 15 秒内无有界退出标记超时，失败 artifact `12716375114` 保留；只重跑失败 job 后 artifact `12716440984` 对应成功 attempt 2，根因仍未确认、无 compositor 崩溃证据。构建 PR/push runs `40463959092` / `40463951002` PASS。Artifact IDs、digests 及视觉指标详见集成报告。
@@ -189,87 +452,9 @@
 - 本机：`verify_project.py` 33 项 PASS；Python/C 单测 3/3；shell 语法 8/8；Zamak 0.2.0 check/build PASS，test 21/21；`scripts/build-arch.sh`、`git diff --check` PASS。没有 Polkit、drop_caches、Swap/ZRAM 或 root GUI 操作。
 - Windows runner 第一次尝试 run `40261537106` / `40261541252` 在 20 分钟限制取消：资产 SHA PASS 后卡在 Chocolatey GnuPG 安装，artifact `12625127901` 只含部分 `result.txt`。移除安装、使用 Git for Windows 自带 GPG 后，run `40263501261` / `40263504561` 又因 MSYS GPG 将 `D:\...` `GNUPGHOME` 误当 MSYS 相对路径而快速 FAIL；tag 和 archive/setup SHA 均 PASS，签名验证、binary version、桌面检查、截图尚未到达。当前工作副本以 `cygpath.exe` 将 GNUPGHOME/key/setup/signature 路径转成 POSIX 格式，待新 Windows Actions 验证。真实 Windows 截图、DLU 实测、overlay/2px 和 Hyprland 输入仍 BLOCKED / NOT RUN。设置持久化/托盘/特权功能未实现或禁用。
 
-## 最近记录：P2B-2 原版主窗口结构与数据可靠性修复（2026-10-25）
+## 历史快照（2026-10-27；P3A-PRE-R1，基线 629fc3f）
+> 以下为 P3A-pre 当时状态与证据；OPEN/Draft、审批及“未实施”描述仅对应该日期，当前状态以上方 2026-10-28 快照为准。
 
-- 按用户任务核对 PR #6 最新 ChatGPT Review 与 3 条行内评论。PR #6 保持 OPEN / Draft；base `docs/issue-3-p2a-ui-spec` SHA `d89d74fde433da1863b4de0223f974c824fb590e`。修复后代码 HEAD `e4fccb6293c698015c8f4105947669bfdc4693d6` 与远端一致；未修改或合并 main、PR #2/#4/#5。
-- 生产主窗口改回三个纵向分组，每组各自显示 Usage、Available、Total available 标签和值；简体中文 Pagefile/Swap 标题为“交换空间”。System working set 保持 `—`，说明放在状态区。DLU/控件/弹窗几何集中于 `src/ui_geometry.zm`，仍为 `PROVISIONAL`，不是 Windows 实测像素目标。
-- 菜单弹窗矩形按 Canvas 视口翻转/约束，根菜单、英语/简中语言子菜单和清理菜单均有 `fits=true` 日志。必需 meminfo 字段缺失、非法、负数或关系不一致时采样失败；真实 SwapTotal=0 有效；失败会清空旧值并请求重绘。保留/新增 Zamak parser 与几何测试，13/13。
-- 精确 HEAD `e4fccb6...` 的 GitHub Actions：生产 GUI run [40208121223](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40208121223) 两项作业 Xvfb/XTEST、Weston Headless/Pixman 均 PASS；build/test run [40208121224](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40208121224) PASS。X11 artifact `12604402691`，Wayland artifact `12604102361`。源码、二进制、截图 SHA-256 和精确映射记录在 `docs/P2B-1_PRODUCTION_UI_REPORT.md`。
-- Xvfb 中实际生产窗口为 337×369，Canvas 313×345，scale 1；英语、简中三组布局及各菜单通过，边界都在 Canvas 内；鼠标、键盘、Esc 焦点恢复、WM close 通过，进程退出码 0。采样失败注入使旧值失效并显示 em dash；清理按钮和选项记录 `action=none`，未触发特权调用。
-- Weston 私有 Headless/Pixman socket 下生产客户端连接、绘制、读取真实 `/proc/meminfo`、从 `app.run` 返回并以 0 退出。仍保留 1 条 `gdk_seat_get_keyboard` critical、无 `wl_seat` 广播、受控清理时 compositor layer BUG；因果未确定。未操作活动 Hyprland/桌面，未在本机启动 GUI。
-- 本轮既有本机验证结果：项目检查 29 项、Python/C 单测 3 项、shell 语法、Zamak 0.2.0 check、test 13/13、build、Arch build、`git diff --check` PASS。没有执行清理/Polkit/内核写入、Swap/ZRAM 修改或 root GUI。
-- Windows 3.5.2 原生截图、真实字体/DPI DLU 换算和 2 px overlay 继续 `BLOCKED / NOT RUN`。设置页、托盘等不在本轮实现。最新 Linux 英文/中文实际生产截图与来源 SHA 记录在测试报告；尚无原生 Windows 截图，不能宣称像素级或 1:1 验收。
-
-## 历史记录：P2B-1 生产主窗口候选与 CI 复测（2026-10-25）
-
-- PR #5 的 R7 规格修正 head `d89d74fde433da1863b4de0223f974c824fb590e` 已核对，仍 OPEN / Draft，CI 2/2 PASS；正式 `IDD_MAIN=224×214 DLU` 为主窗口模板，每个 `IDD_SETTINGS_* =260×168 DLU` 是子页模板。R6 Actions `40192531809` / `40192531948` 与对应 push runs `40192528601` / `40192528611` 已记录。没有合并 PR #2/#4/#5。
-- P2B 独立分支 `feat/issue-3-p2b-main-window` 从 PR #5 修正规格分支派生；PR #6 OPEN / Draft，base 为 `docs/issue-3-p2a-ui-spec`。生产代码 head `a6df90389a69fc9cad12272c2daa2f273c834385` 通过 PR GUI run `40199653180`、build-and-test run `40199653440`；push GUI/build runs `40199649320` / `40199649284` 也通过。远端分支 SHA 已核对。
-- 生产 `src/main.zm` 以真实 `/proc/meminfo` 显示 RAM/Swap，System working set 显示不可用；英文/简中独立切换；清理按钮和八项 Windows 清理选择全部禁用，不触发 Polkit 或内核写操作。DLU 转换参数集中在 `src/ui_geometry.zm`，仍为未校准估算。
-- Xvfb/XTEST 实测正式窗口：top-level 337×369、Canvas 313×345，scale 1；点击语言菜单、split button、禁用区域、Tab/方向键/Enter/Escape 与 Alt+F4 close 均通过，退出码 0。实际截图及 SHA-256 在 `docs/P2B-1_PRODUCTION_UI_REPORT.md` 和 artifact `12601156413`。
-- Weston 13.0.0 Headless/Pixman 私有 Wayland socket 下正式客户端连接、绘制、读 meminfo、退出码 0；不测试 Wayland 输入。诊断保留：一次 `gdk_seat_get_keyboard` critical、`wl_seat` 未公告；Weston SIGTERM 清理日志含 `BUG: finalizing a layer with views still on it.`，尚未确认为应用故障，不隐藏日志。
-- 本机 `verify_project.py` 29 项、C 安全单测 3 项、shell syntax、Zamak 0.2.0 check/test/build（7/7）、`scripts/build-arch.sh`、`git diff --check` 均 PASS。没有在主机启动 GUI、访问活动 Hyprland IPC、操作用户桌面或执行特权清理。
-- Windows 原生 v3.5.2 截图、真实字体/DPI DLU 校准、配对 overlay/2 px 验收仍 BLOCKED / NOT RUN；Hyprland 鼠标/键盘、HiDPI、设置页与托盘未实现。PR #4 保留独立 12/12 探针测试，未并入 PR #6。
-
-## 历史记录：P2A-R6 规格入库与隔离 GUI CI（2026-10-25）
-
-## 本轮基线与结果
-- 文档分支 `docs/issue-3-p2a-ui-spec` 独立基于 P1 `11b0b9444cd94f0026b855abe3849a06106426f2`，不包含 PR #4 测试代码；已创建 [Draft PR #5](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/5)，base `fix/issue-1-zamak-build`，引用 Issue #3。PR 创建时 head `b94731b9a9bc52a4834358f9f71fcf86a2033925`；本次最后的记忆同步提交会推进 head，最终 SHA 以 PR 远端核验为准。
-- PR #2 仍 OPEN / Draft，head `11b0b9444cd94f0026b855abe3849a06106426f2`；PR #4 仍 OPEN / Draft，base `fix/issue-1-zamak-build`，最终本轮 head `e2d3c5e4481e9494472913f41636580369038cd8`，远端 SHA 已核对一致。
-- R6 GUI Actions push [40191454446](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191454446) 与 PR [40191456330](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191456330) 均 PASS；build-and-test push [40191454361](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191454361) 与 PR [40191456339](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40191456339) 均 PASS。Artifacts 已下载核验；含 X11/Wayland 日志、PNG、协议/几何状态和 SHA 清单。
-- 9 项既有 Zamak 事件路由测试函数原样保留，新增 3 项紧凑几何/双语用例；Zamak 0.2.0 共 12/12 PASS。探针源码 SHA-256：`d3487e4c9a51c2a0cea6ac25f1e58e19f2d435028cef872e3827d145b96f05a3`。
-- Xvfb + Openbox 下实际 XTEST 验证 hover/pressed/release、按钮及箭头命中、菜单、Tab/Enter/Escape、双语和 resize；同按钮 ROI hover→pressed、pressed→release 差异均为 8004 像素。WM close 通过 Alt+F4 传递 WM_DELETE，记录 `CI_WINDOW_CLOSE`、`CI_APP_RETURNED`、退出码 0 且窗口消失。`xdotool windowclose` 实际用 `XDestroyWindow` 销毁 X 窗口，不作为 WM close 证据。
-- Weston Headless/Pixman Wayland socket、312×324 Canvas 绘制、受控退出及进程退出码 0 均 PASS。每个运行记录一次 `gdk_seat_get_keyboard` critical，未公告 `wl_seat`；两者相符但因果未证实，未隐藏 GTK 诊断。
-
-## 文档与尺寸约束
-- 已整理 P2A 源码规格、互动矩阵、Linux 能力映射、版本差异、可行性及真实 Windows 截图采集清单；官方基准固定 `v.3.5.2` / `2f5c55d15f69a2c88859e036b16c6f4c971e1968`。
-- 新增明确尺寸规则：主对话框 224×214 DLU、五个设置页模板各 260×168 DLU；生产 GUI 必须保持官方紧凑比例，不得放大。R5/R6 336×348 顶层、312×324 Canvas 仅为 96-DPI 估算的 CI 探针尺寸，不是 Windows 测量或产品目标。
-- 官方 Windows 原生截图及真实 DLU→物理像素换算仍 BLOCKED；overlay/diff/2px 结果 NOT RUN。336×348 top-level / 312×324 Canvas 仅为 CI 探针尺寸。没有新增或公开私人截图/路径。
-
-## 本机只读/非 GUI 验证
-- `python3 scripts/verify_project.py` PASS（29 项）；`python3 -m unittest discover -s tests -v` PASS（3 项 C 安全测试）。
-- 所有 `scripts/*.sh` 语法检查 PASS；Zamak `0.2.0`、`zam check .`、`zam test .`（5 passed）、`zam build .`、`bash scripts/build-arch.sh`、`git diff --check` PASS。
-- 未启动 GUI/Compositor，未使用 Hyprland IPC、鼠标键盘注入或特权清理接口；未触碰 Swap/ZRAM/Polkit。
-- 规格分支更新官方 3.5.2 源码规格、资源/交互矩阵、Linux 语义、安全边界、真实 Windows 截图缺口、Zamak 技术结论及紧凑尺寸约束；长期规则写入 AGENTS/PRD/ARCHITECTURE/LONG_TERM。PR #5 创建时的源码规格 head `90d62100e840aa408e4ea99cbbd866ef2025e99e` 上，build-and-test push `40191896559` 与 PR `40191901022` 均 PASS。记忆同步提交会使 head 前进，但不改程序源码；最终 branch SHA 以远端校验为准。Windows release 截图和真实像素比较仍 BLOCKED。
-- 未启动本机 GUI 或 compositor，未访问 Hyprland IPC，未执行 Polkit、内存清理、Swap/ZRAM 操作。PR #2/#4/#5 不合并；P2B 不开始。下一步等待 PR #5 Actions 完成并交付两个 Draft PR 供复审。
-
-日期：2026-10-25；任务：P1 Zamak 0.2.0 编译与原生构建验收。
-
-## 执行范围
-按 Issue #1 修复 Zamak 0.2.0 编译/构建问题，保留现有 GUI 与特权边界；运行本机 Arch/Omarchy 验收，准备关联 Issue 的 Draft PR。工作分支 `fix/issue-1-zamak-build`，基于 `origin/main` / `080417e153d91bf2adac756e5154311fef49333f`。未修改 main，未扩展功能。
-
-## 实际改动
-- `zam.toml`：Zamak `project.name` 从非法连字符形式改为合法标识符 `memreduct_zamak`；产品显示名、仓库名、安装命令和 helper 仍保留 `memreduct-zamak`。
-- `src/memory.zm`：将不存在的无参 `split()` 调整为 Zamak 0.2.0 支持的 `words()`，并正确传播解析错误。
-- `scripts/install-arch.sh`：按 `memreduct_zamak-<hex-hash>` 匹配 GUI 二进制，避免把 `-test-` 测试产物当作应用。
-- `scripts/verify_project.py`：将 manifest 标识符检查同步为 `memreduct_zamak`。
-
-## 本机验证证据
-环境：Omarchy 4.0.6、Hyprland 0.56.2、Wayland、GTK 3.24.52、Zamak 0.2.0。
-
-| 命令 / 验收 | 状态与实际结果 |
-|---|---|
-| `python3 scripts/verify_project.py` | PASS，29 项检查。 |
-| `python3 -m unittest discover -s tests -v` | PASS，3 项 C 安全测试。 |
-| `bash -n`，逐个检查 `scripts/*.sh` | PASS，4 个脚本。 |
-| `zam --version` | PASS，`0.2.0`。 |
-| `zam check .` | PASS，`CHECK OK memreduct_zamak`。 |
-| `zam test .` | PASS，5 passed，0 failed。 |
-| `zam build .` | PASS，输出 `build/memreduct_zamak-00ee9d44b77125b6721133332f35be3f1f9d3d518e7ab20b40d8265940928d57`。 |
-| `bash scripts/build-arch.sh` | PASS；Zamak 检查/测试/构建及 C Helper 均成功。 |
-| Helper `--dry-run` | PASS；未修改内核状态。 |
-| Hyprland GUI smoke test | PASS；普通用户 Wayland 窗口，中文/内存数据/控件/刷新可见，`xwayland=false`，正常关闭，退出码 0。未点击清理、未启用自动清理。 |
-
-安装器候选扫描只匹配 GUI 产物；之前的动态库检查未发现缺失库。未执行涉及 `/usr` 的安装/卸载；Polkit E2E、真实 `drop_caches`、Swap/ZRAM 操作均未运行。无任何真实内核清理写入。
-
-## GitHub / 下一步
-- 当前已验证 `gh` 账号为目标 `MilchstraBe-Endless10`；目标仓库仅为 `MilchstraBe-Endless10/memreduct-linux-zamak`。
-- 代码提交 `1d4654867f59154981010007288cff1fda42f457` 使用 GitHub noreply 邮箱；文档验收记录后续提交 `9b5177e992eb1c86b72643a0ae2c0cda9a570555`。记录该状态时，`git ls-remote` 与本地 HEAD 相同，工作树干净。
-- Draft PR #2：<https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/2>，base `main`，该次核验的 head 为 `9b5177e992eb1c86b72643a0ae2c0cda9a570555`，正文 `Refs #1`。PR 仍为 OPEN / Draft。
-- Actions `build-and-test` 对代码提交成功：push run [40170617141](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170617141)，pull_request run [40170634633](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170634633)。只含文档记录的后续提交也成功：push run [40170749833](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170749833)，pull_request run [40170752581](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/40170752581)。
-- 等待 ChatGPT 复审及用户决定是否合并；不得自动合并或进入 P2。
-
-
-## P3A-PRE-R1 当前进度（2026-10-27；基线 629fc3f）
 - 远端 fetch 后本地/远端 P2C 分支一致 `629fc3f88ee91d0cc3582d6be1789991fc3f72b6`，工作树开始时干净；未切换分支、未合并、未改 base/main。
 - 核对 ChatGPT review `5663699910` 和三个新 ADR 线程：`4386187875`（rename 后 fsync 状态）、`4386187883`（损坏配置保存）、`4386187887`（路径/锁/权限）。ADR 保持 PROPOSED，修订详见 `docs/ADR/0004-user-preferences-persistence.md`。
 - 当前 exact baseline PR #7 checks 7/7：P2C `40465893251`、P2B `40465893241`、build PR `40465893268`；P2B push build `40465886984` 也通过。证据检查 artifact `12717146938` digest `sha256:d9c99dcaa330aa76c25be8ef60332ad61cb082e5a951fd3ca153369ff9f8bfd5`，client.log SHA-256 `39ef3d24f255df6cd3ccbdd90fd7cf280105933ea130a8351aeccc84c06d08c2`。该 Xvfb 日志含失败注入、立即 redraw 请求和 em-dash 状态标记。

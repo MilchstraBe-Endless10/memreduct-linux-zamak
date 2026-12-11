@@ -4,7 +4,11 @@
 
 状态含义：NATIVE=Linux 上实现原生相同动作；EQUIVALENT=语义受限的 Linux 等价；UNSUPPORTED=没有安全/准确的 Linux 等价；NOT_IMPLEMENTED=可评估但项目当前未实现。状态描述当前 Linux 项目，不代表上游 Windows 功能状态。
 
-P2C-4 的隔离 Xvfb/XTEST 套件覆盖四个主菜单、双语文案、View 语言子菜单、Escape/方向键/Enter、菜单分隔槽、勾选及快捷键显示；深色截图分别记录 GTK Adwaita:light 与应用自己的 Canvas 暗色调色板，不更改桌面主题。当前已复审 PR #7 HEAD 为 `556a727c100aad4af1a25c48c10513c4dd42c5c7`；生产 UI checkpoint `6502342489e1e0a6dfc1877f826f89cab1ed0a9b` 未改；图形测试/采集/比较源码 checkpoint 为 `37d07453d60c4d1046f5aad6577c9425c271180a`。当前 P2C run `40456081269` 3/3、P2B run `40456081264` 2/2、PR build `40456081238` 与 push build `40456075786` 均成功。Artifacts：P2C Windows/Linux/compare `12711754557` / `12712308137` / `12712685811`，P2B X11/Weston `12712327547` / `12712332463`；当前 digest 与 manifest 状态见 [P2C-4 报告](P2C-4_FONT_THEME_MENU_REPORT.md)。P2B 重复五页设置 step 按条件跳过，由同 SHA P2C Xvfb job 完整执行；当前 artifacts 核验 Windows PNG 81/81、visual 83/83、Linux PNG 44/44、dark 155/155。184/184 几何、36/36 raster、10/10 导航、102/102 树线 PASS；2/2 中间滚动是 compare-only，不作完整几何 PASS。四个独立 Windows 3.5.2 进程的 20/20 页面语义状态通过，未复现简中混合亮暗；深色 changed-pixel 5.4004%–12.6625%，全页 1:1 仍 NOT PASS。Weston 13 Headless/Pixman 客户端生命周期退出码 0，但保留 GDK seat critical、未广播 wl_seat 与 SIGTERM teardown layer BUG；Wayland 输入 NOT RUN，诊断根因未证实。12 项中文来源差异继续 `DECISION_REQUIRED`。
+P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd42c5c7`，生产 UI checkpoint `6502342489e1e0a6dfc1877f826f89cab1ed0a9b`，图形测试/采集/比较源码 checkpoint `37d07453d60c4d1046f5aad6577c9425c271180a`。该阶段隔离 Xvfb/XTEST 覆盖四个主菜单、双语文案、View 语言子菜单、Escape/方向键/Enter、菜单分隔槽、勾选及快捷键显示；深色截图分别记录 GTK Adwaita:light 与应用 Canvas 暗色调色板，不更改桌面主题。历史 P2C run `40456081269` 3/3、P2B run `40456081264` 2/2、PR build `40456081238` 与 push build `40456075786` 均成功；对应 artifacts 与 digest 见 [P2C-4 报告](P2C-4_FONT_THEME_MENU_REPORT.md)。P2B 重复五页设置 step 按条件跳过，由同 SHA P2C Xvfb job 覆盖；当时 artifacts 核验 Windows PNG 81/81、visual 83/83、Linux PNG 44/44、dark 155/155。184/184 几何、36/36 raster、10/10 导航、102/102 树线 PASS；2/2 中间滚动为 compare-only，不作完整几何 PASS。四个独立 Windows 3.5.2 进程的 20/20 页面语义状态通过，未复现简中混合亮暗；深色 changed-pixel 5.4004%–12.6625%，全页 1:1 仍 NOT PASS。Weston 13 Headless/Pixman 客户端生命周期退出码 0，但保留 GDK seat critical、未广播 wl_seat 与 SIGTERM teardown layer BUG；Wayland 输入 NOT RUN，诊断根因未证实。12 项中文来源差异继续 `DECISION_REQUIRED`。
+
+当前远端 PR #7 为 OPEN / Draft、Base=`main`、HEAD=`019a7f1e0755570c2c3a0b1202a6c764540f14e2`；该 SHA 的 main-base Build/P2A/P2B/P2C 共 8/8 Jobs PASS。2026-10-28 本地未推送修正仍在独立候选工作树，尚无对应 GitHub CI。该候选的真实 Wayland 有界截图日志显示 GTK scale factor 1、主窗 client 337×369 / Canvas 325×357、设置窗 client 558×335；`GDK_SCALE=1` 与 `2` 均产生同一 GTK factor 和尺寸。该发现没有证明 compositor 外框尺寸，也不替代物理鼠标/键盘验收。
+
+2026-10-28 R6 本地候选在主窗首次显示时不再绘制虚假的 `File` 键盘焦点框；Tab 首次导航仍将焦点移至 File，方向键/Enter 从无焦点状态仍能打开 File。新增 Zamak 回归断言并通过 `zam test` 41/41。官方 Windows 与 Linux 主窗截图均为 337×369、语言 English、亮色、第三组被选中；原始像素差异 20.943604% 仅作参考，因为内存读数是动态的、System working set 与清理按钮状态受 Linux 安全/功能边界限制，且 GTK/Pango 字体栅格不同。完整 Windows/Linux 1:1 仍 NOT PASS。R6 证据目录及 SHA-256 在 `docs/P2B-1_PRODUCTION_UI_REPORT.md` 的 R6 addendum 和 `memory/SHORT_TERM.md` 中记录。R6 代码尚未推送，故无对应 GitHub CI。
 
 ## 1. 主窗口、菜单、快捷键
 
@@ -30,9 +34,10 @@ P2C-4 的隔离 Xvfb/XTEST 套件覆盖四个主菜单、双语文案、View 语
 | IDS_DONATE=11 | About 对话框资源/链接文案 | Give thanks! / 捐赠...... | 3.5.2 的 About 命令调用共享 helper _r_show_aboutmessage；IDS_DONATE 文案存在于资源表，但其运行时使用、可见位置和链接目标须由 release 截图/实机确认 | 保留独立项目身份与上游署名；不代表 Linux 项目募捐/跳转行为已实现；无权限 | NOT_IMPLEMENTED | M-HELP-02、WIN-SHOT-ABOUT |
 | IDA_MAIN=1 | 主窗口加速键 | F1→About；F2→Settings；Alt+F4→Show/Hide | resource.rc ACCELERATORS | 本地快捷键可在窗口焦点内映射；Wayland 不授予全局热键；无权限 | NOT_IMPLEMENTED | K-01 |
 | IDA_MAIN 未列出 | 主窗口 Enter/Escape | 3.5.2 固定资源未显式列入 IDA_MAIN；所核文件无显式应用级绑定 | 不把 Win32 对话框默认行为臆测成应用处理器 | 必须通过 Windows release 实机确定；无权限 | NOT_IMPLEMENTED | K-02 |
-| IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_1=18；IDS_ITEM_1..3=21..23 | 主窗口物理内存行 | Physical memory / 物理内存；Usage / 已用；Available / 空闲；Total available / 总计 | _app_timercallback 更新 owner-draw 列表 | P1 已读取 MemTotal/MemAvailable；使用量为 total−available。指标 EQUIVALENT，但原版 3×3 列表布局仍未实现；无权限 | EQUIVALENT | M-METRIC-01、M-MAIN-01 |
-| IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_2=19；IDS_ITEM_1..3=21..23 | 主窗口 Swap 行 | Pagefile / 虚拟内存；Usage / 已用；Available / 空闲；Total available / 总计 | _app_timercallback 更新 owner-draw 列表 | P1 读取 SwapTotal/SwapFree；这是 Swap 类比而非 Windows Pagefile；原版行布局未实现；无权限 | EQUIVALENT | M-METRIC-01、M-MAIN-01 |
-| IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_3=20；IDS_ITEM_1..3=21..23 | 主窗口系统工作集行 | System working set / 系统工作集；Usage / 已用；Available / 空闲；Total available / 总计 | 3.5.2 将 system_cache 作为该组数据源；owner-draw 列表周期刷新 | Linux 没有可验证的全系统等价指标。P1 的 Cached+SReclaimable 是单独标注的缓存估计，不可冒充；无权限 | UNSUPPORTED | M-METRIC-02、M-MAIN-01 |
+| IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_1=18；IDS_ITEM_1..3=21..23 | 主窗口物理内存行 | Physical memory / 物理内存；Usage / 已用；Available / 空闲；Total available / 总计 | _app_timercallback 更新 owner-draw 列表 | P2B Canvas 已实现三组纵向布局；`/proc/meminfo` 读取 MemTotal/MemAvailable，Usage=Total−Available；百分比和容量随采样刷新。真实 Wayland Canvas 为 325×357，主窗 client 为 337×369；Windows 与 GTK 主窗仍无状态/外框对齐的 1:1 验收；无权限 | EQUIVALENT | M-METRIC-01、M-MAIN-01 |
+| IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_2=19；IDS_ITEM_1..3=21..23 | 主窗口 Swap 行 | Pagefile / 虚拟内存；Usage / 已用；Available / 空闲；Total available / 总计 | _app_timercallback 更新 owner-draw 列表 | P2B Canvas 显示 `Pagefile / Swap`（English）或 `交换空间`（简中）；来源为 SwapTotal/SwapFree，不等同 Windows Pagefile；主窗像素几何仍待校准；无权限 | EQUIVALENT | M-METRIC-01、M-MAIN-01 |
+| IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_3=20；IDS_ITEM_1..3=21..23 | 主窗口系统工作集行 | System working set / 系统工作集；Usage / 已用；Available / 空闲；Total available / 总计 | 3.5.2 将 system_cache 作为该组数据源；owner-draw 列表周期刷新 | Linux 没有可验证的全系统等价指标；P2B 保留原组标题并显示 em dash。`Cached+SReclaimable` 不冒充工作集；无权限 | UNSUPPORTED | M-METRIC-02、M-MAIN-01 |
+| IDC_LISTVIEW 的三组 header/disclosure | 默认三组展开；点击分组箭头折叠/展开 | 2026-10-28 本地修正增加三个 Canvas disclosure 箭头及状态切换；折叠组隐藏三项并压缩后续组位置。Zamak 几何单测 PASS；Xvfb 点击脚本已覆盖折叠与恢复，但本机缺 Xvfb/Openbox，更新后的 GUI 脚本尚无 GitHub CI 结果；Windows 折叠态间距仍未语义配对 | CANDIDATE / CI PENDING | M-MAIN-01 |
 | IDC_CLEAN=103 | 主窗口 split button | Clean memory / 清理内存 | 主区清理当前 mask；BCN_DROPDOWN 分派下拉；_app_memoryclean | 当前 P1 helper 的 drop_caches 枚举不是八个 Windows 区域的等价实现；特权操作需一次显式授权 | NOT_IMPLEMENTED | M-CLEAN-01、M-CLEAN-02 |
 | IDM_CLEAN_WORKINGSET=183；设置列表 IDC_REGIONS=124 第0行 | 清理选项 | Working set / 上游 3.5.2 无简体中文；Linux 建议“工作集” | _app_memoryclean→MemoryEmptyWorkingSets；WM_COMMAND | Linux 无全系统 1:1 working-set trim；不调用 drop_caches 代替；需特权的候选动作不可用 | UNSUPPORTED | M-CLEAN-03 |
 | IDM_CLEAN_SYSTEMFILECACHE=184；IDC_REGIONS 第1行 | 清理选项 | System file cache / 上游无简中；建议“系统文件缓存” | _app_memoryclean→SystemFileCacheInformationEx | drop_caches 是广义页缓存驱逐，不等价；不暗接；特权 | UNSUPPORTED | M-CLEAN-03 |
@@ -155,6 +160,17 @@ Exact-head calibration at source `06be74b740e8906e64d837d8ac77e0255bea1081` samp
 P3A-pre 仅规划 `language` (`en` / `zh-CN`) 与应用 `theme` (`light` / `dark`) 两项用户偏好；建议默认 `zh-CN + light`。配置路径、`schema=1` 格式、XDG fallback、no-follow/0600 原子写入、失败降级、Reset 事务、未知字段和多实例规则见 [ADR-0004 草案](ADR/0004-user-preferences-persistence.md)。Zamak 0.2.0 的 `std/fs` 文档未列出足以保障权限、符号链接拒绝、锁与 fsync 的接口，因此草案建议只增加无特权的窄 C 文件存储桥接。
 
 **当前实现状态仍未持久化。** 当前进程内语言/主题切换不等于设置保存；P3A 未审查、未实现。P3A 配置不得包含或启用自动清理、内存区域、helper 命令、Polkit、Swap/ZRAM 等功能。Reset 事务与四种偏好组合测试仅在设计草案中，不能记作已验收行为。
+
+## 13. P2C-R8 资源驱动设置控件状态（2026-10-30，本地源码候选）
+
+| 控件 / 资源 | 生产渲染与可操作状态 | 功能边界 | 验证情况 |
+|---|---|---|---|
+| GroupBox `Button/BS_GROUPBOX`（如 107–115） | 使用资源 DLU rect、标题宽度和 Win32 风格的一像素描边；静态，不接受 pointer hit 或键盘焦点 | 不表示分组内容可用；标题和描边仍受 Pango/GDI 栅格差异影响 | rect/state 的 Zamak 单测 PASS；历史 English/Light General ROI 改善；当前 ComboBox 箭头源码之后未取得新截图 |
+| AutoCheckbox `Button/BS_AUTOCHECKBOX`（如 116–121、133–137） | renderer 区分 disabled/normal/hover/pressed/focus/checked；焦点范围依随 caption | 所有未实现的生产设置保持 disabled、只读、不保存；CI allowlist 只允许两个进程内预览值，不改变产品默认值 | Zamak 状态与键盘/鼠标转换测试 PASS；CI 预览 PNG 不代表生产 enabled 状态；无新 XTEST 运行 |
+| Language ComboBox `IDC_LANGUAGE=123` | 支持 mouse open/select、keyboard focus、Up/Down、Home/End、PageUp/PageDown、Enter/Space、F4、Alt+Up/Down、Tab/Shift+Tab、Escape | 只切换当前进程 UI 语言；P3A 持久化仍未实现 | Zamak 交互状态测试 PASS；当前生产画面没有新的 Xvfb/Hyprland 截图 |
+| Tray action ComboBox `IDC_TRAYACTIONSC=148` / `IDC_TRAYACTIONMC=150` | 展示 disabled 状态，不开放伪造的可操作菜单 | Tray service/action 未实现 | Disabled state 的 Zamak 单测 PASS；无运行时图形验收 |
+
+本地 R8 源码提交 `3c41879d7589472fd64b7f8563268d60bc0b99bb`；没有对应 GitHub CI。Xvfb 与 Weston 当前缺少二进制；活动 Hyprland 未操作。现有 95/120 文本度量差异、12 项简中来源决策和整页 1:1 `NOT PASS` 状态不变。
 
 ## 9. P2C-3 原生视觉差异采集补充
 
