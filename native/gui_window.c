@@ -348,6 +348,9 @@ static int on_window_map_grab_focus(GtkWidget *widget, void *event, void *data)
 
 static int install_key_bridge(GtkWindow *window, const char *tag, int *installed)
 {
+    /* The tag names the toplevel only in CI logs; keep it referenced in the
+     * production build where -Werror rejects unused parameters. */
+    (void)tag;
     if (window == NULL || installed == NULL || *installed) {
         return 1;
     }
