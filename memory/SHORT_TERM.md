@@ -2,6 +2,30 @@
 
 当前阶段的短期工作记录。
 
+## 2026-12-12 Agent Team 四线研发执行（PRs #21–#25 全部 Draft）
+
+- **A 线（PR #24，9/9 CI 绿，真机验收）**：Return/Tab/Space 键注入根因修复。
+  三层根因：① GTK3 窗口 bindings 在画布无焦点时吞三键；② libui 仅按
+  `scancode=keycode-8` 解析打字机键，GDK Wayland 给原始 evdev 码（wtype 实测
+  恒 0x9）→ 查找失败不调应用回调；③ round-3 画布 handler 的 GdkEventKey
+  ABI 切片漏 state 字段（keyval 恒 0）。终修（accd575）：ABI 补 state +
+  `gtk_key_snooper_install` 拦截改写 keycode 为 scancode+8 后投递画布。
+  真机 Hyprland：Tab→CI_FOCUS value=0.0、Return→CI_KEY_ACTION Enter、
+  设置窗 Tab/Space 不再误关、零清理激活。新增 P2E Xvfb 车道
+  （p2e-return-key-focus-xvfb.sh，已登记 CI）。
+- **B 线（PR #21，CI 绿）**：ADR §3 恢复事务从“无实现”到
+  `mr_preferences_recover`（0600 备份+fsync+inode 校验+回滚）；测试 34→43；
+  批准材料 docs/P3A-ADR-0004-APPROVAL-EVIDENCE.md；Issue #8 已评论。
+- **C 线（PR #22，7/7 绿，真机验收）**：15 PASS/2 FAIL/1 BLOCKED；
+  FAIL 项（三键被吞、default-widget 风险）均被 A 线修复消除；
+  鼠标注入通道仍 BLOCKED（ydotool uinput 层失效）。Issue #3 已评论。
+- **D 线（PR #23，7/7 绿）**：feat 分支 128 提交审计——内容差异仅 3 文件，
+  收编 2 个记忆文件、排除 q16_full4.png；远端 feat 分支已推至 14a4abb。
+- **报告（PR #25）**：docs/DEVELOPMENT-EXECUTION-REPORT.md 五态汇总。
+- **工具链待办**：zam 0.2.0 C 对象缓存不追踪 #include 传递变更
+  （fresh ZAMAK_CACHE_DIR 绕过）；P2C 设置窗车道未登记 CI；wtype 长会话
+  间歇丢键未定位。合并/转 Ready/删 feat 分支均待用户批准。
+
 ## 2026-12-11 PR#7 收尾 / 真实 Hyprland P2d / Winelib 结论 / P3A 状态纠偏
 
 - **A 线（PR #7 审计）**：PR #7 与 main `85f9f4d1` 实际 diff 仅 4 文件
