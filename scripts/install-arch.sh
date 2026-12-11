@@ -8,10 +8,21 @@ cd "$root"
 candidate_gui=''
 candidate_mode=0
 preflight_only=0
+# F-07: --manifest prints exactly the absolute paths this script would write and
+# exits before anything is installed. It runs no install(1) and needs no root.
+# tests/test_install_uninstall_package.py compares that list with the shippable
+# file list, so "what the package declares" and "what the script writes" cannot
+# drift apart without a test going red.
+manifest_only=0
 usage() {
-    printf 'Usage: %s [--m0-m1-candidate ABSOLUTE_GUI_PATH | --check-m0-m1-candidate ABSOLUTE_GUI_PATH]\n' "$0" >&2
+    printf 'Usage: %s [--manifest | --m0-m1-candidate ABSOLUTE_GUI_PATH | --check-m0-m1-candidate ABSOLUTE_GUI_PATH]\n' "$0" >&2
     exit 2
 }
+if (($#)) && [[ "$1" == '--manifest' ]]; then
+    (($# == 1)) || usage
+    manifest_only=1
+    set --
+fi
 if (($#)); then
     (($# == 2)) || usage
     case "$1" in
@@ -42,13 +53,20 @@ xproc_action_id='io.github.milchstrasse_endless10.memreduct.zamak.crossproc'
 # script builds the same TUs and stages a copy into its artifact directory).
 ws_helper_source='build/memreduct-zamak-workingset-helper'
 ws_helper_target='/usr/local/bin/memreduct-zamak-workingset-helper'
+# The manifest answers "which paths would be written" and must work on a tree
+# that has not been built yet -- that is exactly when a packager reads it.
+if ((!manifest_only)); then
 [[ -f "$helper_source" ]] || { echo 'First run: bash scripts/build-arch.sh' >&2; exit 1; }
 [[ -f "$policy_source" ]] || { echo "Missing Polkit action definition: $policy_source" >&2; exit 1; }
+fi
 # The cross-process helper is optional at install time: a user who only wants
 # page-cache cleaning must still be able to install. When it is absent the GUI
 # reports "not installed" instead of failing to authorize.
 have_xproc=0
-if [[ -e "$xproc_helper_source" || -e "$xproc_policy_source" ]]; then
+# Manifest mode runs on an unbuilt tree, so the "are the files there" checks
+# above are skipped; the reachability checks that need the installed files are
+# skipped too. What remains is exactly what --manifest answers: the path list.
+if ((!manifest_only)) && [[ -e "$xproc_helper_source" || -e "$xproc_policy_source" ]]; then
     [[ -f "$xproc_helper_source" && ! -L "$xproc_helper_source" &&
        -f "$xproc_policy_source" && ! -L "$xproc_policy_source" ]] || {
         echo 'Cross-process helper and policy must both be regular, non-symlink files.' >&2
@@ -196,7 +214,7 @@ if ((have_xproc)) && ((preflight_only == 0)); then
     verify_existing_target "$ws_helper_target" '755'
 fi
 
-if ((candidate_mode == 0)); then
+if ((candidate_mode == 0)) && ((!manifest_only)); then
     mapfile -t candidates < <(find build -maxdepth 1 -type f -name 'memreduct_zamak-[0-9a-f]*' -perm /111 | sort)
     ((${#candidates[@]})) || { echo 'Zamak GUI binary not found in build/' >&2; exit 1; }
     if ((${#candidates[@]} > 1)); then
@@ -208,6 +226,30 @@ fi
 if ((preflight_only)); then
     printf 'Candidate preflight passed: profile=m0+m1-candidate pagecache_gate=enabled crossproc_gate=enabled helper_protocol=%s no_test_hooks=true install=not_run\n' \
         "$expected_xproc_protocol"
+    exit 0
+fi
+
+# --- F-07: the file list ---------------------------------------------------
+# One list, two consumers: --manifest prints it, install mode writes each entry.
+# Anything added to the installer below must be added here, and the package test
+# fails if a path is written through install(1) without being listed.
+manifest_targets() {
+    printf '%s\n' \
+        /usr/bin/memreduct-zamak \
+        /usr/libexec/memreduct-zamak-helper \
+        /usr/share/applications/memreduct-zamak.desktop \
+        /usr/share/licenses/memreduct-zamak/LICENSE \
+        /usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md \
+        /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy
+    if ((have_xproc)); then
+        printf '%s\n' \
+            "$xproc_helper_target" \
+            "$xproc_policy_target" \
+            "$ws_helper_target"
+    fi
+}
+if ((manifest_only)); then
+    manifest_targets
     exit 0
 fi
 
