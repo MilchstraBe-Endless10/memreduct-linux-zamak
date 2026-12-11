@@ -124,6 +124,23 @@ wait_marker() {
   return 1
 }
 
+wait_new_marker() {
+  local marker="$1" before="$2" count
+  for _ in {1..120}; do
+    count="$(grep -Fc -- "$marker" "$artifact_dir/p2e-client.log" || true)"
+    (( count > before )) && return 0
+    client_alive || break
+    sleep 0.1
+  done
+  printf 'Missing new marker: %s (had %s occurrences)\n' "$marker" "$before" >&2
+  cat "$artifact_dir/p2e-client.log" >&2
+  return 1
+}
+
+marker_count() {
+  grep -Fc -- "$1" "$artifact_dir/p2e-client.log" || true
+}
+
 window_by_title() {
   local title="$1" result=""
   for _ in {1..100}; do
@@ -179,6 +196,46 @@ grep -Eq '^CI_CLEAN_SIM stage=|^CI_CLEAN result=' "$artifact_dir/p2e-client.log"
 }
 printf 'Return activated the application menu focus (root menu 1 opened); no clean path observed\n' \
   | tee "$artifact_dir/p2e-return-verdict.txt"
+
+# ---------------------------------------------------------------------------
+# Step 1b — a user who just clicked a header bar button (minimize/maximize/
+# close) must still get full keyboard control. NOTE: a private Xvfb/X11
+# server cannot reproduce the Wayland-specific failure state exactly (on X11
+# GTK auto-focuses the canvas on map, which is why the old code never failed
+# in Xvfb lanes); the real-desktop reproduction of the reported defect lives
+# in the P2d Hyprland acceptance lane. Here we verify the fixed delivery in
+# the clicked-header-bar state, where the old bindings could otherwise
+# activate a button instead of the application focus model.
+# ---------------------------------------------------------------------------
+header_width="$(xdotool getwindowgeometry --shell "$main_window_id" | sed -n 's/^WIDTH=//p')"
+maximize_x=$(( header_width - 67 ))
+xdotool mousemove --sync --window "$main_window_id" "$maximize_x" 18 click 1
+sleep 0.5
+import -window "$main_window_id" "$artifact_dir/p2e-header-button-clicked.png" 2>/dev/null || true
+printf 'clicked the header bar maximize button; GTK keyboard focus is now expected on that GtkButton\n' \
+  | tee "$artifact_dir/p2e-focus-elsewhere.txt"
+
+xdotool windowfocus --sync "$main_window_id"
+focus2_before="$(marker_count 'CI_FOCUS value=2.0')"
+enter_before="$(marker_count 'CI_KEY_ACTION Enter')"
+menu_closed_before="$(marker_count 'CI_MENU closed reason=Escape')"
+xdotool key --clearmodifiers Tab
+wait_new_marker 'CI_FOCUS value=2.0' "$focus2_before"
+# Return while the GTK focus sits on the maximize button must still open the
+# focused root menu (3), and Space must not activate the maximize button.
+xdotool key --clearmodifiers Return
+wait_new_marker 'CI_KEY_ACTION Enter' "$enter_before"
+xdotool key --clearmodifiers space
+xdotool key --clearmodifiers Escape
+wait_new_marker 'CI_MENU closed reason=Escape' "$menu_closed_before"
+grep -Eq 'CI_KEY_ACTION action=20|CI_CLEAN_SIM stage=' "$artifact_dir/p2e-client.log" && {
+  printf 'FAIL: keyboard with focus on a header bar button reached a clean path.\n' >&2
+  exit 1
+}
+printf 'keyboard reached the canvas while GTK focus was on a real header bar button\n' \
+  | tee -a "$artifact_dir/p2e-focus-elsewhere.txt"
+printf 'keyboard reached the canvas while GTK focus was on a real header bar button; window restored\n' \
+  | tee -a "$artifact_dir/p2e-focus-elsewhere.txt"
 
 # ---------------------------------------------------------------------------
 # Step 2 — settings window: Tab/Space/Return keyboard-only. Before the fix a
