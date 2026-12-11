@@ -2,6 +2,31 @@
 
 当前阶段的短期工作记录。
 
+## 2026-12-11 P3A / ADR-0004 完整收尾（dev/b-p3a-adr-closure，Agent B）
+
+- 逐条对照 ADR-0004 与 native/preferences_store.c 后修复两个实际缺失项：
+  ① §3「备份并恢复默认值」此前完全未实现 —— 新增
+  `mr_preferences_recover`（随机唯一 0600 `.preferences.bak.*` 精确备份、
+  流式 ≤64 KiB、文件+目录 fsync、inode 身份校验；unsafe/unreadable/>64 KiB
+  一律 RECOVERY_REQUIRED 不触碰原件；新阶段 STAGE_BACKUP=15）；
+  ② Issue #8 验收的 v0→v1 测试 fixture 缺失 —— 新增 test-only 纯迁移函数
+  `mr_preferences_test_migrate_v0`（仅 MR_PREFERENCES_TESTING 编译，生产
+  nm -D 无该符号，loader 仍拒 schema 0）。
+- tests/test_preferences_store.py 34→43 全 PASS（新增恢复流程 7 项 +
+  v0 迁移 2 项；含损坏/未来 schema 恢复后跨进程重启验证）；全量 discover
+  681 OK（6 skipped、1 expected failure）；zam check OK / zam test 118/0 /
+  zam build OK；Xvfb 车道本机 NOT RUN（无 Xvfb，由 CI 车道覆盖）。
+- ADR-0004 新增「修订记录」小节（2026-12-11）：schema 2 演进/F-05 稀疏写、
+  恢复 API、v0 test-only 迁移、generation/digest→整快照字节比较；决策语义
+  未改，状态仍 PROPOSED。
+- 批准材料：docs/P3A-ADR-0004-APPROVAL-EVIDENCE.md（条款→实现→测试→真机
+  对照表 + 5 个待签署点：ADR 批准、默认 en+light vs 建议 zh-CN+light 待决、
+  GUI 恢复入口接线、未来 schema 二次确认文案、修订记录复审）。
+- 已知限制：恢复的 rename 后目录 fsync 失败分支无独立注入测试（与已测
+  同构逻辑共享原语，备份阶段先消耗一次性注入）；GUI 恢复入口未接线
+  （src/main.zm 由 Return 键修复线单写者占用，避免冲突）。
+- Issue #8 留进展评论，状态保持 OPEN；分支已推送 + Draft PR（base main）。
+
 ## 2026-12-11 PR#7 收尾 / 真实 Hyprland P2d / Winelib 结论 / P3A 状态纠偏
 
 - **A 线（PR #7 审计）**：PR #7 与 main `85f9f4d1` 实际 diff 仅 4 文件

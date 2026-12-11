@@ -50,7 +50,9 @@ enum mr_preferences_store_stage {
     MR_PREFERENCES_STAGE_RENAME = 11,
     MR_PREFERENCES_STAGE_DIRECTORY_FSYNC = 12,
     MR_PREFERENCES_STAGE_READBACK = 13,
-    MR_PREFERENCES_STAGE_COMPLETE = 14
+    MR_PREFERENCES_STAGE_COMPLETE = 14,
+    /* Appended for the ADR-0004 section 3 backup-and-recover entry point. */
+    MR_PREFERENCES_STAGE_BACKUP = 15
 };
 
 enum mr_preferences_store_error {
@@ -92,6 +94,17 @@ int64_t mr_preferences_set_auto_enabled(int64_t auto_enabled);
 int64_t mr_preferences_set_auto_threshold(int64_t threshold);
 int64_t mr_preferences_set_auto_cooldown_min(int64_t minutes);
 int64_t mr_preferences_reset(void);
+/* ADR-0004 section 3: explicit "back up and restore defaults" recovery.
+   Only a readable corrupt file or a future-schema file can be recovered: the
+   original bytes are first copied exactly to a random unique 0600
+   .preferences.bak.* file in the same directory (file fsync plus directory
+   fsync, at most 64 KiB), and only then is a defaults transaction attempted.
+   Unsafe objects, foreign owners, unreadable or oversized sources are refused
+   with MR_PREFERENCES_RECOVERY_REQUIRED and are never followed, chmodded,
+   renamed or deleted: they need manual handling outside the app. VALID and
+   ABSENT need no recovery and return MR_PREFERENCES_NO_CHANGE; the ordinary
+   reset above owns those states. */
+int64_t mr_preferences_recover(void);
 /* F-05: opted-in activity trace path, or  when not enabled. */
 const char *mr_auto_trace_path(void);
 int64_t mr_preferences_last_stage(void);
@@ -102,6 +115,15 @@ int64_t mr_preferences_last_rename_succeeded(void);
 int64_t mr_preferences_last_readback_status(void);
 
 #ifdef MR_PREFERENCES_TESTING
+/* Test-only synthetic schema 0 migration (ADR-0004 sections 1.3 and 6): the
+   never-shipped `locale=en|zh` / `dark=0|1` fixture format, as a pure function
+   with no path or I/O. Production builds do not compile this symbol: schema 0
+   is not a supported production format. Returns MR_PREFERENCES_COMMITTED_DURABLE
+   and writes language/theme on success, MR_PREFERENCES_INVALID_ARGUMENT and
+   touches nothing for any other input. */
+int64_t mr_preferences_test_migrate_v0(const char *locale, int64_t dark,
+                                       int64_t *language, int64_t *theme);
+
 enum mr_preferences_test_fault {
     MR_PREFERENCES_TEST_NO_FAULT = 0,
     MR_PREFERENCES_TEST_WRITE_EINTR = 1,
