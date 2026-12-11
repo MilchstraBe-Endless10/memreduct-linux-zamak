@@ -95,6 +95,9 @@ extern void gtk_widget_set_margin_end(GtkWidget *widget, int margin);
 extern void gtk_widget_set_margin_top(GtkWidget *widget, int margin);
 extern void gtk_widget_set_margin_bottom(GtkWidget *widget, int margin);
 extern void gtk_window_present(GtkWindow *window);
+extern GtkWidget *gtk_window_get_focus(GtkWindow *window);
+extern int gtk_widget_event(GtkWidget *widget, void *event);
+extern void gtk_widget_grab_focus(GtkWidget *widget);
 void gtk_window_iconify(GtkWindow *window);
 void gtk_window_deiconify(GtkWindow *window);
 void gtk_window_maximize(GtkWindow *window);
@@ -163,6 +166,9 @@ static unsigned long settings_scroll_handler_id;
 static int64_t settings_scroll_taken_x;
 static int64_t settings_scroll_taken_y;
 static double settings_scroll_smooth_remainder;
+/* Keyboard focus bridge state (see the block comment above the functions). */
+static int main_key_bridge_installed;
+static int settings_key_bridge_installed;
 
 enum {
     GDK_SCROLL_UP = 0,
@@ -264,6 +270,123 @@ static int install_settings_scroll_handler(GtkWindow *window)
         fflush(stderr);
     }
     return 1;
+}
+
+/* ---- Keyboard focus bridge (Return/Tab/Space reach the app's own focus model) ----
+ *
+ * GTK3 delivers key events to the toplevel, whose built-in bindings consume
+ * Return (activate-default), Space (activate-focus) and Tab (move-focus)
+ * whenever the libui areaWidget (the application canvas) does not hold the
+ * GTK keyboard focus. Nothing focuses the canvas on map in a real desktop
+ * session, so wtype/keyboard Return and Space never reached the application
+ * key handler (zero CI_KEY markers) and a stray Tab moved GTK focus onto the
+ * header bar close button, where Space closed the window. Xvfb lanes only
+ * passed because they click the canvas with XTEST first, and libui's
+ * button-press handler calls gtk_widget_grab_focus as a side effect.
+ *
+ * The bridge closes both holes without relaxing any application gate:
+ *   1. on window map, give the canvas the initial keyboard focus;
+ *   2. while some other widget (header bar buttons) holds the focus, deliver
+ *      key events to the canvas first, so the application's own focus model
+ *      decides what Return/Tab/Space mean. The canvas has no real GtkButton
+ *      inside it: the clean action is canvas-drawn and there is no GTK
+ *      default widget, so no GTK key path can ever activate cleaning.
+ */
+static GtkWidget *find_canvas_area(GtkWidget *widget)
+{
+    if (widget == NULL) {
+        return NULL;
+    }
+    const char *type = g_type_name_from_instance(widget);
+    if (type != NULL && strcmp(type, "areaWidget") == 0) {
+        return widget;
+    }
+    if (g_type_check_instance_is_a(widget, gtk_container_get_type())) {
+        GList *children = gtk_container_get_children((GtkContainer *)widget);
+        for (GList *child = children; child != NULL; child = child->next) {
+            GtkWidget *hit = find_canvas_area((GtkWidget *)child->data);
+            if (hit != NULL) {
+                g_list_free(children);
+                return hit;
+            }
+        }
+        g_list_free(children);
+    }
+    return NULL;
+}
+
+static int canvas_key_deliver(GtkWidget *widget, void *event, void *data)
+{
+    GtkWindow *window = (GtkWindow *)widget;
+    GtkWidget *area = (GtkWidget *)data;
+    if (area == NULL) {
+        return 0;
+    }
+    /* While the canvas itself holds the GTK focus, the normal propagation
+     * path already delivers the event to it; forwarding again would double
+     * every key. */
+    if (gtk_window_get_focus(window) == area) {
+        return 0;
+    }
+    /* Deliver to the canvas first; libui always handles the event once the
+     * application registered a key handler, so the window's activate-default /
+     * move-focus bindings never see it. */
+    return gtk_widget_event(area, event) != 0;
+}
+
+static int on_window_map_grab_focus(GtkWidget *widget, void *event, void *data)
+{
+    (void)widget;
+    (void)event;
+    GtkWidget *area = (GtkWidget *)data;
+    if (area != NULL) {
+        /* Best effort: even if this fails, canvas_key_deliver still routes. */
+        gtk_widget_grab_focus(area);
+    }
+    return 0;
+}
+
+static int install_key_bridge(GtkWindow *window, const char *tag, int *installed)
+{
+    if (window == NULL || installed == NULL || *installed) {
+        return 1;
+    }
+    GtkWidget *area = find_canvas_area(gtk_bin_get_child((GtkBin *)window));
+    if (area == NULL) {
+        if (getenv("MEMREDUCT_CI") != NULL) {
+            fprintf(stderr, "CI_KEY_FOCUS_BRIDGE window=%s installed=0 reason=no-canvas\n", tag);
+            fflush(stderr);
+        }
+        return 0;
+    }
+    g_signal_connect_data((GtkWidget *)window, "map", on_window_map_grab_focus, area, NULL, 0);
+    g_signal_connect_data((GtkWidget *)window, "key-press-event", canvas_key_deliver, area, NULL, 0);
+    g_signal_connect_data((GtkWidget *)window, "key-release-event", canvas_key_deliver, area, NULL, 0);
+    *installed = 1;
+    if (getenv("MEMREDUCT_CI") != NULL) {
+        fprintf(stderr, "CI_KEY_FOCUS_BRIDGE window=%s installed=1 canvas=areaWidget map_grab=1 forward=1\n", tag);
+        fflush(stderr);
+    }
+    return 1;
+}
+
+int64_t mr_gui_install_key_bridge(void)
+{
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *item = windows; item != NULL; item = item->next) {
+        GtkWindow *window = (GtkWindow *)item->data;
+        const char *title = gtk_window_get_title(window);
+        if (title == NULL) {
+            continue;
+        }
+        if (strcmp(title, "Mem Reduct") == 0) {
+            install_key_bridge(window, "main", &main_key_bridge_installed);
+        } else if (strcmp(title, "Settings - Mem Reduct") == 0) {
+            install_key_bridge(window, "settings", &settings_key_bridge_installed);
+        }
+    }
+    g_list_free(windows);
+    return (main_key_bridge_installed ? 1 : 0) | (settings_key_bridge_installed ? 2 : 0);
 }
 
 int64_t mr_gui_set_main_background(int64_t dark)
