@@ -43,4 +43,9 @@ modules = "src"
 # production_workingset_gate_enabled.c; installation of the helper binary
 # itself stays the separate owner decision in
 # docs/Q18-C-WORKINGSET-HELPER-DESIGN.md §9.
-sources = ["native/async_privileged.c", "native/async_crossproc.c", "native/production_clean_gate_default.c", "native/production_crossproc_gate_default.c", "native/production_advise_gate_default.c", "native/production_workingset_gate_default.c", "native/workingset_bridge.c", "native/crossproc_advise.c", "native/crossproc_candidates.c", "native/crossproc_plan.c", "native/gui_test.c", "native/gui_window_ci.c", "native/preferences_store.c", "native/self_reclaim.c", "native/balance_gui.c", "native/balance_bridge.c", "native/balance_exec.c", "native/balance_snapshot.c", "native/balance_plan.c", "native/balance_reclaim.c", "native/balance_policy.c", "native/balance_pulse.c", "native/capacity_ledger.c", "native/capacity_gui.c"]
+#
+# zram_status.c (PRD F-06, phase 1) is a detector with no write path: it reads
+# /proc/swaps and /sys/block/<dev>/{disksize,comp_algorithm,mm_stat} and has no
+# code that can change a disksize, stop a device or run swapoff. The policy half
+# of F-06 is out of scope for this build; see native/zram_status.h.
+sources = ["native/async_privileged.c", "native/async_crossproc.c", "native/production_clean_gate_default.c", "native/production_crossproc_gate_default.c", "native/production_advise_gate_default.c", "native/production_workingset_gate_default.c", "native/workingset_bridge.c", "native/crossproc_advise.c", "native/crossproc_candidates.c", "native/crossproc_plan.c", "native/gui_test.c", "native/gui_window_ci.c", "native/preferences_store.c", "native/self_reclaim.c", "native/balance_gui.c", "native/balance_bridge.c", "native/balance_exec.c", "native/balance_snapshot.c", "native/balance_plan.c", "native/balance_reclaim.c", "native/balance_policy.c", "native/balance_pulse.c", "native/capacity_ledger.c", "native/capacity_gui.c", "native/zram_status.c"]

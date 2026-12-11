@@ -1,0 +1,50 @@
+# Maintainer: Mem Reduct Linux contributors <https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak>
+#
+# PRD F-07 (Arch Linux packaging). Status: DRAFT, never built or installed.
+# See docs/ROLLBACK.md for what is verified and what is not.
+#
+# Build notes:
+#  - zam.toml selects the SOURCES that get compiled. CI replaces the GUI test
+#    runtime with the production runtime by name; a package build must do the
+#    same substitution or it ships a binary with CI hooks in it.
+#  - The production candidate built by
+#      bash scripts/ci/build-production-crossproc-gui.sh m1-opt-in-candidate
+#    and the GUI built by scripts/build-arch.sh are different artifacts. The
+#    install script rejects the latter for the --m0-m1-candidate path.
+pkgname=memreduct-zamak
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Linux memory manager with a native GTK3 GUI (Zamak rewrite, Mem Reduct 3.5.2 layout)'
+arch=('x86_64')
+url='https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak'
+license=('GPL-3.0-or-later')
+# Zamak 0.2.0 is pinned by scripts/build-arch.sh, which refuses any other
+# version. It is distributed as an npm package (@veyralux/zamak), not in the
+# Arch repositories, so it cannot be named as a plain makedepends entry here.
+# A real PKGBUILD would need a git source for it; this draft does not guess.
+# makedepends=('gtk3' 'pkgconf' 'gcc' 'nodejs' 'npm')
+depends=('gtk3' 'polkit')
+# Only x86_64 is claimed: no other architecture has been built or tested.
+options=('!strip')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  # The packager must supply the Zamak toolchain; build-arch.sh checks for it
+  # and prints the exact missing command instead of guessing.
+  bash scripts/build-arch.sh
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  # Install the paths the installer itself declares, so the package cannot
+  # ship a privileged file the uninstaller does not know about.
+  local path
+  while IFS= read -r path; do
+    install -Dm $(case "$path" in
+        *.policy|*.desktop|*/LICENSE|*.md) echo 0644 ;;
+        *) echo 0755 ;;
+      esac) -o 0 -g 0 "$path" "$pkgdir$path"
+  done < <(bash scripts/install-arch.sh --manifest)
+}

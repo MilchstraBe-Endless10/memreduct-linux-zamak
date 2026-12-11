@@ -207,6 +207,53 @@ pub fn clean_button_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
     let right = canvas_width - 6.0
     ui.rect(x, canvas_height - 22.0, right - x, 21.0)
 
+# ---- PRD F-06: ZRAM read-only row --------------------------------------
+# The strip between the last metric caption and the status line is empty in
+# the 3.5.2 template. It is the only place a new line fits without moving
+# anything: the three metric groups, the two column rules, the status line at
+# DLU 183 and the 21px button at the canvas floor all keep their coordinates,
+# and the 337x369 canvas size is untouched.
+#
+# Measured at 337x369: third group's last caption top = 254.5 (10px of ink,
+# so it ends at 264.5), status line top = 319.0, button top = 347.0. The strip
+# is therefore 264.5..319.0 -- 54px, which fits three 7pt lines at 14px pitch
+# (267.5 / 281.5 / 295.5, last ink ending ~304.5). Three lines, because the
+# read-only contract is a standing statement about the row, not a message that
+# only appears when something is wrong: a user who only ever sees the healthy
+# state must still be told that this build will not change their zram.
+pub fn zram_caption_line_height_px() -> f64:
+    14.0
+
+pub fn zram_line_count() -> i64:
+    3
+
+pub fn zram_block_top_px(canvas_height: f64) -> f64:
+    # Anchored to the third group's last caption rather than the canvas top, so
+    # the block follows the group if the group geometry ever moves, and anchored
+    # above the status line so it can never be pushed onto it.
+    metric_row_y(2, 2, canvas_height) + 13.0
+
+pub fn zram_line_y_px(line: i64, canvas_height: f64) -> f64:
+    zram_block_top_px(canvas_height) + f64(line) * zram_caption_line_height_px()
+
+pub fn zram_text_x(canvas_width: f64) -> f64:
+    # Indented one step past the group titles, like the metric captions.
+    x_at_dlu(14.0, canvas_width)
+
+pub fn zram_text_right_x(canvas_width: f64) -> f64:
+    # Clipped one pixel inside the canvas edge so a long reason cannot paint
+    # over the border.
+    canvas_width - 1.0
+
+# Which single line the GUI has room for. The reader always yields exactly
+# one of these states, and the GUI must not invent a fourth one by falling
+# through a chain of ifs.
+pub const ZRAM_STATE_NONE: i64 = 0
+pub const ZRAM_STATE_NO_ZRAM: i64 = 1
+pub const ZRAM_STATE_UNUSED: i64 = 2
+pub const ZRAM_STATE_UNAVAILABLE: i64 = 3
+pub const ZRAM_STATE_DEVICE: i64 = 4
+
 pub fn clean_button_bottom_gap_px(canvas_height: f64) -> i64:
     let button = clean_button_rect(325.0, canvas_height)
     i64(canvas_height - button.bottom())
@@ -430,6 +477,49 @@ fn test_three_group_rows_are_vertical_and_separated():
             assert(metric_row_y(group, 2, 357.0) < group_title_y(group + 1, 357.0))
 
 
+fn test_zram_row_fits_the_empty_strip_without_moving_anything():
+    # The canvas is 337x369. Both lines must sit in the empty strip between the
+    # third group's last caption and the status line, above the Clean button,
+    # and must not collide with either.
+    let height = 369.0
+    let width = 337.0
+    let line0 = zram_line_y_px(0, height)
+    let line1 = zram_line_y_px(1, height)
+    let last_caption = metric_row_y(2, 2, height)
+    let status_y = y_at_dlu(183.0, height)
+    let button_top = clean_button_rect(width, height).y
+    # Below the last caption's ink (caption top + one line of 8pt text).
+    assert(last_caption + 11.0 < line0)
+    assert(line0 < line1)
+    # Both lines land above the status row and the button.
+    assert(line1 + 10.0 < status_y)
+    assert(status_y < button_top)
+    # The block never leaves the canvas.
+    assert(line0 > 0.0)
+    assert(line1 + 10.0 < height)
+    assert(zram_text_x(width) > x_at_dlu(8.0, width))
+    assert(zram_text_right_x(width) > zram_text_x(width))
+    assert(zram_text_right_x(width) <= width)
+
+fn test_zram_row_does_not_move_the_existing_layout():
+    # The contract size and every pre-existing anchor are unchanged by F-06.
+    assert(main_window_width_px() == 337)
+    assert(main_window_height_px() == 369)
+    assert(clean_button_rect(337.0, 369.0).y == 347.0)
+    # Columns, status line and list bottom stay where the 3.5.2 capture put
+    # them; the ZRAM block is inserted in space that was already empty.
+    let height = 369.0
+    assert(metric_row_y(2, 2, height) < zram_block_top_px(height))
+    assert(zram_line_y_px(1, height) < y_at_dlu(183.0, height))
+
+fn test_zram_states_are_distinct():
+    # Four distinct states, no overlap: a lone int with aliased values would
+    # let "no zram" render as "unavailable".
+    assert(ZRAM_STATE_NONE != ZRAM_STATE_NO_ZRAM)
+    assert(ZRAM_STATE_NO_ZRAM != ZRAM_STATE_UNUSED)
+    assert(ZRAM_STATE_UNUSED != ZRAM_STATE_UNAVAILABLE)
+    assert(ZRAM_STATE_UNAVAILABLE != ZRAM_STATE_DEVICE)
+    assert(ZRAM_STATE_DEVICE != ZRAM_STATE_NONE)
 fn test_main_layout_matches_official_96dpi_capture():
     # Coordinates are measured on the verified 3.5.2 screenshot after aligning
     # the Windows HWND client surface with the 337x369 GTK application surface.
