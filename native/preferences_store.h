@@ -66,7 +66,14 @@ enum mr_preferences_store_error {
 };
 
 /* Scalar FFI. Values are en/zh-CN = 0/1, light/dark = 0/1, and the schema 2
-   booleans off/on = 0/1 (defaults: off, on). */
+   booleans off/on = 0/1 (defaults: off, on).
+
+   F-05 automatic mode (schema 2, sparse like the rest): auto_enabled is 0/1
+   and defaults to 0, auto_threshold is a percent in 75..98 and defaults to 90,
+   auto_cooldown_min is a whole number of minutes in 5..1440 and defaults to
+   30. A value outside its range is rejected with MR_PREFERENCES_INVALID_ARGUMENT
+   and nothing is written; a value outside its range in an existing file falls
+   back to the default instead of invalidating the whole file. */
 int64_t mr_preferences_load(void);
 int64_t mr_preferences_language(void);
 int64_t mr_preferences_theme(void);
@@ -78,7 +85,15 @@ int64_t mr_preferences_set_language(int64_t language);
 int64_t mr_preferences_set_theme(int64_t theme);
 int64_t mr_preferences_set_always_on_top(int64_t always_on_top);
 int64_t mr_preferences_set_confirm_clear(int64_t confirm_clear);
+int64_t mr_preferences_auto_enabled(void);
+int64_t mr_preferences_auto_threshold(void);
+int64_t mr_preferences_auto_cooldown_min(void);
+int64_t mr_preferences_set_auto_enabled(int64_t auto_enabled);
+int64_t mr_preferences_set_auto_threshold(int64_t threshold);
+int64_t mr_preferences_set_auto_cooldown_min(int64_t minutes);
 int64_t mr_preferences_reset(void);
+/* F-05: opted-in activity trace path, or  when not enabled. */
+const char *mr_auto_trace_path(void);
 int64_t mr_preferences_last_stage(void);
 int64_t mr_preferences_last_error(void);
 /* rename: 1 definitely succeeded, 0 did not succeed, -1 outcome unknown. */

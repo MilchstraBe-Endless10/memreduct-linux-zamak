@@ -37,10 +37,26 @@ struct preferences {
        canonical default file stays byte-identical to schema 1. */
     int64_t always_on_top;
     int64_t confirm_clear;
+    /* Schema 2 extension, second wave (F-05). */
+    int64_t auto_enabled;
+    int64_t auto_threshold;
+    int64_t auto_cooldown_min;
 };
 
 #define MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT 0
 #define MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT 1
+
+/* F-05 optional automatic mode. The defaults are the whole point of the
+   feature: it is off, it runs at a high threshold, and it never runs more
+   often than every 30 minutes. A file holding only these values carries no
+   extension line, which is why the canonical 33-byte file is unchanged. */
+#define MR_AUTO_ENABLED_DEFAULT 0
+#define MR_AUTO_THRESHOLD_DEFAULT 90
+#define MR_AUTO_COOLDOWN_MIN_DEFAULT 30
+#define MR_AUTO_THRESHOLD_MIN 75
+#define MR_AUTO_THRESHOLD_MAX 98
+#define MR_AUTO_COOLDOWN_MIN_MIN 5
+#define MR_AUTO_COOLDOWN_MIN_MAX 1440
 
 struct config_snapshot {
     int64_t status;
@@ -62,7 +78,8 @@ struct store_state {
 
 static struct store_state state = {
     .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
-              MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT},
+              MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
+              MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT, MR_AUTO_COOLDOWN_MIN_DEFAULT},
     .values_known = 1,
     .can_save = 1
 };
@@ -430,6 +447,22 @@ static int same_file_metadata(const struct stat *left, const struct stat *right)
            left->st_ctim.tv_nsec == right->st_ctim.tv_nsec;
 }
 
+/* Decimal only, no sign, no leading zeros beyond "0": the file is written by
+   this program and a hand edit must not smuggle in "+90" or "090". */
+static int parse_bounded_decimal(const unsigned char *value, size_t length,
+                                 int64_t minimum, int64_t maximum, int64_t *result) {
+    if (length == 0 || length > 6) return -1;
+    if (length > 1 && value[0] == '0') return -1;
+    int64_t parsed = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (value[i] < '0' || value[i] > '9') return -1;
+        parsed = parsed * 10 + (int64_t)(value[i] - '0');
+    }
+    if (parsed < minimum || parsed > maximum) return -1;
+    *result = parsed;
+    return 0;
+}
+
 static int valid_key(const unsigned char *key, size_t length) {
     if (length == 0) return 0;
     for (size_t i = 0; i < length; i++) {
@@ -452,9 +485,10 @@ static int parse_schema(const unsigned char *value, size_t length, int *future) 
         }
         schema = schema * 10 + digit;
     }
-    /* Schema 2 adds optional always_on_top / confirm_clear lines. A schema 1
-       file is still valid: it simply means both extensions hold their
-       defaults. Anything above 2 was written by a newer build. */
+    /* Schema 2 adds optional always_on_top / confirm_clear lines and the F-05
+       automatic-mode lines. A schema 1 file is still valid: it simply means
+       every extension holds its default. Anything above 2 was written by a
+       newer build. */
     if (schema != 1 && schema != 2) *future = 1;
     return 0;
 }
@@ -465,12 +499,18 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_theme = 0;
     int seen_always_on_top = 0;
     int seen_confirm_clear = 0;
+    int seen_auto_enabled = 0;
+    int seen_auto_threshold = 0;
+    int seen_auto_cooldown_min = 0;
     int future_schema = 0;
     int invalid_known_fields = 0;
     int64_t language = MR_PREFERENCES_EN;
     int64_t theme = MR_PREFERENCES_LIGHT;
     int64_t always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
     int64_t confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+    int64_t auto_enabled = MR_AUTO_ENABLED_DEFAULT;
+    int64_t auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
+    int64_t auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
 
     for (size_t i = 0; i < length; i++) {
         unsigned char c = bytes[i];
@@ -539,6 +579,44 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                 else if (value_length == 1 && field_value[0] == '1') confirm_clear = 1;
                 else invalid_known_fields = 1;
             }
+        } else if (key_length == 12 && memcmp(field, "auto_enabled", 12) == 0) {
+            if (seen_auto_enabled) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_enabled = 1;
+                if (value_length == 1 && field_value[0] == '0') auto_enabled = 0;
+                else if (value_length == 1 && field_value[0] == '1') auto_enabled = 1;
+                else invalid_known_fields = 1;
+            }
+        } else if (key_length == 14 && memcmp(field, "auto_threshold", 14) == 0) {
+            if (seen_auto_threshold) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_threshold = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, MR_AUTO_THRESHOLD_MIN,
+                                          MR_AUTO_THRESHOLD_MAX, &parsed) == 0) {
+                    auto_threshold = parsed;
+                } else {
+                    /* Out-of-range or unparsable: fall back to the default and
+                       keep the rest of the file usable. Refusing the whole file
+                       over one extension value would disable saving entirely. */
+                    auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
+                }
+            }
+        } else if (key_length == 17 && memcmp(field, "auto_cooldown_min", 17) == 0) {
+            if (seen_auto_cooldown_min) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_cooldown_min = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, MR_AUTO_COOLDOWN_MIN_MIN,
+                                          MR_AUTO_COOLDOWN_MIN_MAX, &parsed) == 0) {
+                    auto_cooldown_min = parsed;
+                } else {
+                    auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
+                }
+            }
         }
 
         position = end < length ? end + 1 : length;
@@ -551,6 +629,9 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     value->theme = theme;
     value->always_on_top = always_on_top;
     value->confirm_clear = confirm_clear;
+    value->auto_enabled = auto_enabled;
+    value->auto_threshold = auto_threshold;
+    value->auto_cooldown_min = auto_cooldown_min;
     return MR_PREFERENCES_VALID;
 }
 
@@ -638,7 +719,10 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
        ABI leg asserts. Schema 2 is emitted only when it actually carries an
        extension, so an older build reading a default file sees nothing new. */
     int extended = value->always_on_top != MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT ||
-                   value->confirm_clear != MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+                   value->confirm_clear != MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT ||
+                   value->auto_enabled != MR_AUTO_ENABLED_DEFAULT ||
+                   value->auto_threshold != MR_AUTO_THRESHOLD_DEFAULT ||
+                   value->auto_cooldown_min != MR_AUTO_COOLDOWN_MIN_DEFAULT;
     int count = snprintf((char *)buffer, capacity, "schema=%d\nlanguage=%s\ntheme=%s\n",
                          extended ? 2 : 1, language, theme);
     if (count <= 0 || (size_t)count >= capacity) return 0;
@@ -652,6 +736,24 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
     if (value->confirm_clear != MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT) {
         count = snprintf((char *)buffer + used, capacity - used, "confirm_clear=%d\n",
                          value->confirm_clear ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_enabled != MR_AUTO_ENABLED_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_enabled=%d\n",
+                         value->auto_enabled ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_threshold != MR_AUTO_THRESHOLD_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_threshold=%d\n",
+                         (int)value->auto_threshold);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_cooldown_min != MR_AUTO_COOLDOWN_MIN_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_cooldown_min=%d\n",
+                         (int)value->auto_cooldown_min);
         if (count <= 0 || (size_t)count >= capacity - used) return 0;
         used += (size_t)count;
     }
@@ -785,6 +887,9 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.value.theme = MR_PREFERENCES_LIGHT;
         state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
         state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+        state.value.auto_enabled = MR_AUTO_ENABLED_DEFAULT;
+        state.value.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
+        state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
         state.values_known = 1;
         state.can_save = allow_save;
     } else {
@@ -819,7 +924,12 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
     if (!reset && ((field == 0 && requested_value != MR_PREFERENCES_EN && requested_value != MR_PREFERENCES_ZH_CN) ||
                    (field == 1 && requested_value != MR_PREFERENCES_LIGHT && requested_value != MR_PREFERENCES_DARK) ||
                    (field == 2 && requested_value != 0 && requested_value != 1) ||
-                   (field == 3 && requested_value != 0 && requested_value != 1))) {
+                   (field == 3 && requested_value != 0 && requested_value != 1) ||
+                   (field == 4 && requested_value != 0 && requested_value != 1) ||
+                   (field == 5 && (requested_value < MR_AUTO_THRESHOLD_MIN ||
+                                   requested_value > MR_AUTO_THRESHOLD_MAX)) ||
+                   (field == 6 && (requested_value < MR_AUTO_COOLDOWN_MIN_MIN ||
+                                   requested_value > MR_AUTO_COOLDOWN_MIN_MAX)))) {
         result = MR_PREFERENCES_INVALID_ARGUMENT;
         error = MR_PREFERENCES_ERROR_INVALID_ARGUMENT;
         goto done;
@@ -862,21 +972,32 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
 
     struct preferences candidate = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
                                     MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
-                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT};
+                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
+                                    MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
+                                    MR_AUTO_COOLDOWN_MIN_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
         candidate.language = MR_PREFERENCES_EN;
         candidate.theme = MR_PREFERENCES_LIGHT;
         candidate.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
         candidate.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+        candidate.auto_enabled = MR_AUTO_ENABLED_DEFAULT;
+        candidate.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
+        candidate.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
     } else if (field == 0) {
         candidate.language = requested_value;
     } else if (field == 1) {
         candidate.theme = requested_value;
     } else if (field == 2) {
         candidate.always_on_top = requested_value;
-    } else {
+    } else if (field == 3) {
         candidate.confirm_clear = requested_value;
+    } else if (field == 4) {
+        candidate.auto_enabled = requested_value;
+    } else if (field == 5) {
+        candidate.auto_threshold = requested_value;
+    } else {
+        candidate.auto_cooldown_min = requested_value;
     }
 
     unsigned char canonical[MAX_CONFIG_BYTES];
@@ -1038,6 +1159,9 @@ static void adopt_absent_defaults(int allow_save) {
     state.value.theme = MR_PREFERENCES_LIGHT;
     state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
     state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
+    state.value.auto_enabled = MR_AUTO_ENABLED_DEFAULT;
+    state.value.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
+    state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
     state.values_known = 1;
     state.can_save = allow_save;
 }
@@ -1115,6 +1239,79 @@ int64_t mr_preferences_set_always_on_top(int64_t always_on_top) {
 
 int64_t mr_preferences_set_confirm_clear(int64_t confirm_clear) {
     return store_transaction(3, confirm_clear, 0);
+}
+
+/* F-05. Reading these returns -1 when the stored file could not be parsed,
+   exactly like the other getters; the caller then keeps auto mode off. */
+int64_t mr_preferences_auto_enabled(void) {
+    return state.values_known ? state.value.auto_enabled : -1;
+}
+
+int64_t mr_preferences_auto_threshold(void) {
+    return state.values_known ? state.value.auto_threshold : -1;
+}
+
+int64_t mr_preferences_auto_cooldown_min(void) {
+    return state.values_known ? state.value.auto_cooldown_min : -1;
+}
+
+int64_t mr_preferences_set_auto_enabled(int64_t auto_enabled) {
+    return store_transaction(4, auto_enabled, 0);
+}
+
+int64_t mr_preferences_set_auto_threshold(int64_t threshold) {
+    return store_transaction(5, threshold, 0);
+}
+
+int64_t mr_preferences_set_auto_cooldown_min(int64_t minutes) {
+    return store_transaction(6, minutes, 0);
+}
+
+/* F-05 acceptance hook. The production build carries no CI_* markers, so the
+ * harness can only learn "did the automatic tick ever move" from a file. The
+ * path is resolved by exactly the same rule as the preferences file, so there
+ * is one answer to "where does this app keep its state".
+ *
+ * Returns "" (an empty string) unless an opted-in trace file already exists:
+ * no file means no logging at all, and no directory is created just to look. */
+const char *mr_auto_trace_path(void)
+{
+    static char path[4096];
+    static int resolved;
+    static struct timespec checked_at;
+    /* A hit is cached for the life of the process. A miss is re-checked at most
+     * once every two seconds, so enabling the trace while the app runs still
+     * works without paying a stat() on every frame. */
+    if (resolved && path[0] != '\0') return path;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) return path;
+    if (resolved) {
+        int64_t since = (int64_t)(now.tv_sec - checked_at.tv_sec) * 1000 +
+                        (now.tv_nsec - checked_at.tv_nsec) / 1000000;
+        if (since >= 0 && since < 2000) return path;
+    }
+    checked_at = now;
+    resolved = 1;
+    path[0] = '\0';
+
+    char root[4096];
+    if (resolve_config_root(root, sizeof(root)) == -1) return path;
+
+    int count = snprintf(path, sizeof(path), "%s/%s/%s", root, APP_DIR_NAME, "auto-mode.trace");
+    if (count <= 0 || (size_t)count >= sizeof(path)) {
+        path[0] = '\0';
+        return path;
+    }
+
+    struct stat info;
+    if (lstat(path, &info) == -1 || !S_ISREG(info.st_mode)) {
+        path[0] = '\0';
+        return path;
+    }
+    if (info.st_uid != geteuid()) {
+        path[0] = '\0';
+    }
+    return path;
 }
 
 int64_t mr_preferences_reset(void) {

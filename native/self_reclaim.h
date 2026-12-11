@@ -34,4 +34,21 @@ int64_t mr_self_reclaim_bytes(void);
 int64_t mr_self_reclaim_failed_batches(void);
 int64_t mr_self_reclaim_error(void);
 
+/* F-05 counters. mr_self_reclaim_auto_note(1) records that the automatic mode
+ * actually ran the unprivileged reclaim; (0) records a moment where it decided
+ * not to. They are monotonic for the life of the process and are meant to be
+ * read from outside (the acceptance harness checks they stay at 0 while the
+ * feature is off). */
+int64_t mr_self_reclaim_auto_note(int64_t ran);
+int64_t mr_self_reclaim_auto_runs(void);
+int64_t mr_self_reclaim_auto_refusals(void);
+/* 自动判定真正跑过几次（开关打开且节流已过）。生产构建没有 CI_* 标记，
+   这个计数器 + 留痕文件是「它到底跑了没有」的现场证据。 */
+int64_t mr_self_reclaim_auto_ticks(void);
+void mr_self_reclaim_auto_tick_note(void);
+
+/* CLOCK_MONOTONIC milliseconds. Cooldowns must not be measured against the
+ * wall clock: a time step would either freeze the automatic tick or fire it. */
+int64_t mr_auto_now_ms(void);
+
 #endif

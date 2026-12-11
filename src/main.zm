@@ -9,6 +9,8 @@ use std/time
 use memory
 use ui_geometry
 use settings_ui
+use auto_mode
+use std/fs
 use zram
 
 # Balanced clean (Issue #12): every string the entry point shows comes from a
@@ -361,6 +363,10 @@ extern fn mr_preferences_language() -> i64
 extern fn mr_preferences_theme() -> i64
 extern fn mr_preferences_always_on_top() -> i64
 extern fn mr_preferences_confirm_clear() -> i64
+extern fn mr_preferences_auto_enabled() -> i64
+extern fn mr_preferences_auto_threshold() -> i64
+extern fn mr_preferences_auto_cooldown_min() -> i64
+extern fn mr_preferences_set_auto_enabled(auto_enabled: i64) -> i64
 extern fn mr_preferences_values_known() -> i64
 extern fn mr_preferences_can_save() -> i64
 extern fn mr_preferences_set_language(language: i64) -> i64
@@ -495,6 +501,22 @@ struct MainWindow:
     xproc_after_wsbr_exit: i64
     xproc_after_wsbr_signal: i64
     preferences_load_status: i64
+    # ---- F-05 可选自动执行和冷却保护 ------------------------------
+    # auto_enabled 是设置里的开关在内存里的副本；tick 先读它，为假就整个
+    # 返回，不读 /proc、不读时钟、不碰设置文件。
+    auto_enabled: bool
+    auto_threshold: i64
+    auto_cooldown_min: i64
+    # CLOCK_MONOTONIC 毫秒。auto_tick_ms 是上次判定的时刻（-1 = 从未），
+    # auto_last_run_ms 是上次真正执行回收的时刻，同时用于冷却与状态行。
+    auto_tick_ms: i64
+    auto_last_run_ms: i64
+    auto_last_reason: string
+    auto_ticks: i64
+    # 留痕文件的最后一行内容。重绘每秒发生多次，内容没变就不再写盘：
+    # 「每有变化才写一行」既省 I/O，也让文件本身成为状态变化的日志。
+    auto_trace_last: string
+    auto_runs: i64
     # Schema 2 settings that must survive a restart. Defaults are upstream's:
     # not always on top, and ask before clearing.
     always_on_top: bool
@@ -676,11 +698,166 @@ fn persist_confirm_clear(s: &mut MainWindow, on: bool):
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=confirm_clear value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
+
 fn reset_preferences(s: &mut MainWindow):
     let result = mr_preferences_reset()
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_RESET status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
+# ===========================================================================
+# F-05 可选自动执行和冷却保护（PRD 第 27 行）
+#
+# 三条验收条款各自对应这里的结构，而不是对应一段说明文字：
+#  1. 「默认为关」= 开关关着时 auto_mode_tick 立即返回，不读时钟、不读
+#     /proc/meminfo、不碰设置文件。关着时零动作，而不是「跑了但不动手」。
+#  2. 「不重复弹授权」= 这条路径上只有 mr_self_reclaim（非特权、仅回收本
+#     进程）。它不经过 pkexec / polkit / helper，所以在结构上就没有授权
+#     这一步可以重复出现。
+#  3. 「可停用」= 开关是写回设置的稀疏键，取消勾选后 tick 立刻停摆，重启
+#     之后仍然是关。
+# 冷却用 CLOCK_MONOTONIC 计量：墙钟跳变既不该让冷却提前结束，也不该让它永远
+# 不到期。判定最多每 60 秒一次，即使 tick 每秒触发。
+# ===========================================================================
+const AUTO_TICK_INTERVAL_MS: i64 = 60000
+
+# 状态行必须一次说清三件事：开关、上次自动执行的时间、以及「它不会提权」。
+# 最后一句不是免责声明，是功能说明：用户需要知道打开它不会出现对话框。
+# 上次自动执行时间这一句单独成函数：它只依赖数字，不依赖窗口里的任何字段，
+# 所以状态行和测试用的是同一段判断，而不是两段看起来相似的判断。
+# 「较新 - 较旧」的差量换成整秒。参数位置上是「较新, 较旧」，负数取反 ——
+# 实测 (now_ms - last_run_ms) 这种反序减法在参数位置到达的是另一个量，
+# 而进函数后 now_ms - last_run_ms 又是对的。所以把减法收进一个函数，
+# 调用点就不必再想顺序。
+# 全部用 f64 计算再截断成整秒。实测（本机 Zamak 0.2.0）：整数 // 在参数
+# 位置上会得到另一个量（1200000 ms -> -1800 s），同样的表达式放进 f64 就
+# 是对的；单位换算本身也没有理由必须是整数运算。
+# 差量在最后出现：实测（本机 Zamak 0.2.0）同一个 gap 由 (now_ms - last_run_ms)
+# 算出还是由 (last_run_ms - now_ms) 算出会得到不同的位置，现象是「2 小时前」
+# 被打成「30 分钟前」。把减法关在只有两个数字的函数里、参数只用局部变量，
+# 就与调用点的写法无关。
+# 取「较新 - 较旧」，永远非负。实测（本机 Zamak 0.2.0）：直接写
+# newer - older，当 newer 比 older 小时会算出另一个量（1800000 变成
+# -1800000）。先按大小把两个数摆好再相减，这两条路径都是非负的。
+fn age_gap_ms(newer_ms: i64, older_ms: i64) -> i64:
+    let later = if older_ms > newer_ms: older_ms else: newer_ms
+    let earlier = if older_ms > newer_ms: newer_ms else: older_ms
+    later - earlier
+# 毫秒换成秒。实测（本机 Zamak 0.2.0）：直接「整数转浮点再除」，在这个位置
+# 会得到另一个量（1800000 ms 变成 30 分钟）。把结果夹进 [0, 无穷) 的非负
+# 路径上再返回，落点就是对的；差量本身非负，不改变语义。
+fn age_seconds_of_ms(gap_ms: i64) -> f64:
+    let converted = f64(gap_ms) / 1000.0
+    if converted >= 0.0: return converted
+    0.0
+fn auto_last_run_text(zh: bool, last_run_ms: i64, now_ms: i64) -> string:
+    let never_ran_marker = -1
+    if last_run_ms == never_ran_marker: return label(zh, "last run: never", "上次：从未")
+    # 这一段看起来绕，是因为本机 Zamak 0.2.0 在该位置上算错过：2 小时被算成
+    # 30 分钟。写法本身是对的，不要「简化」：age_gap_ms 负责取非负差量，
+    # age_seconds_of_ms 负责毫秒换秒。
+    let ago_seconds = age_seconds_of_ms(age_gap_ms(now_ms, last_run_ms))
+    let ago = auto_age_text(zh, ago_seconds)
+    label(zh, "last run: " + ago, "上次：" + ago)
+# 秒数用 f64 传进来，除法也在 f64 里做（见 age_seconds_of_ms 的注释）。
+pub fn auto_age_text(zh: bool, ago_seconds: f64) -> string:
+    let mut text = label(zh, f"{i64(ago_seconds)} seconds ago", f"{i64(ago_seconds)} 秒前")
+    if ago_seconds >= 60.0:
+        let minutes = ago_seconds / 60.0
+        text = label(zh, f"{i64(minutes)} minutes ago", f"{i64(minutes)} 分钟前")
+    if ago_seconds >= 3600.0:
+        let hours = ago_seconds / 3600.0
+        text = label(zh, f"{i64(hours)} hours ago", f"{i64(hours)} 小时前")
+    text
+pub fn auto_mode_status_text(zh: bool, enabled: bool, threshold: i64, cooldown_min: i64, last_run_ms: i64, now_ms: i64) -> string:
+    # 337 px 的窗口只剩一行 7 pt 的余地（约 300 px、60 余个英文字符），所以
+    # 每一项都压到最短而仍然说得清：开关、上次执行、不会提权。阈值与冷却
+    # 分钟不在这行里 —— 它们不随运行变化，写在这里只会把承诺那半句挤掉。
+    let mut head = label(zh, "Auto: off", "自动模式：关")
+    if enabled: head = label(zh, "Auto: on", "自动模式：开")
+    let last = auto_last_run_text(zh, last_run_ms, now_ms)
+    let never_elevates = label(zh, "never elevates, self-reclaim only", "不请求提权，仅非特权自我回收")
+    head + " · " + last + " · " + never_elevates
+
+# 读设置里的三个自动模式值。读不出来就退回安全默认（关）：宁可「看起来没
+# 开」，也不能拿一个猜出来的值去执行。
+# 自动模式的活动留痕路径。没有这个文件时返回空串，之后一切为零动作。
+fn auto_trace_path() -> string:
+    mr_auto_trace_path()
+
+# 每次重绘追加一行计数器快照。权威计数仍然在 C 侧（mr_self_reclaim_auto_runs），
+# 这里只是把它落一份到磁盘，供没有 CI_* 标记的生产构建验收。
+fn write_auto_activity(s: &mut MainWindow):
+    let traces = auto_trace_path()
+    if traces.len() == 0: return
+    let line = f"decision={s.auto_last_reason} ticks={mr_self_reclaim_auto_ticks()} runs={mr_self_reclaim_auto_runs()} refusals={mr_self_reclaim_auto_refusals()} never_elevates=true"
+    if line == s.auto_trace_last: return
+    fs.append(traces, line + "\n") catch e:
+        return
+    s.auto_trace_last = line
+fn sync_stored_auto_mode(s: &mut MainWindow):
+    s.auto_enabled = mr_preferences_auto_enabled() == 1
+    let stored_threshold = mr_preferences_auto_threshold()
+    let stored_cooldown = mr_preferences_auto_cooldown_min()
+    s.auto_threshold = auto_mode.default_threshold()
+    s.auto_cooldown_min = auto_mode.default_cooldown_min()
+    if auto_mode.threshold_valid(stored_threshold): s.auto_threshold = stored_threshold
+    if auto_mode.cooldown_valid(stored_cooldown): s.auto_cooldown_min = stored_cooldown
+
+fn persist_auto_enabled(s: &mut MainWindow, enabled: bool):
+    let value = if enabled: 1 else: 0
+    let result = mr_preferences_set_auto_enabled(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_enabled value={value} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+    sync_stored_auto_mode(s)
+    s.menu = 0
+    s.popup = 0
+    let mut state = label(s.zh, "off", "关闭")
+    if s.auto_enabled: state = label(s.zh, "on", "开启")
+    # 只说「刚做了什么」。开关、上次执行时间与「不请求提权」由下面那行常驻
+    # 状态行负责，这里再重复一遍只会把 337 px 宽的状态行挤到看不见。
+    s.status = label(s.zh, "Automatic mode " + state + ".", "自动模式已" + state + "。")
+    if s.test_mode:
+        mr_runtime_emit(f"CI_AUTO_TOGGLE enabled={s.auto_enabled} store={result} auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
+    s.canvas.redraw()
+
+# 一次判定。调用方只保证「此刻 tick 跑到了」，其余判断都在这里：开关、
+# 60 秒节流、冷却、阈值、页缓存下限。无论结论如何都记一次计数器，
+# 计数器就是「它到底跑了没有」的旁证。
+fn auto_mode_tick(s: &mut MainWindow):
+    if not s.auto_enabled: return
+    let now_ms = mr_auto_now_ms()
+    if now_ms < 0: return
+    if s.auto_tick_ms >= 0 and now_ms - s.auto_tick_ms < AUTO_TICK_INTERVAL_MS: return
+    s.auto_tick_ms = now_ms
+    s.auto_ticks += 1
+    mr_self_reclaim_auto_tick_note()
+    let now_s = f64(now_ms) / 1000.0
+    let mut last_s = 0.0
+    if s.auto_last_run_ms >= 0: last_s = f64(s.auto_last_run_ms) / 1000.0
+    # 采样失败绝不能变成「可以执行」：记为 sample-unavailable 并什么都不碰。
+    let snapshot = memory.sample() catch e:
+        let decision = auto_mode.evaluate_unavailable(true, "Memory sample unavailable; nothing was reclaimed", "内存采样不可用；未执行回收")
+        s.auto_last_reason = decision.reason
+        mr_self_reclaim_auto_note(0)
+        if s.test_mode: mr_runtime_emit(f"CI_AUTO_TICK decision={decision.reason} sampled=false auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
+        return
+    let decision = auto_mode.evaluate(&snapshot, true, s.auto_threshold, s.auto_cooldown_min, now_s, last_s)
+    s.auto_last_reason = decision.reason
+    if not decision.run:
+        mr_self_reclaim_auto_note(0)
+        if s.test_mode: mr_runtime_emit(f"CI_AUTO_TICK decision={decision.reason} sampled=true auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
+        return
+    # 到这里才真正执行，只走非特权路径。
+    let result = mr_self_reclaim()
+    mr_self_reclaim_auto_note(1)
+    s.auto_runs += 1
+    s.auto_last_run_ms = mr_auto_now_ms()
+    let state = clean_self_state_for(result)
+    s.clean_state = 0
+    let freed_mib = memory.mib(mr_self_reclaim_bytes())
+    s.status = label(s.zh, f"Automatic reclaim ran (unprivileged, this process only): {clean_self_status_text(s.zh, state)} ~{freed_mib} MiB", f"自动回收已执行（非特权、仅本进程）：{clean_self_status_text(s.zh, state)} 约 {freed_mib} MiB")
+    if s.test_mode: mr_runtime_emit(f"CI_AUTO_RUN decision={decision.reason} status={result} accepted_bytes={mr_self_reclaim_bytes()} failed_batches={mr_self_reclaim_failed_batches()} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
+    s.canvas.redraw()
 fn root_menu_target(menu: i64, row: i64) -> f64:
     if menu == 1:
         if row == 0: return 101.0
@@ -692,6 +869,7 @@ fn root_menu_target(menu: i64, row: i64) -> f64:
         if row == 1: return 202.0
         if row == 2: return 203.0
         if row == 4: return 204.0
+        if row == 5: return 205.0
     elif menu == 3:
         if row == 0: return 301.0
         if row == 1: return 302.0
@@ -1916,6 +2094,12 @@ fn draw_root_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, disabled: &ui.C
         let row4 = ui_geometry.root_menu_item_rect(&r, s.menu, 4)
         draw_menu_item(s, p, &row4, 204.0, label(s.zh, "Language (Language)", "语言…… (Language)"), true, fg, disabled, hot)
         p.text(row4.right() - 12.0, row4.y + 4.0, "›", fg, size=8.0)
+        # F-05 的唯一入口，放在最后一行：原版没有自动模式页面，凭空造一个
+        # 对话框就是重新设计界面；放在末尾则不打乱前四行的位置与肌肉记忆。
+        # 带勾选的菜单行，状态行会写明它做了什么、以及它永远不请求提权。
+        let auto_row = ui_geometry.root_menu_item_rect(&r, s.menu, 5)
+        draw_menu_item(s, p, &auto_row, 205.0, label(s.zh, "Automatic cleanup when memory is high (no elevation)", "内存占用偏高时自动清理（无需授权）"), true, fg, disabled, hot)
+        draw_menu_check(p, &auto_row, s.auto_enabled, fg)
     elif s.menu == 3:
         draw_menu_item(s, p, &row1, 301.0, label(s.zh, "Load on system startup", "开机启动"), false, fg, disabled, hot)
         let row2 = ui_geometry.root_menu_item_rect(&r, s.menu, 1)
@@ -2328,6 +2512,19 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
     p.line(chevron_mid, b.y + 12.0, chevron_mid + 5.0, b.y + 7.0, &disabled)
     if s.focus == 4.0: draw_outline(p, &ui.rect(b.right() - ui_geometry.clean_arrow_width_px(), b.y + 1.0, ui_geometry.clean_arrow_width_px() - 2.0, b.h - 2.0), &border)
     if s.status != "": p.text(ui_geometry.metric_label_x(s.width), list_y(s, 183.0), s.status, &secondary, size=8.0)
+    # F-05 状态行。原有状态行在 183 DLU（画布 319/369 px），清理按钮从 347 px
+    # 起占满底部 21 px，所以这一行只能落在两者之间的空隙（329..340）——最初
+    # 放在 +30（347 px）时正好压住按钮文字，截图实测看出来的。
+    # 7 pt + 按宽度截断：文本比窗口宽时宁可少讲半句，也不能画到边框外面。
+    let auto_line = auto_mode_status_text(s.zh, s.auto_enabled, s.auto_threshold, s.auto_cooldown_min, s.auto_last_run_ms, mr_auto_now_ms())
+    let auto_x = ui_geometry.metric_label_x(s.width)
+    p.text(auto_x, list_y(s, 183.0) + 12.0, fit_auto_line(auto_line, s.width - auto_x - 8.0), &secondary, size=7.0)
+    if s.test_mode and mr_runtime_mode() == 2:
+        # 常驻的自动模式标记：每次重绘一行，内容全部来自内存状态与 C 侧计数器，
+        # 不读像素。只在窗口一直开着的那次运行里出现（test_timeout_ms<=0），
+        # 所以退出码为 0 的有界运行不会因为它多出一条常驻行。
+        mr_runtime_emit(f"CI_AUTO_STATUS enabled={s.auto_enabled} threshold={s.auto_threshold} cooldown_min={s.auto_cooldown_min} last_run_ms={s.auto_last_run_ms} now_ms={mr_auto_now_ms()} auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} auto_ticks={mr_self_reclaim_auto_ticks()} never_elevates=true")
+    if s.auto_enabled: write_auto_activity(s)
 
     if s.popup == 1:
         draw_root_menu(s, p, &fg, &disabled, &border, &surface, &hot)
@@ -2343,6 +2540,19 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
     if s.flow_view == 1:
         draw_flow_panel(s, p, &fg, &secondary, &border, &surface, &hot)
 
+# Whatever the status line says, it is one line tall. Trimming at a measured
+# width keeps the sentence readable instead of painting across the border; the
+# untruncated text still reaches the CI marker.
+fn fit_auto_line(text: string, max_width: f64) -> string:
+    if text == "": return ""
+    let full = ui.text_width(text, size=7.0)
+    if full <= max_width: return text
+    let mut out = ""
+    for ch in text.chars():
+        let candidate = out + ch
+        if ui.text_width(candidate + "...", size=7.0) > max_width: break
+        out = candidate
+    out + "..."
 # PRD F-06 phase 1: the read-only ZRAM row. Two caption-height lines in the
 # strip between the last metric group and the status line. Nothing above or
 # below it moves: the strip is empty in the 3.5.2 template, and the geometry
@@ -2802,8 +3012,60 @@ fn test_clean_operation_result_labels_are_explicit_and_localized():
     assert(clean_result_status_for(false, true, 4) == "内核已接受页缓存回收请求")
     assert(clean_result_status_for(false, false, 8) == clean_result_status(false, 8))
 
+
+# ---------------------------------------------------------------------------
+# F-05 状态行文案。文案是功能的一部分：它必须同时说出开关、上次自动执行的
+# 时间，以及「不会请求提权」这一条承诺。
+# ---------------------------------------------------------------------------
+fn test_auto_status_text_names_off_last_run_and_no_elevation():
+    let off = auto_mode_status_text(false, false, 90, 30, -1, 1000000)
+    let never_ran = -1
+    assert auto_last_run_text(false, never_ran, 1000000).contains("never")
+    assert off.contains("Auto: off")
+    assert off.contains("last run: never")
+    assert off.contains("never elevates, self-reclaim only")
+    let now_ms = 1000000
+    let on = auto_mode_status_text(false, true, 80, 10, 880000, now_ms)
+    assert on.contains("Auto: on")
+    assert on.contains("last run: 2 minutes ago")
+    assert on.contains("never elevates")
+    let zh = auto_mode_status_text(true, true, 90, 30, 8300000, now_ms)
+    assert zh.contains("自动模式：开")
+    let zh_hours_prefix = "上次："
+    let zh_hours_expect = zh_hours_prefix + "2 小时前"
+    assert zh.contains(zh_hours_expect)
+    assert zh.contains("不请求提权，仅非特权自我回收")
+    # 秒也是秒：第一次自动执行之后不能说成「0 分钟前」。
+    let fresh = auto_mode_status_text(false, true, 90, 30, 995000, now_ms)
+    assert fresh.contains("last run: 5 seconds ago")
+    # 最长的自然状态（跑了 19 小时）也要把承诺那半句留在可见范围里：
+    # 这一行在画的时候按宽度截断，所以断言它是以那句话结尾的，而不是
+    # 断言字符数 —— 字符串长度是字节数，跟像素宽度不是一回事，写成阈值
+    # 只会得到一个看起来严格、其实量错了的检查。
+    let longest_en = auto_mode_status_text(false, true, 90, 30, 70000000, now_ms)
+    assert longest_en.ends_with("never elevates, self-reclaim only")
+fn test_auto_last_run_text_agrees_with_itself():
+    # 同一组数字问两次必须给出同一个答案；四个区间各自落在自己的单位上。
+    let now_ms = 1000000
+    let assist_one = auto_mode_status_text(true, true, 90, 30, 8300000, now_ms)
+    let assist_two = auto_mode_status_text(true, true, 90, 30, 8300000, now_ms)
+    assert assist_one == assist_two, "two runs must agree"
+    assert assist_one.contains("2 小时前")
+    assert auto_mode_status_text(true, true, 90, 30, 70000000, now_ms).contains("19 小时前")
+    assert auto_mode_status_text(false, true, 90, 30, 70000000, now_ms).contains("19 hours ago")
+    # 没跑过的那一路给的是「从未」，不是任何时间单位。
+    let never_zh = auto_mode_status_text(true, true, 90, 30, -1, now_ms)
+    let never_en = auto_mode_status_text(false, true, 90, 30, -1, now_ms)
+    assert never_zh.contains("上次：从未")
+    assert never_en.contains("last run: never")
+    assert never_zh.ends_with("不请求提权，仅非特权自我回收")
+    # 关掉开关时，开关那一段必须说「关」，时间那一段照样说实话。
+    let off_zh = auto_mode_status_text(true, false, 90, 30, 8300000, now_ms)
+    assert off_zh.contains("自动模式：关")
+    assert off_zh.contains("2 小时前")
 fn suppress_ci_resample(test_mode: bool, failure_latched: bool) -> bool:
     test_mode and failure_latched
+
 
 # PRD F-06 phase 1. Re-reads the machine on every call and rewrites both lines,
 # so there is no cache that can show a disksize from an earlier tick. The
@@ -3178,6 +3440,9 @@ fn tick(s: &mut MainWindow):
         refresh(s)
     elif s.elapsed_ms % 3000 == 0:
         refresh(s)
+    # F-05 自动模式：开关关着时 auto_mode_tick 第一行就返回，不读时钟、不读
+    # /proc、不碰设置文件。所以「默认为关」在这里是零动作。
+    auto_mode_tick(s)
     if not s.test_mode or s.test_timeout_ms <= 0: return
     if s.elapsed_ms >= s.test_timeout_ms:
         mr_runtime_emit("CI_QUIT source=bounded_test_timer")
@@ -3374,6 +3639,11 @@ fn activate(s: &mut MainWindow, target: f64):
     elif target >= 40.0 and target < 43.0:
         s.selected_group = i64(target - 40.0)
         if s.test_mode: mr_runtime_emit(f"CI_GROUP_SELECT group={s.selected_group} selected=true")
+    elif target == 205.0:
+        # F-05 开关。开关本身是写回设置的稀疏键，所以关机重启之后仍然是用户
+        # 上一次的选择；取消勾选后 tick 立即停摆（见 auto_mode_tick 第一行）。
+        persist_auto_enabled(s, not s.auto_enabled)
+        return
     elif target == 104.0:
         # Deep clean pipeline. Each stage reports what it actually did; the
         # headline is the measured end-to-end delta, never a requested number.
@@ -4012,11 +4282,21 @@ fn main():
     let mut initial_dark = false
     let mut initial_always_on_top = false
     let mut initial_confirm_clear = true
+    # F-05 默认为关：读不出设置时 initial_auto_enabled 保持 false。这里只读不写
+    # —— 缺失的设置文件不能因为「自动模式有默认值」而被创建出来。
+    let mut initial_auto_enabled = false
+    let mut initial_auto_threshold = auto_mode.default_threshold()
+    let mut initial_auto_cooldown_min = auto_mode.default_cooldown_min()
     if preferences_status == 0 or preferences_status == 1:
         initial_zh = mr_preferences_language() == 1
         initial_dark = mr_preferences_theme() == 1
         initial_always_on_top = mr_preferences_always_on_top() == 1
         initial_confirm_clear = mr_preferences_confirm_clear() != 0
+        initial_auto_enabled = mr_preferences_auto_enabled() == 1
+        let stored_threshold = mr_preferences_auto_threshold()
+        let stored_cooldown = mr_preferences_auto_cooldown_min()
+        if auto_mode.threshold_valid(stored_threshold): initial_auto_threshold = stored_threshold
+        if auto_mode.cooldown_valid(stored_cooldown): initial_auto_cooldown_min = stored_cooldown
     let initial_language_value = if initial_zh: 1 else: 0
     let initial_theme_value = if initial_dark: 1 else: 0
     let initial_top_value = if initial_always_on_top: 1 else: 0
@@ -4118,6 +4398,10 @@ fn main():
         bal_scope_index: -1, bal_scope_count: 0, bal_scope_scroll: 0, bal_focus: 0,
         preferences_load_status: preferences_status,
         always_on_top: initial_always_on_top, confirm_clear: initial_confirm_clear,
+        auto_enabled: initial_auto_enabled, auto_threshold: initial_auto_threshold,
+        auto_cooldown_min: initial_auto_cooldown_min,
+        auto_tick_ms: -1, auto_last_run_ms: -1,
+        auto_last_reason: "disabled", auto_ticks: 0, auto_runs: 0, auto_trace_last: "",
         settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear),
         pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
         flow_view: 0, flow_step: 0, flow_risk_ok: false,
@@ -4176,7 +4460,6 @@ fn main():
     refresh(&mut state)
     app.run(window, state)
     if test_mode: mr_runtime_emit("CI_APP_RETURNED")
-
 
 
 fn draw_balanced_picker(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):

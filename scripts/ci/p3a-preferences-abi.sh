@@ -128,6 +128,17 @@ required_symbols=(
   mr_preferences_last_stage
   mr_preferences_last_error
   mr_preferences_last_rename_succeeded
+  # F-05：自动模式的开关与三个参数必须是同一份存储里的字段，不是第二份配置。
+  mr_preferences_auto_enabled
+  mr_preferences_auto_threshold
+  mr_preferences_auto_cooldown_min
+  mr_preferences_set_auto_enabled
+  # 自动模式的现场计数器与单调时钟：验收要能从进程外读到「它跑没跑」。
+  mr_self_reclaim_auto_note
+  mr_self_reclaim_auto_runs
+  mr_self_reclaim_auto_refusals
+  mr_self_reclaim_auto_ticks
+  mr_auto_now_ms
 )
 missing=()
 for symbol in "${required_symbols[@]}"; do

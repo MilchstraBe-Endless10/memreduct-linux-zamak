@@ -19,6 +19,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "self_reclaim.h"
@@ -142,10 +143,61 @@ struct mr_self_reclaim_result mr_self_reclaim_run(void)
  * by design: there is exactly one caller and one action at a time. */
 static struct mr_self_reclaim_result last_result;
 
+/* F-05 observability. The automatic mode has to be *shown* not running, not
+ * merely believed not to be running: the acceptance test counts these two
+ * numbers from outside the process. They live in the same file as the call
+ * they count so there is no way to reach the syscall without moving them. */
+static int64_t auto_runs;
+static int64_t auto_refusals;
+static int64_t auto_ticks;
+
 int64_t mr_self_reclaim(void)
 {
     last_result = mr_self_reclaim_run();
     return last_result.status;
+}
+
+int64_t mr_self_reclaim_auto_note(int64_t ran)
+{
+    if (ran != 0) {
+        auto_runs++;
+    } else {
+        auto_refusals++;
+    }
+    return (ran != 0) ? auto_runs : auto_refusals;
+}
+
+int64_t mr_self_reclaim_auto_runs(void)
+{
+    return auto_runs;
+}
+
+void mr_self_reclaim_auto_tick_note(void)
+{
+    auto_ticks++;
+}
+
+int64_t mr_self_reclaim_auto_ticks(void)
+{
+    return auto_ticks;
+}
+
+int64_t mr_self_reclaim_auto_refusals(void)
+{
+    return auto_refusals;
+}
+
+/* Monotonic milliseconds since the first call. The automatic tick must not read
+ * the wall clock (an NTP step would either freeze it or fire it), and std/time
+ * in the GUI layer only exposes wall-clock seconds. CLOCK_MONOTONIC is the one
+ * clock a cooldown may be measured against. */
+int64_t mr_auto_now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return -1;
+    }
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
 int64_t mr_self_reclaim_bytes(void)

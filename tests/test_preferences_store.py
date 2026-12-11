@@ -71,6 +71,8 @@ def bind_api(library):
         'mr_preferences_set_confirm_clear', 'mr_preferences_last_stage',
         'mr_preferences_last_error', 'mr_preferences_last_rename_succeeded',
         'mr_preferences_last_readback_status',
+        'mr_preferences_auto_enabled', 'mr_preferences_auto_threshold',
+        'mr_preferences_auto_cooldown_min',
     ):
         function = getattr(library, name)
         function.restype = ctypes.c_int64
@@ -78,6 +80,9 @@ def bind_api(library):
     library.mr_preferences_set_theme.argtypes = [ctypes.c_int64]
     library.mr_preferences_set_always_on_top.argtypes = [ctypes.c_int64]
     library.mr_preferences_set_confirm_clear.argtypes = [ctypes.c_int64]
+    for name in ('mr_preferences_set_auto_enabled', 'mr_preferences_set_auto_threshold',
+                 'mr_preferences_set_auto_cooldown_min'):
+        getattr(library, name).argtypes = [ctypes.c_int64]
     if hasattr(library, 'mr_preferences_test_inject_fault'):
         library.mr_preferences_test_inject_fault.argtypes = [ctypes.c_int64]
         library.mr_preferences_test_inject_fault.restype = ctypes.c_int64
@@ -159,6 +164,119 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_set_always_on_top(2), INVALID_ARGUMENT)
         self.assertEqual(self.lib.mr_preferences_set_confirm_clear(-1), INVALID_ARGUMENT)
         self.assertEqual(self.config.read_bytes(), expected_default)
+
+    # ------------------------------------------------------------------
+    # F-05 automatic mode: defaults, sparse round trip, invalid fallback.
+    # ------------------------------------------------------------------
+    DEFAULT_SHA = 'a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d'
+
+    def test_auto_mode_defaults_are_off_and_never_written(self):
+        self.assertEqual(self.lib.mr_preferences_load(), ABSENT)
+        self.assertEqual((self.lib.mr_preferences_auto_enabled(),
+                          self.lib.mr_preferences_auto_threshold(),
+                          self.lib.mr_preferences_auto_cooldown_min()), (0, 90, 30))
+        # Creating the file keeps the canonical 33 bytes: the defaults are the
+        # sparse rule, so nothing about F-05 appears on disk.
+        self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
+        self.assertEqual(len(self.config.read_bytes()), 33)
+        self.assertEqual(hashlib.sha256(self.config.read_bytes()).hexdigest(), self.DEFAULT_SHA)
+        self.assertNotIn(b'auto_', self.config.read_bytes())
+
+    def test_auto_mode_round_trip_is_sparse_and_returns_to_33_bytes(self):
+        self.write_config(DEFAULTS)
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual(self.lib.mr_preferences_set_auto_enabled(1), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(),
+                         b'schema=2\nlanguage=en\ntheme=light\nauto_enabled=1\n')
+        # A fresh load (new in-process state) reads the same three values back.
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual((self.lib.mr_preferences_auto_enabled(),
+                          self.lib.mr_preferences_auto_threshold(),
+                          self.lib.mr_preferences_auto_cooldown_min()), (1, 90, 30))
+        self.assertEqual(self.lib.mr_preferences_set_auto_threshold(80), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_auto_cooldown_min(5), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(),
+                         b'schema=2\nlanguage=en\ntheme=light\nauto_enabled=1\n'
+                         b'auto_threshold=80\nauto_cooldown_min=5\n')
+        self.assertEqual(self.lib.mr_preferences_set_auto_cooldown_min(1440), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_auto_threshold(98), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual((self.lib.mr_preferences_auto_enabled(),
+                          self.lib.mr_preferences_auto_threshold(),
+                          self.lib.mr_preferences_auto_cooldown_min()), (1, 98, 1440))
+        # Turning it back off and returning the tunables to default collapses
+        # the file back to the canonical schema 1 bytes.
+        for setter, value in ((self.lib.mr_preferences_set_auto_threshold, 90),
+                              (self.lib.mr_preferences_set_auto_cooldown_min, 30),
+                              (self.lib.mr_preferences_set_auto_enabled, 0)):
+            self.assertEqual(setter(value), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(), DEFAULTS)
+        self.assertEqual(len(self.config.read_bytes()), 33)
+        self.assertEqual(hashlib.sha256(self.config.read_bytes()).hexdigest(), self.DEFAULT_SHA)
+
+    def test_auto_mode_coexists_with_the_earlier_schema2_keys(self):
+        self.write_config(b'schema=2\nlanguage=zh-CN\ntheme=dark\nalways_on_top=1\n')
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual(self.lib.mr_preferences_set_auto_enabled(1), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(),
+                         b'schema=2\nlanguage=zh-CN\ntheme=dark\nalways_on_top=1\nauto_enabled=1\n')
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme(),
+                          self.lib.mr_preferences_always_on_top(), self.lib.mr_preferences_auto_enabled()),
+                         (1, 1, 1, 1))
+
+    def test_auto_mode_out_of_range_writes_are_rejected_without_touching_the_file(self):
+        self.write_config(DEFAULTS)
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        for setter, bad in (
+                (self.lib.mr_preferences_set_auto_threshold, 74),
+                (self.lib.mr_preferences_set_auto_threshold, 99),
+                (self.lib.mr_preferences_set_auto_threshold, 0),
+                (self.lib.mr_preferences_set_auto_threshold, -90),
+                (self.lib.mr_preferences_set_auto_cooldown_min, 4),
+                (self.lib.mr_preferences_set_auto_cooldown_min, 1441),
+                (self.lib.mr_preferences_set_auto_cooldown_min, 0),
+                (self.lib.mr_preferences_set_auto_enabled, 2),
+                (self.lib.mr_preferences_set_auto_enabled, -1)):
+            self.assertEqual(setter(bad), INVALID_ARGUMENT, f'{bad} should be rejected')
+            self.assertEqual(self.config.read_bytes(), DEFAULTS)
+        for setter, edge in ((self.lib.mr_preferences_set_auto_threshold, 75),
+                             (self.lib.mr_preferences_set_auto_threshold, 98)):
+            self.assertEqual(setter(edge), COMMITTED_DURABLE)
+        for setter, edge in ((self.lib.mr_preferences_set_auto_cooldown_min, 5),
+                             (self.lib.mr_preferences_set_auto_cooldown_min, 1440)):
+            self.assertEqual(setter(edge), COMMITTED_DURABLE)
+
+    def test_auto_mode_values_in_a_file_fall_back_to_default_instead_of_corrupting(self):
+        self.write_config(b'schema=2\nlanguage=en\ntheme=light\n'
+                          b'auto_enabled=1\nauto_threshold=120\nauto_cooldown_min=0\n')
+        # The file is readable: one bad extension value must not take the whole
+        # configuration (and saving) down with it.
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual(self.lib.mr_preferences_auto_enabled(), 1)
+        self.assertEqual(self.lib.mr_preferences_auto_threshold(), 90)
+        self.assertEqual(self.lib.mr_preferences_auto_cooldown_min(), 30)
+        self.assertEqual(self.lib.mr_preferences_can_save(), 1)
+        # An unparsable value ("nine") takes the same path.
+        self.write_config(b'schema=2\nlanguage=en\ntheme=light\nauto_threshold=nine\n'
+                          b'auto_cooldown_min=090\n')
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual(self.lib.mr_preferences_auto_threshold(), 90)
+        self.assertEqual(self.lib.mr_preferences_auto_cooldown_min(), 30)
+        # A malformed boolean is still a format error like the other booleans.
+        self.write_config(b'schema=2\nlanguage=en\ntheme=light\nauto_enabled=yes\n')
+        self.assertEqual(self.lib.mr_preferences_load(), CORRUPT)
+
+    def test_auto_mode_reset_clears_it(self):
+        self.write_config(b'schema=2\nlanguage=en\ntheme=light\nauto_enabled=1\n'
+                          b'auto_threshold=95\nauto_cooldown_min=10\n')
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(), DEFAULTS)
+        self.assertEqual(hashlib.sha256(self.config.read_bytes()).hexdigest(), self.DEFAULT_SHA)
+        self.assertEqual((self.lib.mr_preferences_auto_enabled(),
+                          self.lib.mr_preferences_auto_threshold(),
+                          self.lib.mr_preferences_auto_cooldown_min()), (0, 90, 30))
 
     def test_schema1_file_without_extension_lines_uses_upstream_defaults(self):
         self.write_config(b'schema=1\nlanguage=zh-CN\ntheme=dark\n')

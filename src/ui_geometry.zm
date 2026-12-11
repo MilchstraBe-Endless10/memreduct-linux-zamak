@@ -152,7 +152,9 @@ pub fn menu_row_height_px() -> f64:
 
 pub fn root_menu_row_count(menu: i64) -> i64:
     if menu == 1: return 5
-    if menu == 2: return 5
+    # F-05 的自动模式行是**第 6 行**（Language 之后）。行数必须一起加，
+    # 否则 menu_item_at 的循环走不到它：画得出来却点不中，是最坏的组合。
+    if menu == 2: return 6
     if menu == 3: return 4
     return 3
 
@@ -648,7 +650,7 @@ fn test_pulse_panel_shrinks_with_a_small_canvas_instead_of_overflowing():
 
 fn test_main_menu_separators_have_distinct_noninteractive_rows():
     assert(root_menu_row_count(1) == 5)
-    assert(root_menu_row_count(2) == 5)
+    assert(root_menu_row_count(2) == 6)
     assert(root_menu_row_count(3) == 4)
     assert(root_menu_row_count(4) == 3)
     assert(root_menu_separator(1, 3))
