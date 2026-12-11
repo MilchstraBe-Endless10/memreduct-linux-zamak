@@ -72,6 +72,8 @@ extern unsigned int gtk_container_get_border_width(GtkContainer *container);
 extern void gtk_container_set_border_width(GtkContainer *container, unsigned int border_width);
 extern void gtk_widget_queue_resize(GtkWidget *widget);
 extern unsigned int g_idle_add(int (*callback)(void *data), void *data);
+extern void *g_object_ref(void *object);
+extern void g_object_unref(void *object);
 extern void gtk_window_get_size(GtkWindow *window, int *width, int *height);
 extern int gtk_window_get_decorated(GtkWindow *window);
 extern GtkWidget *gtk_window_get_titlebar(GtkWindow *window);
@@ -334,14 +336,30 @@ static int canvas_key_deliver(GtkWidget *widget, void *event, void *data)
     return gtk_widget_event(area, event) != 0;
 }
 
+/* Runs after the toplevel finished mapping: give the canvas the initial
+ * keyboard focus. Data is a referenced canvas widget; release it here. */
+static int on_map_grab_idle(void *data)
+{
+    GtkWidget *area = (GtkWidget *)data;
+    gtk_widget_grab_focus(area);
+    g_object_unref(area);
+    return 0;
+}
+
 static int on_window_map_grab_focus(GtkWidget *widget, void *event, void *data)
 {
     (void)widget;
     (void)event;
     GtkWidget *area = (GtkWidget *)data;
     if (area != NULL) {
-        /* Best effort: even if this fails, canvas_key_deliver still routes. */
-        gtk_widget_grab_focus(area);
+        /* Best effort: even if this fails, canvas_key_deliver still routes.
+         * The grab must not happen synchronously inside the map emission:
+         * gtk_widget_grab_focus on a toplevel that is still mid-gtk_widget_map
+         * crashed on some gtk 3.24 point releases (observed on the ubuntu-24.04
+         * CI runner), so defer it to an idle callback that runs after show()
+         * returned. Keep a reference in case the window goes away first. */
+        g_object_ref(area);
+        g_idle_add(on_map_grab_idle, area);
     }
     return 0;
 }
