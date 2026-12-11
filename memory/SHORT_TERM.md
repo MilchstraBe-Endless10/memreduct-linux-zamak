@@ -139,3 +139,6 @@
   403（外部源网络问题，run 48761543870 日志 classification=repository/network
   connection failure），重跑 failed jobs 后全绿，与代码无关。
   PR #7 状态 MERGEABLE/CLEAN，等待 ChatGPT/用户决定合并或关闭。
+  2026-12-11 后续：8d82c04 的 CI 7/7 pass；补写了 PR #7 描述
+  （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
+  12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
