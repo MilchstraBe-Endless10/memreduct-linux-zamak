@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PRD F-06, phase 1: ZRAM read-only status.
+#
+# This module is the DISPLAY half of the detector in native/zram_status.c.
+# It formats what the C reader measured and nothing else: no file is opened
+# here, and there is no code path that changes a disksize, stops a device or
+# runs swapoff. The controlled policy PRD F-06 mentions as "optional" belongs
+# to a later phase and is deliberately absent -- see policy_scope_note().
+#
+# The rules this module keeps:
+#   * bytes are shown in MiB (the reader reports bytes);
+#   * the compression ratio is compr/orig and reads "-" when orig is 0,
+#     because 0/0 is not a ratio and "inf" is not a measurement;
+#   * an unavailable field is "-" with its reason, never a 0 that could be
+#     mistaken for a reading;
+#   * the row always says, in the user's language, that this build only reads.
+
+# Mirrors of the C reason codes in native/zram_status.h. Kept as plain
+# numbers so a formatting bug cannot hide behind a failed extern call.
+pub const OK: i64 = 0
+pub const E_NO_SWAPS: i64 = 2
+pub const E_UNPARSED: i64 = 3
+pub const E_NO_SYSFS: i64 = 4
+pub const E_NO_DISKSIZE: i64 = 5
+pub const E_DISKSIZE_FMT: i64 = 6
+pub const E_DISKSIZE_ZERO: i64 = 7
+pub const E_NO_MMSTAT: i64 = 8
+pub const E_MMSTAT_FMT: i64 = 9
+pub const E_ALGO_MISSING: i64 = 10
+pub const E_ALGO_NOMARK: i64 = 11
+
+pub const BYTES_PER_MIB: i64 = 1048576
+pub const KIB_PER_MIB: i64 = 1024
+
+pub struct Device:
+    dev: string
+    ok: i64
+    reason: string
+    swapped: bool
+    size_kib: i64
+    used_kib: i64
+    priority: i64
+    disksize_bytes: i64
+    algorithm: string
+    orig_data_bytes: i64
+    compr_data_bytes: i64
+    mem_used_bytes: i64
+    mem_limit_bytes: i64
+    mem_used_max_bytes: i64
+    mem_used_max_reason: string
+
+pub fn label(zh: bool, en: string, cn: string) -> string:
+    if zh: return cn
+    en
+
+# Bytes -> MiB, floor. A negative input means "the reader did not have this
+# value" and is shown as a dash so it cannot read as a very small amount.
+pub fn mib_text(bytes: i64) -> string:
+    if bytes < 0: return "-"
+    f"{bytes // BYTES_PER_MIB} MiB"
+
+pub fn kib_text(kib: i64) -> string:
+    if kib < 0: return "-"
+    f"{kib // KIB_PER_MIB} MiB"
+
+# compr/orig as "x.yy". orig == 0 is not a ratio: nothing is stored, so the
+# honest answer is a dash -- not a division, and not "inf".
+pub fn ratio_text(orig_bytes: i64, compr_bytes: i64) -> string:
+    if orig_bytes <= 0 or compr_bytes < 0: return "-"
+    let hundredths = (compr_bytes * 100 + orig_bytes // 2) // orig_bytes
+    let whole = hundredths // 100
+    let frac = hundredths % 100
+    if frac < 10: return f"{whole}.0{frac}"
+    f"{whole}.{frac}"
+
+# The one sentence that stops a user expecting an action this build has no
+# code for.
+pub fn readonly_note(zh: bool) -> string:
+    # Must fit on one line: the first draft ("Read-only: this build never
+    # changes ZRAM settings and never runs swapoff.") rendered as "never
+    # run..." on screen, which turns a statement of the safety boundary into a
+    # sentence that trails off. Shortened until the whole sentence is visible.
+    label(zh,
+          "Read-only: changes no ZRAM setting, never runs swapoff.",
+          "只读：不修改 ZRAM 配置，也不会执行 swapoff。")
+
+# File names the policy phase would have to touch. Stating the boundary makes
+# the absence auditable: nothing in this tree writes these paths.
+pub fn policy_scope_note(zh: bool) -> string:
+    label(zh,
+          "Changing disksize, stopping a device or running swapoff is out of scope for this version.",
+          "修改 disksize、停止设备或 swapoff 不在本版本范围内。")
+
+pub fn zh_reason(code: i64) -> string:
+    if code == E_NO_SWAPS: return "/proc/swaps 无法读取"
+    if code == E_UNPARSED: return "/proc/swaps 格式无法识别"
+    if code == E_NO_SYSFS: return "/sys/block 下没有该设备"
+    if code == E_NO_DISKSIZE: return "disksize 无法读取"
+    if code == E_DISKSIZE_FMT: return "disksize 不是十进制字节数"
+    if code == E_DISKSIZE_ZERO: return "disksize 为 0（设备未配置）"
+    if code == E_NO_MMSTAT: return "mm_stat 无法读取"
+    if code == E_MMSTAT_FMT: return "mm_stat 字段缺失或格式异常"
+    if code == E_ALGO_MISSING: return "comp_algorithm 节点不存在"
+    if code == E_ALGO_NOMARK: return "comp_algorithm 没有 [当前算法] 标记"
+    "未知原因"
+
+# Why a device is unavailable, in the user's language. The English arm keeps
+# the C reader's own reason string verbatim (a path plus strerror) so the
+# operator sees the real errno text; the Chinese arm names the same cause.
+pub fn unavailable_text(zh: bool, code: i64, reason: string) -> string:
+    let quoted_codes = code == E_NO_SYSFS or code == E_NO_DISKSIZE or code == E_NO_MMSTAT
+    let what = if zh and not quoted_codes: zh_reason(code) else: reason
+    label(zh, f"ZRAM status unavailable: {what}", f"ZRAM 状态不可用：{what}")
+
+pub fn unused_text(zh: bool, dev: string) -> string:
+    label(zh, f"{dev} exists but is not in use as swap.", f"{dev} 存在，但未作为交换分区使用。")
+
+pub fn no_zram_text(zh: bool) -> string:
+    label(zh, "No ZRAM device is in use as swap.", "没有 ZRAM 设备正在用作交换分区。")
+
+pub fn missing_device_text(zh: bool, dev: string) -> string:
+    label(zh, f"ZRAM status unavailable: {dev} not found.", f"ZRAM 状态不可用：未找到 {dev}。")
+
+# The single visible line. Everything it says came from `d`; nothing is
+# recomputed from a cached value, and nothing is invented when d.ok != OK.
+pub fn device_line(zh: bool, d: &Device) -> string:
+    if d.ok != OK: return unavailable_text(zh, d.ok, d.reason)
+    # Width budget: the canvas is 337px and this line starts at the DLU-14
+    # column, which leaves ~313px. At 7pt that is ~58 characters before the
+    # draw layer truncates with "...", and a truncated row hides the algorithm
+    # -- the one field a user cannot reconstruct. So the long forms ("used of",
+    # "compression", "algorithm") are written short here on purpose. Measured
+    # against the real render, not estimated: the first version lost the tail
+    # of this line on screen and the CI screenshot caught it.
+    let head = label(zh, f"ZRAM {d.dev}: ", f"ZRAM {d.dev}：")
+    let used = label(zh, f"{kib_text(d.used_kib)} / {kib_text(d.size_kib)}",
+                     f"{kib_text(d.used_kib)} / {kib_text(d.size_kib)}")
+    let ratio = label(zh, f"compression {ratio_text(d.orig_data_bytes, d.compr_data_bytes)}x",
+                      f"压缩比 {ratio_text(d.orig_data_bytes, d.compr_data_bytes)}x")
+    f"{head}{used}  {ratio}  {d.algorithm}"
+
+# The second, dimmer line: physical payload, then the deliberately-absent
+# policy, so the row states what it is NOT as plainly as what it is.
+pub fn memory_line(zh: bool, d: &Device) -> string:
+    if d.ok != OK: return policy_scope_note(zh)
+    let mem = label(zh, f"{mib_text(d.mem_used_bytes)} in memory for {mib_text(d.orig_data_bytes)}",
+                    f"占用内存 {mib_text(d.mem_used_bytes)}，承载数据 {mib_text(d.orig_data_bytes)}")
+    let peak = if d.mem_used_max_bytes >= 0:
+        label(zh, f"peak {mib_text(d.mem_used_max_bytes)}", f"峰值 {mib_text(d.mem_used_max_bytes)}")
+    else:
+        label(zh, "peak unavailable", "峰值不可用")
+    f"{mem}  {peak}"
+
+# ---------------------------------------------------------------- tests ---
+# These run under `zam test .` with no machine access: every value below is
+# passed in explicitly, so the formatting rules are checked without claiming a
+# reading of anything.
+
+pub fn sample_ok() -> Device:
+    Device(dev: "zram0", ok: OK, reason: "", swapped: true,
+           size_kib: 1581000, used_kib: 425500,
+           priority: 100, disksize_bytes: 16577986560, algorithm: "zstd",
+           orig_data_bytes: 4210171904, compr_data_bytes: 1145487852,
+           mem_used_bytes: 1170468864, mem_limit_bytes: 0,
+           mem_used_max_bytes: 6698958848, mem_used_max_reason: "")
+
+fn test_mib_text_never_invents_a_zero() -> !string:
+    assert mib_text(0) == "0 MiB"
+    assert mib_text(-1) == "-"
+    assert mib_text(1048576) == "1 MiB"
+    assert mib_text(16577986560) == "15810 MiB"
+
+fn test_kib_text_never_invents_a_zero() -> !string:
+    assert kib_text(-7) == "-"
+    assert kib_text(0) == "0 MiB"
+    assert kib_text(1581000) == "1543 MiB"
+
+fn test_ratio_is_dash_when_nothing_is_stored() -> !string:
+    # 0/0 must not be infinity, must not be 1, and must not divide.
+    assert ratio_text(0, 0) == "-"
+    assert ratio_text(0, 500) == "-"
+    assert ratio_text(-1, 10) == "-"
+    assert ratio_text(100, -1) == "-"
+    assert ratio_text(1000, 250) == "0.25"
+    assert ratio_text(1000, 260) == "0.26"
+    assert ratio_text(1000000, 12345) == "0.01"
+    assert ratio_text(1000, 1000) == "1.00"
+
+fn test_line_reports_reason_instead_of_numbers() -> !string:
+    let d = Device(dev: "zram0", ok: E_NO_MMSTAT,
+                   reason: "/sys/block/zram0/mm_stat: No such file or directory",
+                   swapped: true, size_kib: 0, used_kib: 0, priority: 100,
+                   disksize_bytes: -1, algorithm: "zstd",
+                   orig_data_bytes: -1, compr_data_bytes: -1, mem_used_bytes: -1,
+                   mem_limit_bytes: -1, mem_used_max_bytes: -1, mem_used_max_reason: "")
+    let en = device_line(false, &d)
+    assert en.contains("unavailable")
+    assert en.contains("mm_stat")
+    assert not en.contains("0 MiB")
+    let cn = device_line(true, &d)
+    assert cn.contains("不可用")
+    assert cn.contains("mm_stat")
+
+fn test_disk_size_zero_is_a_reason_not_a_zero_ratio() -> !string:
+    let d = Device(dev: "zram0", ok: E_DISKSIZE_ZERO,
+                   reason: "/sys/block/zram0/disksize is 0 (device not configured)",
+                   swapped: true, size_kib: 0, used_kib: 0, priority: 5,
+                   disksize_bytes: 0, algorithm: "lzo",
+                   orig_data_bytes: 0, compr_data_bytes: 0, mem_used_bytes: 0,
+                   mem_limit_bytes: 0, mem_used_max_bytes: 0, mem_used_max_reason: "")
+    let en = device_line(false, &d)
+    assert en.contains("unavailable")
+    assert en.contains("disksize")
+    assert not en.contains("MiB")
+
+fn test_line_shows_measured_values() -> !string:
+    let d = sample_ok()
+    let en = device_line(false, &d)
+    assert en.contains("zram0")
+    assert en.contains("415 MiB / 1543 MiB")
+    assert en.contains("compression 0.27x")
+    # The algorithm name is last on the line, so it is the first thing a too-long
+    # row loses. It is asserted separately for that reason -- and the CI leg
+    # checks it against the live comp_algorithm node, not against this fixture.
+    assert en.contains("zstd")
+    let cn = device_line(true, &d)
+    assert cn.contains("415 MiB / 1543 MiB")
+    assert cn.contains("压缩比 0.27x")
+    # A row must fit the 337px canvas: the renderer truncates with "...", which
+    # would silently drop the algorithm and the whole read-only note.
+    assert en.len() <= 58
+    assert cn.len() <= 58
+
+fn test_memory_line_shows_payload_and_peak() -> !string:
+    let d = sample_ok()
+    let en = memory_line(false, &d)
+    assert en.contains("1116 MiB in memory for 4015 MiB")
+    assert en.contains("peak 6388 MiB")
+    assert not en.contains("out of scope")
+
+fn test_unreadable_peak_is_labelled() -> !string:
+    let mut d = sample_ok()
+    d.mem_used_max_bytes = -1
+    d.mem_used_max_reason = "mem_used_max: Permission denied"
+    let en = memory_line(false, &d)
+    assert en.contains("peak unavailable")
+    assert not en.contains("peak 0 MiB")
+
+fn test_readonly_note_names_both_boundaries() -> !string:
+    let en = readonly_note(false)
+    assert en.contains("Read-only")
+    assert en.contains("swapoff")
+    let cn = readonly_note(true)
+    assert cn.contains("只读")
+    assert cn.contains("swapoff")
+    let scope = policy_scope_note(false)
+    assert scope.contains("out of scope")
+    assert scope.contains("disksize")
+
+fn test_unavailable_text_picks_the_language() -> !string:
+    let en = unavailable_text(false, E_ALGO_NOMARK, "comp_algorithm (no [current] marker)")
+    assert en.contains("comp_algorithm")
+    let cn = unavailable_text(true, E_ALGO_NOMARK, "ignored")
+    assert cn.contains("当前算法")
+    assert unavailable_text(true, E_UNPARSED, "x").contains("无法识别")
+
+fn test_missing_device_text() -> !string:
+    assert missing_device_text(false, "zram1").contains("zram1 not found")
+    assert missing_device_text(true, "zram1").contains("未找到 zram1")
+    assert no_zram_text(false).contains("No ZRAM device")
+    assert unused_text(true, "zram2").contains("zram2")

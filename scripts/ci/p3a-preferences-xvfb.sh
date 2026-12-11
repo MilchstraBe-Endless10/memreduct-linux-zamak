@@ -296,6 +296,34 @@ assert_changed() {
   ok "pixels_changed=$metric report=$report"
 }
 
+# PRD F-06：ZRAM 只读行 —— 屏幕上的数字必须等于这台机器此刻的数字
+#
+# 期望值由 scripts/ci/zram-row-check.py 现场从 /proc/swaps 与
+# /sys/block/<dev>/{disksize,comp_algorithm,mm_stat} 算出来，再对窗口里那块
+# ROI 做 OCR 逐项比对。**不写死任何一个数**：本机 zram 用量每次开机都不同，
+# 写死的期望值要么长期红、要么被后人改成「大致对」的弱断言 —— 后者更坏，
+# 因为它看起来是绿的。
+#
+# 这一段同时是「没有写操作」的现场证据：只以 "r" 打开上面这些文件，不写
+# /sys/block/zram*、不调 swapon/swapoff/zramctl、不碰用户 swapfile。
+# 拿不到证据时登记 NOT RUN（无 zram 设备 / 无 tesseract），既不判 PASS 也不判 FAIL。
+assert_zram_readonly_row() {
+  local capture="$1" status
+  set +e
+  python3 "$root/scripts/ci/zram-row-check.py" "$capture" "$artifact_dir"
+  status=$?
+  set -e
+  case "$status" in
+    0) ok "zram_row_shows_measured_values capture=$capture" ;;
+    3) not_run zram_readonly_row no_zram_device "$artifact_dir/zram-row-ocr.txt" ;;
+    4) not_run zram_readonly_row tesseract_unavailable "$artifact_dir/zram-row-ocr.txt" ;;
+    *)
+      printf 'ZRAM row on screen does not match a live /proc/swaps+mm_stat read (status=%s).\n' "$status" >&2
+      [[ -f "$artifact_dir/zram-row-ocr.txt" ]] && cat "$artifact_dir/zram-row-ocr.txt" >&2
+      return 1
+      ;;
+  esac
+}
 # ---------------------------------------------------------------------------
 # NOT RUN 机制
 # ---------------------------------------------------------------------------
@@ -1243,6 +1271,8 @@ assert_config "$default_language" "$default_theme" reset-default-restart
 capture_state reset-default-restarted
 assert_same "$artifact_dir/fresh-default-view-menu.png" "$artifact_dir/reset-default-restarted-view-menu.png" reset-default-restart-view.txt
 assert_same "$artifact_dir/fresh-default-language-menu.png" "$artifact_dir/reset-default-restarted-language-menu.png" reset-default-restart-language.txt
+# F-06：ZRAM 只读行（复用上面这张 337x369 client 截图，不额外抓一次）
+assert_zram_readonly_row "$artifact_dir/reset-default-restarted-view-full.png"
 if grep -Eiq 'drop_caches|pkexec|polkit|swapoff|zramctl|mr_start_reclaim|memreduct-zamak-helper' "$artifact_dir"/fresh-default.log "$artifact_dir"/en-light-first.log "$artifact_dir"/restart-*.log; then
   printf 'Normal-mode GUI logs mention a privileged operation.\n' >&2
   exit 1
