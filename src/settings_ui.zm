@@ -1,9 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Canvas-rendered settings shell based on Mem Reduct v.3.5.2 resource.rc.
-# All setting controls remain non-persistent and non-operational in this phase.
+# Dialog interaction only; main owns locale/theme state and persistence.
 use std/ui
 use ui_geometry
 use settings_resources
+
+# Stable event results consumed by main after any required preference transaction.
+pub fn action_none() -> i64: 0
+pub fn action_close() -> i64: 1
+pub fn action_select_english() -> i64: 10
+pub fn action_select_simplified_chinese() -> i64: 11
+pub fn action_reset_preferences() -> i64: 12
+pub fn action_toggle_always_on_top() -> i64: 13
+pub fn action_toggle_confirm_clear() -> i64: 14
+
+struct TestPreview:
+    resource_id: i64
+    checked: bool
 
 pub struct State:
     page: i64
@@ -16,8 +29,7 @@ pub struct State:
     language_open: bool
     language_focus: i64
     test_mode: bool
-    widget_preview_id: i64
-    widget_preview_checked: bool
+    test_preview: TestPreview
     logged_page: i64
     logged_zh: bool
     logged_width: f64
@@ -26,9 +38,18 @@ pub struct State:
     emit_geometry: bool
     region_scroll: i64
     logged_region_scroll: i64
+    # Live values of the two settings this build actually persists (schema 2).
+    # They are seeded from the store every time the dialog opens, so the boxes
+    # can never show a value the disk does not hold.
+    always_on_top: bool
+    confirm_clear: bool
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, widget_preview_id: 0, widget_preview_checked: false, logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1)
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true)
+
+pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool):
+    s.always_on_top = always_on_top
+    s.confirm_clear = confirm_clear
 
 fn checkbox_preview_spec(id: i64) -> settings_resources.ControlSpec:
     if id == 116: return settings_resources.lookup(0, id)
@@ -39,30 +60,38 @@ pub fn enable_widget_preview_checkbox(s: &mut State, id: i64):
     if not s.test_mode: return
     let resource = checkbox_preview_spec(id)
     if resource.kind != "checkbox": return
-    s.widget_preview_id = id
-    s.widget_preview_checked = resource.checked
+    s.test_preview.resource_id = id
+    s.test_preview.checked = resource.checked
     s.page = resource.page
     s.focus = 100 + resource.page
-    println(f"CI_WIDGET_PREVIEW enabled=true resource={id} persistence=none side_effects=none")
+    println(f"CI_WIDGET_PREVIEW enabled=true resource={id} page_idd={page_dialog_id(resource.page)} checked={s.test_preview.checked} persistence=none side_effects=none")
 
 fn checkbox_enabled(s: &State, id: i64, resource_enabled: bool) -> bool:
-    resource_enabled or (s.test_mode and s.widget_preview_id == id and preview_checkbox_on_page(s) == id)
+    resource_enabled or (s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id)
 
 fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
-    if s.test_mode and s.widget_preview_id == id and preview_checkbox_on_page(s) == id: return s.widget_preview_checked
+    if s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id: return s.test_preview.checked
+    if id == 116: return s.always_on_top
+    if id == 120: return s.confirm_clear
     resource_checked
 
 fn toggle_preview_checkbox(s: &mut State, id: i64, source: string, zh: bool):
-    if not s.test_mode or s.widget_preview_id != id or preview_checkbox_on_page(s) != id: return
-    s.widget_preview_checked = not s.widget_preview_checked
+    if not s.test_mode or s.test_preview.resource_id != id or preview_checkbox_on_page(s) != id: return
+    s.test_preview.checked = not s.test_preview.checked
     s.status = text(zh, "Preview only; no setting changed or saved", "仅预览；未更改或保存设置")
-    println(f"CI_WIDGET_PREVIEW resource={id} checked={s.widget_preview_checked} source={source} persistence=none side_effects=none")
+    println(f"CI_WIDGET_PREVIEW resource={id} checked={s.test_preview.checked} source={source} persistence=none side_effects=none")
 
 fn preview_checkbox_on_page(s: &State) -> i64:
-    if s.widget_preview_id == 0: return 0
-    let resource = settings_resources.lookup(s.page, s.widget_preview_id)
-    if resource.kind == "checkbox": return s.widget_preview_id
+    if not s.test_mode or s.test_preview.resource_id == 0: return 0
+    let resource = settings_resources.lookup(s.page, s.test_preview.resource_id)
+    if resource.kind == "checkbox": return s.test_preview.resource_id
     0
+
+fn reset_question(zh: bool) -> string:
+    text(zh, "Reset language and app theme?", "重置界面语言和应用主题？")
+
+fn reset_default_description(zh: bool) -> string:
+    text(zh, "Default: English + Light (en + light)", "默认：English + 亮色（en + light）")
 
 fn text(zh: bool, en: string, cn: string) -> string:
     if zh: return cn
@@ -234,6 +263,9 @@ fn checkbox_focus_rect(r: &ui.Rect, label_width: f64) -> ui.Rect:
     let label_x = r.x + ui_geometry.settings_checkbox_label_inset_px()
     let width = min(label_width, max(0.0, r.right() - label_x))
     ui.rect(label_x - 2.0, r.y + 1.0, width + 4.0, max(0.0, r.h - 2.0))
+
+fn reset_choice_focused(s: &State, target: i64) -> bool:
+    s.modal == 1 and s.focus == target
 
 fn checkbox(s: &State, p: &ui.Painter, w: f64, h: f64, id: i64, title: string, fg: &ui.Color, disabled: &ui.Color, border: &ui.Color, focus: &ui.Color):
     let resource = settings_resources.lookup(s.page, id)
@@ -524,6 +556,10 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
         let locale = text(zh, "en", "zh-CN")
         let theme_name = if dark: "dark" else: "light"
         println(f"CI_SETTINGS_PAGE idd={page_dialog_id(s.page)} page={page_title(s.page, zh)} locale={locale} controls={page_control_ids(s.page)} child_dlu=260x168 provisional_canvas={width}x{height} theme={theme_name}")
+        let preview_id = preview_checkbox_on_page(s)
+        if preview_id != 0:
+            let preview = settings_resources.lookup(s.page, preview_id)
+            println(f"CI_WIDGET_PREVIEW_STATE resource={preview_id} page_idd={page_dialog_id(s.page)} checked={checkbox_checked(s, preview_id, preview.checked)} enabled={checkbox_enabled(s, preview_id, preview.linux_enabled)}")
         let canvas_page = ui_geometry.settings_page_rect(width, height)
         println(f"CI_SETTINGS_GEOMETRY page_idd={page_dialog_id(s.page)} locale={locale} state=default resource={page_dialog_id(s.page)} part=page x={canvas_page.x} y={canvas_page.y} w={canvas_page.w} h={canvas_page.h} theme={theme_name}")
     # The Windows client surface outside the navigation tree uses the system
@@ -593,8 +629,8 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
         let modal = ui_geometry.settings_reset_modal_rect(width, height)
         p.fill_rect(&modal, &bg)
         outline(p, &modal, &border)
-        canvas_text(s, p, 83, "question", modal.x + 10.0, modal.y + 10.0, text(zh, "Reset all application settings?", "确定要将所有设置恢复默认吗？"), fg, 8.0, false)
-        canvas_text(s, p, 0, "limitation", modal.x + 10.0, modal.y + 27.0, text(zh, "No settings are saved in this build.", "当前版本尚未保存设置。"), disabled, 8.0, false)
+        canvas_text(s, p, 83, "question", modal.x + 10.0, modal.y + 10.0, reset_question(zh), fg, 8.0, false)
+        canvas_text(s, p, 0, "limitation", modal.x + 10.0, modal.y + 27.0, reset_default_description(zh), disabled, 8.0, false)
         let yes = ui_geometry.settings_modal_button_rect(width, height, true)
         let no = ui_geometry.settings_modal_button_rect(width, height, false)
         p.fill_rect(&yes, &button_bg)
@@ -603,6 +639,8 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
         outline(p, &no, &border)
         canvas_text(s, p, 105, "confirm-reset", yes.x + 19.0, yes.y + 5.0, text(zh, "Reset", "重置"), fg, 8.0, false)
         canvas_text(s, p, 0, "cancel-reset", no.x + 19.0, no.y + 5.0, text(zh, "Cancel", "取消"), fg, 8.0, false)
+        if reset_choice_focused(s, 701): outline(p, &yes, &fg)
+        if reset_choice_focused(s, 702): outline(p, &no, &fg)
 
     if s.language_open and s.page == 0:
         let combo = resource_rect(s, 123, width, height)
@@ -691,7 +729,10 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
     return 0.0
 
 fn unavailable_status(target: i64, zh: bool) -> string:
-    if target == 119: return text(zh, "UAC is Windows-only; Polkit is never bypassed. This upstream state is read-only.", "UAC 为 Windows 专有；不会绕过 Polkit。此上游状态仅供只读参考。")
+    if target == 117: return text(zh, "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own.", "未实现：开机自启需要写入会话级自启动项，本版本不会自行创建。")
+    if target == 118: return text(zh, "Not implemented: starting minimized needs a tray icon to restore the window; this build has no tray.", "未实现：启动时最小化需要托盘图标才能找回窗口；本版本没有托盘支持。")
+    if target == 119: return text(zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
+    if target == 121: return text(zh, "Not implemented: this product has no network component, so nothing checks for updates.", "未实现：本产品无联网组件，不会检查更新。")
     if target == 124 or target == 125 or target == 126 or target == 127 or target == 128 or target == 129 or target == 130 or target == 131 or target == 132 or target == 153:
         return text(zh, "Cleanup is disabled; upstream defaults are read-only and are not saved", "清理功能已禁用；上游默认值仅供只读参考且不会保存")
     if target == 133 or target == 134 or target == 135 or target == 136 or target == 137 or target == 139 or target == 140:
@@ -714,20 +755,22 @@ pub fn release(s: &mut State, target: f64, zh: bool) -> i64:
         if s.test_mode: println("CI_SETTINGS_LANGUAGE_CANCEL reason=outside-release")
     if was_pressed != 0.0 and was_pressed == target:
         return click(s, target, zh)
-    0
+    action_none()
 
 pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
     s.pressed = 0.0
     if s.modal == 1:
         if target == 701.0:
             s.modal = 0
-            s.status = text(zh, "No settings changed; persistence is not implemented", "没有更改设置；设置持久化尚未实现")
-            if s.test_mode: println("CI_RESET_CONFIRMED no_system_change=true")
+            s.focus = 106
+            if s.test_mode: println(f"CI_RESET_CONFIRMED action={action_reset_preferences()}")
+            return action_reset_preferences()
         elif target == 702.0 or target == 700.0:
             s.modal = 0
+            s.focus = 106
             s.status = text(zh, "Reset cancelled", "已取消重置")
             if s.test_mode: println("CI_RESET_CANCELLED no_system_change=true")
-        return 0
+        return action_none()
     if s.language_open and target != 123.0 and target != 801.0 and target != 802.0:
         s.language_open = false
         if s.test_mode: println("CI_SETTINGS_LANGUAGE_CANCEL reason=outside-click")
@@ -737,14 +780,14 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
         s.status = ""
         if s.test_mode: println(f"CI_SETTINGS_NAV resource=104 page_idd={page_dialog_id(s.page)} page={page_title(s.page, zh)}")
     elif target == 105.0:
-        s.focus = 106
+        s.focus = 701
         s.modal = 1
         s.status = ""
         if s.test_mode: println("CI_RESET_CONFIRMATION resource=105 resource_string=83")
     elif target == 106.0:
         s.focus = 107
         if s.test_mode: println("CI_SETTINGS_CLOSE resource=106 action=return_to_main")
-        return 1
+        return action_close()
     elif target == 123.0:
         s.focus = 105
         s.language_open = not s.language_open
@@ -752,21 +795,17 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
             if zh: s.language_focus = 802
             else: s.language_focus = 801
         if s.test_mode: println(f"CI_SETTINGS_LANGUAGE resource=123 popup_open={s.language_open}")
-    elif s.widget_preview_id != 0 and target == f64(s.widget_preview_id):
-        s.focus = s.widget_preview_id
-        toggle_preview_checkbox(s, s.widget_preview_id, "mouse", zh)
-    elif target == 801.0 or target == 802.0:
+    elif s.test_preview.resource_id != 0 and target == f64(s.test_preview.resource_id):
+        s.focus = s.test_preview.resource_id
+        toggle_preview_checkbox(s, s.test_preview.resource_id, "mouse", zh)
+    elif s.language_open and s.page == 0 and (target == 801.0 or target == 802.0):
         s.language_open = false
         if target == 801.0:
-            # The main loop redraws with the destination locale after this
-            # returns 2, so the feedback must already use that locale too.
-            s.status = "Language selection applies for this session only; settings are not saved"
-            if s.test_mode: println("CI_SETTINGS_LANGUAGE_SELECT resource=123 locale=en")
-            if zh: return 2
+            if s.test_mode: println(f"CI_SETTINGS_LANGUAGE_SELECT resource=123 locale=en action={action_select_english()}")
+            return action_select_english()
         else:
-            s.status = "语言选择仅在当前会话有效；设置不会保存"
-            if s.test_mode: println("CI_SETTINGS_LANGUAGE_SELECT resource=123 locale=zh-CN")
-            if not zh: return 2
+            if s.test_mode: println(f"CI_SETTINGS_LANGUAGE_SELECT resource=123 locale=zh-CN action={action_select_simplified_chinese()}")
+            return action_select_simplified_chinese()
     elif target >= 1240.0 and target < 1248.0:
         let index = i64(target - 1240.0)
         s.status = unavailable_status(124, zh)
@@ -780,11 +819,27 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
         let index = i64(target - 1400.0)
         s.status = unavailable_status(140, zh)
         if s.test_mode: println(f"CI_SETTINGS_DISABLED resource=140 row={index} action=none")
+    elif target == 116.0:
+        s.focus = 116
+        s.always_on_top = not s.always_on_top
+        s.status = text(zh,
+            if s.always_on_top: "Always on top enabled and saved" else: "Always on top disabled and saved",
+            if s.always_on_top: "窗口置顶已开启并保存" else: "窗口置顶已关闭并保存")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=116 always_on_top={s.always_on_top} persistence=immediate")
+        return action_toggle_always_on_top()
+    elif target == 120.0:
+        s.focus = 120
+        s.confirm_clear = not s.confirm_clear
+        s.status = text(zh,
+            if s.confirm_clear: "Cleanup confirmation enabled and saved" else: "Cleanup confirmation disabled and saved",
+            if s.confirm_clear: "清理确认已开启并保存" else: "清理确认已关闭并保存")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} persistence=immediate")
+        return action_toggle_confirm_clear()
     elif target >= 116.0 and target <= 154.0:
         let id = i64(target)
         s.status = unavailable_status(id, zh)
-        if s.test_mode: println(f"CI_SETTINGS_DISABLED resource={id} action=none")
-    0
+        if s.test_mode: println(f"CI_SETTINGS_DISABLED resource={id} action=none reason=platform-or-unimplemented")
+    action_none()
 
 pub fn scroll(s: &mut State, x: f64, y: f64, width: f64, height: f64, delta: i64) -> bool:
     if delta == 0 or s.modal != 0 or s.page != 1: return false
@@ -825,13 +880,26 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
     if s.modal == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b":
             s.modal = 0
+            s.focus = 106
             s.status = text(zh, "Reset cancelled", "已取消重置")
             if s.test_mode: println("CI_RESET_CANCELLED no_system_change=true")
-        elif name == "Enter" or name == "Return" or name == "\r" or name == "\n":
+        elif name == "Tab" or name == "\t":
+            s.focus = if s.focus == 701: 702 else: 701
+            if s.test_mode: println(f"CI_RESET_FOCUS choice={s.focus}")
+        elif name == "Shift+Tab" or name == "ISO_Left_Tab":
+            s.focus = if s.focus == 701: 702 else: 701
+            if s.test_mode: println(f"CI_RESET_FOCUS choice={s.focus}")
+        elif name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "Space" or name == "space" or name == " " or name == "Spacebar":
+            let choice = s.focus
             s.modal = 0
-            s.status = text(zh, "No settings changed; persistence is not implemented", "没有更改设置；设置持久化尚未实现")
-            if s.test_mode: println("CI_RESET_CONFIRMED no_system_change=true")
-        return 0
+            s.focus = 106
+            if choice == 702:
+                s.status = text(zh, "Reset cancelled", "已取消重置")
+                if s.test_mode: println("CI_RESET_CANCELLED no_system_change=true source=keyboard")
+            else:
+                if s.test_mode: println(f"CI_RESET_CONFIRMED action={action_reset_preferences()} source=keyboard")
+                return action_reset_preferences()
+        return action_none()
     if s.language_open:
         if name == "Escape" or name == "Esc" or name == "\x1b":
             s.language_open = false
@@ -857,21 +925,24 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
         elif name == "End" or name == "PageDown":
             s.language_focus = 802
             if s.test_mode: println(f"CI_SETTINGS_LANGUAGE_KEY name={name} focus={s.language_focus}")
-        elif name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "Space" or name == " ":
+        elif name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "Space" or name == "space" or name == " ":
             let selected = s.language_focus
             s.language_open = false
-            if s.test_mode: println(f"CI_SETTINGS_LANGUAGE_KEY name={name} selected={selected}")
-            if selected == 801 and zh: return 2
-            if selected == 802 and not zh: return 2
-        return 0
+            if selected == 801:
+                if s.test_mode: println(f"CI_SETTINGS_LANGUAGE_KEY name={name} selected={selected} action={action_select_english()}")
+                return action_select_english()
+            if selected == 802:
+                if s.test_mode: println(f"CI_SETTINGS_LANGUAGE_KEY name={name} selected={selected} action={action_select_simplified_chinese()}")
+                return action_select_simplified_chinese()
+        return action_none()
     if name == "Escape" or name == "Esc" or name == "\x1b":
         if s.test_mode: println("CI_SETTINGS_ESCAPE action=return_to_main")
-        return 1
+        return action_close()
     if name == "Tab" or name == "\t":
         next_focus(s, 1)
     elif name == "Shift+Tab":
         next_focus(s, -1)
-    elif (name == "Up" or name == "Down" or name == "Space" or name == " " or name == "F4" or name == "Alt+Down") and s.focus == 105 and s.page == 0:
+    elif (name == "Up" or name == "Down" or name == "Space" or name == "space" or name == " " or name == "F4" or name == "Alt+Down") and s.focus == 105 and s.page == 0:
         s.language_open = true
         if zh: s.language_focus = 802
         else: s.language_focus = 801
@@ -899,27 +970,51 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
             s.page = s.focus - 100
         elif s.focus == 107:
             if s.test_mode: println("CI_SETTINGS_CLOSE resource=106 action=return_to_main source=keyboard")
-            return 1
+            return action_close()
         elif s.focus == 106:
+            s.focus = 701
             s.modal = 1
+            s.status = ""
             if s.test_mode: println("CI_RESET_CONFIRMATION resource=105 resource_string=83")
         elif s.focus == 105 and s.page == 0:
             s.language_open = true
             if zh: s.language_focus = 802
             else: s.language_focus = 801
             if s.test_mode: println("CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=keyboard")
-    elif name == "Space" or name == " " or name == "Spacebar":
+    elif name == "Space" or name == "space" or name == " " or name == "Spacebar":
         if s.focus >= 100 and s.focus <= 104:
             s.page = s.focus - 100
         elif preview_checkbox_on_page(s) != 0 and s.focus == preview_checkbox_on_page(s):
-            toggle_preview_checkbox(s, s.widget_preview_id, "keyboard-space", zh)
+            toggle_preview_checkbox(s, s.test_preview.resource_id, "keyboard-space", zh)
+        elif s.focus == 116 and s.page == 0:
+            s.always_on_top = not s.always_on_top
+            s.status = text(zh,
+                if s.always_on_top: "Always on top enabled and saved" else: "Always on top disabled and saved",
+                if s.always_on_top: "窗口置顶已开启并保存" else: "窗口置顶已关闭并保存")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=116 always_on_top={s.always_on_top} source=Space")
+            return action_toggle_always_on_top()
+        elif s.focus == 120 and s.page == 0:
+            s.confirm_clear = not s.confirm_clear
+            s.status = text(zh,
+                if s.confirm_clear: "Cleanup confirmation enabled and saved" else: "Cleanup confirmation disabled and saved",
+                if s.confirm_clear: "清理确认已开启并保存" else: "清理确认已关闭并保存")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} source=Space")
+            return action_toggle_confirm_clear()
+        elif s.focus == 106:
+            s.focus = 701
+            s.modal = 1
+            s.status = ""
+            if s.test_mode: println("CI_RESET_CONFIRMATION resource=105 resource_string=83 source=Space")
+        elif s.focus == 107:
+            if s.test_mode: println("CI_SETTINGS_CLOSE resource=106 action=return_to_main source=Space")
+            return action_close()
         elif s.focus == 105 and s.page == 0:
             s.language_open = true
             if zh: s.language_focus = 802
             else: s.language_focus = 801
             if s.test_mode: println("CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=Space")
     if s.test_mode: println(f"CI_SETTINGS_KEY name={name} page_idd={page_dialog_id(s.page)} focus={s.focus}")
-    0
+    action_none()
 
 fn test_settings_resource_mapping_is_complete():
     assert page_dialog_id(0) == 101
@@ -931,7 +1026,10 @@ fn test_settings_resource_mapping_is_complete():
     assert page_control_ids(4) == "153,154"
 
 fn test_only_language_and_shell_actions_are_enabled():
-    assert unavailable_status(119, false) == "UAC is Windows-only; Polkit is never bypassed. This upstream state is read-only."
+    assert unavailable_status(119, false) == "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here."
+    assert unavailable_status(117, false) == "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own."
+    assert unavailable_status(118, false) == "Not implemented: starting minimized needs a tray icon to restore the window; this build has no tray."
+    assert unavailable_status(121, false) == "Not implemented: this product has no network component, so nothing checks for updates."
     assert unavailable_status(153, false) == "Cleanup is disabled; upstream defaults are read-only and are not saved"
     assert unavailable_status(154, false) == "Result logging is not implemented; no log was written"
 
@@ -956,10 +1054,10 @@ fn test_upstream_default_checks_are_read_only_reference_state():
 
 fn test_disabled_settings_click_does_not_change_reference_defaults():
     let mut s = initial(true)
-    assert upstream_default_checked(120, -1)
-    assert click(&mut s, 120.0, false) == 0
-    assert upstream_default_checked(120, -1)
-    assert s.status == unavailable_status(120, false)
+    assert upstream_default_checked(121, -1)
+    assert click(&mut s, 121.0, false) == 0
+    assert upstream_default_checked(121, -1)
+    assert s.status == unavailable_status(121, false)
 
 fn test_regions_list_scroll_is_bounded_and_keeps_all_rows_read_only():
     let mut s = initial(true)
@@ -1035,30 +1133,83 @@ fn test_settings_navigation_language_and_reset_are_interactive():
     assert click(&mut s, 1040.0, false) == 0
     assert s.page == 0
     assert click(&mut s, 123.0, false) == 0
-    assert s.language_open
-    assert click(&mut s, 802.0, false) == 2
+    assert s.language_open and s.language_focus == 801
+    assert click(&mut s, 802.0, false) == action_select_simplified_chinese()
     assert not s.language_open
     assert click(&mut s, 105.0, true) == 0
     assert s.modal == 1
-    assert click(&mut s, 702.0, true) == 0
+    assert click(&mut s, 700.0, true) == action_none()
+    assert s.modal == 0 and s.status == "已取消重置"
+    assert click(&mut s, 105.0, true) == action_none()
+    assert s.modal == 1
+    assert click(&mut s, 702.0, true) == action_none()
     assert s.modal == 0
     assert click(&mut s, 105.0, true) == 0
-    assert click(&mut s, 701.0, true) == 0
+    s.status = "awaiting reset result"
+    assert click(&mut s, 701.0, true) == action_reset_preferences()
     assert s.modal == 0
-    assert click(&mut s, 106.0, true) == 1
+    assert s.status == "awaiting reset result" and not s.dark
+    assert click(&mut s, 106.0, true) == action_close()
 
-fn test_language_selection_feedback_uses_destination_locale():
+fn test_language_selection_returns_explicit_locale_without_premature_update():
     let mut s = initial(true)
-    assert click(&mut s, 802.0, false) == 2
-    assert s.status == "语言选择仅在当前会话有效；设置不会保存"
+    s.status = "keep until store result"
+    assert click(&mut s, 123.0, false) == action_none()
+    assert s.language_open and s.language_focus == 801
+    assert click(&mut s, 801.0, false) == action_select_english()
+    assert not s.language_open and s.status == "keep until store result"
+
+    assert click(&mut s, 123.0, false) == action_none()
+    assert s.language_open and s.language_focus == 801
+    assert click(&mut s, 802.0, false) == action_select_simplified_chinese()
+    assert not s.language_open and s.status == "keep until store result"
+
+    # The caller passes the newly committed locale when reopening the popup.
+    assert click(&mut s, 123.0, true) == action_none()
+    assert s.language_open and s.language_focus == 802
+    assert click(&mut s, 802.0, true) == action_select_simplified_chinese()
+    assert not s.language_open and s.status == "keep until store result"
+
+    assert click(&mut s, 123.0, true) == action_none()
+    assert s.language_focus == 802
+    assert click(&mut s, 801.0, true) == action_select_english()
+    assert not s.language_open and s.status == "keep until store result"
 
     s = initial(true)
-    assert click(&mut s, 801.0, true) == 2
-    assert s.status == "Language selection applies for this session only; settings are not saved"
+    assert click(&mut s, 123.0, false) == action_none()
+    assert s.language_focus == 801
+    assert key(&mut s, "Down", false) == action_none()
+    assert s.language_focus == 802
+    assert key(&mut s, "Escape", false) == action_none()
+    assert not s.language_open
+    assert click(&mut s, 123.0, false) == action_none()
+    assert s.language_open and s.language_focus == 801
+    assert key(&mut s, "Escape", false) == action_none()
+
+    s = initial(true)
+    s.status = "keep until store result"
+    assert key(&mut s, "Tab", false) == action_none()
+    assert s.focus == 105
+    assert key(&mut s, "Enter", false) == action_none()
+    assert s.language_open and s.language_focus == 801
+    assert key(&mut s, "Enter", false) == action_select_english()
+    assert not s.language_open and s.focus == 105
+    assert s.status == "keep until store result"
+
+fn test_settings_action_codes_are_stable_and_reset_copy_is_scoped():
+    assert action_none() == 0
+    assert action_close() == 1
+    assert action_select_english() == 10
+    assert action_select_simplified_chinese() == 11
+    assert action_reset_preferences() == 12
+    assert reset_question(false) == "Reset language and app theme?"
+    assert reset_question(true) == "重置界面语言和应用主题？"
+    assert reset_default_description(false) == "Default: English + Light (en + light)"
+    assert reset_default_description(true) == "默认：English + 亮色（en + light）"
 
 fn test_escape_returns_from_settings_or_cancels_reset():
     let mut s = initial(true)
-    assert key(&mut s, "Escape", false) == 1
+    assert key(&mut s, "Escape", false) == action_close()
     s.modal = 1
     assert key(&mut s, "Escape", false) == 0
     assert s.modal == 0
@@ -1071,17 +1222,103 @@ fn test_keyboard_focus_activates_language_reset_and_close_controls():
     assert s.language_open
     assert key(&mut s, "Down", false) == 0
     assert s.language_focus == 802
-    assert key(&mut s, "Enter", false) == 2
+    assert key(&mut s, "Enter", false) == action_select_simplified_chinese()
     assert not s.language_open
 
     s.focus = 106
     assert key(&mut s, "Enter", true) == 0
     assert s.modal == 1
-    assert key(&mut s, "Escape", true) == 0
-    assert s.modal == 0
+    assert s.focus == 701
+    assert key(&mut s, "Escape", true) == action_none()
+    assert s.modal == 0 and s.focus == 106
 
     s.focus = 107
-    assert key(&mut s, "Enter", true) == 1
+    assert key(&mut s, "Enter", true) == action_close()
+
+fn test_reset_modal_focus_cycles_and_keyboard_cancel_is_reachable():
+    let mut s = initial(true)
+    assert key(&mut s, "Tab", false) == 0
+    assert key(&mut s, "Tab", false) == 0
+    assert s.focus == 106
+    assert key(&mut s, "Enter", false) == 0
+    assert s.modal == 1 and s.focus == 701
+    assert reset_choice_focused(&s, 701)
+    assert not reset_choice_focused(&s, 702)
+    assert key(&mut s, "Tab", false) == 0
+    assert s.focus == 702
+    assert not reset_choice_focused(&s, 701)
+    assert reset_choice_focused(&s, 702)
+    assert key(&mut s, "Tab", false) == 0
+    assert s.focus == 701
+    assert key(&mut s, "Shift+Tab", false) == 0
+    assert s.focus == 702
+    assert key(&mut s, "Enter", false) == 0
+    assert s.modal == 0 and s.focus == 106
+    assert not reset_choice_focused(&s, 702)
+    assert s.status == "Reset cancelled"
+
+fn test_space_activates_reset_close_and_modal_choices():
+    let mut s = initial(true)
+    s.focus = 106
+    assert key(&mut s, "Space", false) == 0
+    assert s.modal == 1 and s.focus == 701
+    assert key(&mut s, "Tab", false) == 0
+    assert s.focus == 702
+    assert key(&mut s, "Space", false) == 0
+    assert s.modal == 0 and s.focus == 106
+    assert s.status == "Reset cancelled"
+
+    assert key(&mut s, "Spacebar", false) == 0
+    assert s.modal == 1 and s.focus == 701
+    assert key(&mut s, " ", false) == action_reset_preferences()
+    assert s.modal == 0 and s.focus == 106
+
+    s.focus = 106
+    assert key(&mut s, "Enter", false) == 0
+    assert s.modal == 1 and s.focus == 701
+    s.status = "awaiting reset result"
+    assert key(&mut s, "Enter", false) == action_reset_preferences()
+    assert s.modal == 0 and s.focus == 106
+    assert s.status == "awaiting reset result" and not s.dark
+
+    s.focus = 107
+    assert key(&mut s, "Space", false) == action_close()
+
+    assert click(&mut s, 105.0, false) == 0
+    assert s.modal == 1 and s.focus == 701
+    assert click(&mut s, 702.0, false) == 0
+    assert s.modal == 0 and s.focus == 106
+    assert s.status == "Reset cancelled"
+
+fn test_lowercase_gdk_space_activates_settings_controls():
+    let mut s = initial(true)
+    s.focus = 106
+    assert key(&mut s, "space", false) == 0
+    assert s.modal == 1 and s.focus == 701
+    assert key(&mut s, "Tab", false) == 0
+    assert s.focus == 702
+    assert key(&mut s, "space", false) == 0
+    assert s.modal == 0 and s.focus == 106
+    assert s.status == "Reset cancelled"
+
+    s.focus = 106
+    assert key(&mut s, "Enter", false) == 0
+    assert s.modal == 1 and s.focus == 701
+    assert key(&mut s, "space", false) == action_reset_preferences()
+    assert s.modal == 0 and s.focus == 106
+
+    s.focus = 107
+    assert key(&mut s, "space", false) == action_close()
+
+    s = initial(true)
+    assert key(&mut s, "Tab", false) == 0
+    assert s.focus == 105
+    assert key(&mut s, "space", false) == 0
+    assert s.language_open and s.language_focus == 801
+    assert key(&mut s, "Down", false) == 0
+    assert s.language_focus == 802
+    assert key(&mut s, "space", false) == action_select_simplified_chinese()
+    assert not s.language_open
 
 fn test_combo_pointer_keyboard_focus_and_cancel_paths():
     let mut s = initial(true)
@@ -1117,7 +1354,7 @@ fn test_combo_keyboard_space_f4_alt_and_shift_tab():
     assert s.language_open and s.language_focus == 801
     assert key(&mut s, "Down", false) == 0
     assert s.language_focus == 802
-    assert key(&mut s, "Space", false) == 2
+    assert key(&mut s, "Space", false) == action_select_simplified_chinese()
     assert not s.language_open
 
     assert key(&mut s, "F4", false) == 0
@@ -1151,7 +1388,7 @@ fn test_combo_home_end_and_page_keys_select_first_and_last_without_early_apply()
 
     assert key(&mut s, "End", false) == 0
     assert s.language_open and s.language_focus == 802
-    assert key(&mut s, "Enter", false) == 2
+    assert key(&mut s, "Enter", false) == action_select_simplified_chinese()
     assert not s.language_open
 
 fn test_mouse_hit_targets_cover_all_five_resource_pages():
@@ -1184,12 +1421,12 @@ fn test_tab_order_uses_only_live_controls_and_wraps():
 
 fn test_disabled_native_settings_never_toggle_or_open():
     let mut s = initial(true)
-    assert not settings_resources.lookup(0, 116).linux_enabled
-    pointer(&mut s, 116.0, true)
+    assert not settings_resources.lookup(0, 117).linux_enabled
+    pointer(&mut s, 117.0, true)
     assert settings_resources.checkbox_visual_state(false, false, false, true, true) == 1
-    assert release(&mut s, 116.0, false) == 0
+    assert release(&mut s, 117.0, false) == 0
     assert not upstream_default_checked(116, -1)
-    assert s.status == unavailable_status(116, false)
+    assert s.status == unavailable_status(117, false)
     s.page = 3
     assert not settings_resources.lookup(3, 148).linux_enabled
     assert settings_resources.combo_visual_state(false, false, true, true, true) == 1
@@ -1197,14 +1434,16 @@ fn test_disabled_native_settings_never_toggle_or_open():
 fn test_checkbox_preview_is_test_only_transient_and_side_effect_free():
     let mut s = initial(false)
     enable_widget_preview_checkbox(&mut s, 116)
-    assert s.widget_preview_id == 0
-    assert not checkbox_enabled(&s, 116, settings_resources.lookup(0, 116).linux_enabled)
+    assert s.test_preview.resource_id == 0
+    # Preview is test-only; the control itself is now genuinely available.
+    assert settings_resources.lookup(0, 116).linux_enabled
+    assert checkbox_enabled(&s, 116, settings_resources.lookup(0, 116).linux_enabled)
 
     s = initial(true)
     enable_widget_preview_checkbox(&mut s, 125)
-    assert s.widget_preview_id == 0
+    assert s.test_preview.resource_id == 0
     enable_widget_preview_checkbox(&mut s, 116)
-    assert s.widget_preview_id == 116 and not s.widget_preview_checked
+    assert s.test_preview.resource_id == 116 and not s.test_preview.checked
     assert checkbox_enabled(&s, 116, settings_resources.lookup(0, 116).linux_enabled)
     assert not checkbox_enabled(&s, 117, settings_resources.lookup(0, 117).linux_enabled)
     assert not checkbox_checked(&s, 116, settings_resources.lookup(0, 116).checked)
@@ -1212,11 +1451,11 @@ fn test_checkbox_preview_is_test_only_transient_and_side_effect_free():
     pointer(&mut s, 116.0, true)
     assert settings_resources.checkbox_visual_state(true, false, false, true, true) == 8
     assert release(&mut s, 0.0, false) == 0
-    assert not s.widget_preview_checked
+    assert not s.test_preview.checked
 
     pointer(&mut s, 116.0, true)
     assert release(&mut s, 116.0, false) == 0
-    assert s.widget_preview_checked and s.focus == 116
+    assert s.test_preview.checked and s.focus == 116
     assert s.status == "Preview only; no setting changed or saved"
     assert settings_resources.checkbox_visual_state(true, true, false, true, false) == 7
     assert checkbox_checked(&s, 116, false)
@@ -1228,15 +1467,15 @@ fn test_checkbox_preview_keyboard_space_and_tab_order():
     assert key(&mut s, "Tab", false) == 0
     assert s.focus == 116
     assert key(&mut s, "Space", false) == 0
-    assert s.widget_preview_checked
+    assert s.test_preview.checked
     assert key(&mut s, "Enter", false) == 0
-    assert s.widget_preview_checked
+    assert s.test_preview.checked
     assert key(&mut s, "Tab", false) == 0
     assert s.focus == 105
     assert key(&mut s, "Shift+Tab", false) == 0
     assert s.focus == 116
     assert key(&mut s, "Space", true) == 0
-    assert not s.widget_preview_checked
+    assert not s.test_preview.checked
     assert s.status == "仅预览；未更改或保存设置"
 
     s = initial(true)
@@ -1246,21 +1485,25 @@ fn test_checkbox_preview_keyboard_space_and_tab_order():
 fn test_appearance_checkbox_preview_uses_resource_default_and_page_tab_order():
     let mut s = initial(true)
     enable_widget_preview_checkbox(&mut s, 136)
-    assert s.widget_preview_id == 136 and s.widget_preview_checked
+    assert s.test_preview.resource_id == 136 and s.test_preview.checked
     assert s.page == 2 and s.focus == 102
     assert checkbox_enabled(&s, 136, settings_resources.lookup(2, 136).linux_enabled)
     assert checkbox_checked(&s, 136, false)
+    assert click(&mut s, 1040.0, false) == 0
+    assert s.page == 0
+    assert click(&mut s, 1042.0, false) == 0
+    assert s.page == 2 and checkbox_checked(&s, 136, false)
     assert key(&mut s, "Tab", false) == 0
     assert s.focus == 136
     assert key(&mut s, "Space", false) == 0
-    assert not s.widget_preview_checked
+    assert not s.test_preview.checked
     assert upstream_default_checked(136, -1)
     assert key(&mut s, "Tab", false) == 0
     assert s.focus == 106
     assert key(&mut s, "Shift+Tab", false) == 0
     assert s.focus == 136
     assert key(&mut s, "Space", true) == 0
-    assert s.widget_preview_checked
+    assert s.test_preview.checked
     assert s.status == "仅预览；未更改或保存设置"
 
 fn test_groupbox_frame_inset_matches_win32_capture_without_changing_resource_rect():
@@ -1315,7 +1558,7 @@ fn test_mouse_press_survives_drag_and_release_cancels_outside_combo():
     assert(s.language_open)
     pointer(&mut s, 123.0, true)
     pointer(&mut s, 801.0, true)
-    assert(release(&mut s, 801.0, false) == 0)
+    assert(release(&mut s, 801.0, false) == action_select_english())
     assert(not s.language_open)
     assert(s.pressed == 0.0)
 
@@ -1326,5 +1569,5 @@ fn test_combo_mouse_release_selects_language_through_production_transition():
     assert(s.language_open and s.focus == 105)
     pointer(&mut s, 802.0, false)
     pointer(&mut s, 802.0, true)
-    assert(release(&mut s, 802.0, false) == 2)
+    assert(release(&mut s, 802.0, false) == action_select_simplified_chinese())
     assert(not s.language_open and s.pressed == 0.0)

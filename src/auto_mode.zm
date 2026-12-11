@@ -1,0 +1,239 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# F-05 「可选自动执行和冷却保护」的纯决策层。
+#
+# 这里没有 IO、没有时钟、没有进程调用：evaluate() 只做一件事 —— 拿一份已经
+# 读好的 /proc/meminfo 快照和一次已经读好的设置，回答「现在这一次自动回收该
+# 不该跑、如果不该跑是因为哪一条」。调用方（src/main.zm 的自动模式 tick）
+# 负责读快照、守单调时钟、执行非特权自我回收。把判断抽出来是因为它是整个
+# 功能里唯一能被穷举验证的部分：冷却、阈值边界、页缓存下限都在下面这几个
+# 常量上，可以被单元测试逐条钉住。
+#
+# 冷却、阈值、页缓存三个条件全部委托给 policy.may_reclaim —— F-05 不是另写
+# 一套阈值，而是给那套阈值一个唯一的调用点。这样「策略」只有一个定义，自动
+# 模式与将来的任何调用方不可能各说各话。
+#
+# 硬边界（与 AGENTS.md 一致）：自动模式只允许调用非特权路径
+# （mr_self_reclaim），永远不会经过 pkexec / polkit / helper。因此「不重复
+# 弹授权」不是靠记住「授权过了」，而是靠根本没有授权这一步。
+use memory
+use policy
+
+# 与 native/preferences_store.c 的稀疏键默认值和取值范围一一对应。
+# 两边各写一遍是刻意的：Zam 侧必须在设置文件读不出来时也能给出安全默认
+# （关、90%、30 分钟），不能依赖「文件里一定有」。
+pub fn default_threshold() -> i64: 90
+pub fn default_cooldown_min() -> i64: 30
+
+pub fn threshold_valid(threshold: i64) -> bool:
+    threshold >= 75 and threshold <= 98
+
+pub fn cooldown_valid(minutes: i64) -> bool:
+    minutes >= 5 and minutes <= 1440
+
+pub fn cooldown_seconds(minutes: i64) -> f64:
+    if not cooldown_valid(minutes): return f64(default_cooldown_min()) * 60.0
+    f64(minutes) * 60.0
+
+# One decision, three parts: whether to run, a stable reason code for tests
+# and CI markers, and the sentence the status line shows. The sentence is
+# specific on purpose — "the {cooldown} min cooldown still blocks it for {n}
+# min" is a fact the user can check; "auto mode is on" is not.
+pub struct Decision:
+    run: bool
+    reason: string
+    why_en: string
+    why_zh: string
+
+    pub fn label(&self, zh: bool) -> string:
+        if zh: return self.why_zh
+        self.why_en
+
+# Returns the moment the cooldown ends, or -1 when there is no previous run.
+pub fn cooldown_until(last_run: f64, minutes: i64) -> f64:
+    if last_run <= 0.0: return -1.0
+    last_run + cooldown_seconds(minutes)
+
+pub fn evaluate(s: &memory.Snapshot, enabled: bool, threshold: i64, cooldown_min: i64, now: f64, last_run: f64) -> Decision:
+    # Order matters: a disabled switch explains everything, so it is answered
+    # first. After that the configuration is checked before the machine, so a
+    # bad setting is reported as a bad setting rather than as "memory is fine".
+    if not enabled:
+        return Decision(run: false, reason: "disabled", why_en: "Automatic mode is off", why_zh: "自动模式已关闭")
+    if not threshold_valid(threshold):
+        return Decision(run: false, reason: "threshold-invalid", why_en: f"Automatic mode will not run: the threshold {threshold}% is outside 75..98%", why_zh: f"自动模式不会执行：阈值 {threshold}% 超出 75..98% 范围")
+    if not cooldown_valid(cooldown_min):
+        return Decision(run: false, reason: "cooldown-invalid", why_en: f"Automatic mode will not run: the cooldown {cooldown_min} min is outside 5..1440 min", why_zh: f"自动模式不会执行：冷却 {cooldown_min} 分钟超出 5..1440 分钟范围")
+    if last_run > 0.0 and now - last_run < cooldown_seconds(cooldown_min):
+        let waited = max(0.0, now - last_run)
+        let left = max(0.0, cooldown_seconds(cooldown_min) - waited)
+        return Decision(run: false, reason: "cooldown", why_en: f"Last automatic run {whole_minutes(waited)} min ago; the {cooldown_min} min cooldown still blocks it for {ceil_minutes(left)} min", why_zh: f"距上次自动执行仅 {whole_minutes(waited)} 分钟，{cooldown_min} 分钟冷却还剩 {ceil_minutes(left)} 分钟")
+    if s.percent() < threshold:
+        return Decision(run: false, reason: "below-threshold", why_en: f"Memory use {s.percent()}% is below the {threshold}% threshold", why_zh: f"内存占用 {s.percent()}% 低于 {threshold}% 阈值")
+    if s.page_cache < policy.min_page_cache_kib():
+        return Decision(run: false, reason: "low-page-cache", why_en: f"Reclaimable page cache is only {memory.mib(s.page_cache)} MiB, below the {policy.min_page_cache_kib() // 1024} MiB floor", why_zh: f"可回收页缓存仅 {memory.mib(s.page_cache)} MiB，低于 {policy.min_page_cache_kib() // 1024} MiB 下限")
+    Decision(run: true, reason: "due", why_en: f"Memory use {s.percent()}% reached the {threshold}% threshold and the {cooldown_min} min cooldown has elapsed", why_zh: f"内存占用 {s.percent()}% 已达 {threshold}% 阈值，且 {cooldown_min} 分钟冷却已过")
+
+# The same entry point for callers that could not read /proc/meminfo at all.
+# Nothing runs on a snapshot that does not exist.
+pub fn evaluate_unavailable(enabled: bool, why_en: string, why_zh: string) -> Decision:
+    if not enabled:
+        return Decision(run: false, reason: "disabled", why_en: "Automatic mode is off", why_zh: "自动模式已关闭")
+    Decision(run: false, reason: "sample-unavailable", why_en: why_en, why_zh: why_zh)
+
+fn whole_minutes(seconds: f64) -> i64:
+    if seconds <= 0.0: return 0
+    i64(seconds) // 60
+
+fn ceil_minutes(seconds: f64) -> i64:
+    if seconds <= 0.0: return 0
+    (i64(seconds) + 59) // 60
+
+# ---------------------------------------------------------------------------
+# Tests. Every rejection reason is exercised, plus the three boundaries that
+# decide whether the feature is honest: off by default, the cooldown is a
+# hard floor, and the threshold is inclusive.
+# ---------------------------------------------------------------------------
+fn hot_snapshot() -> memory.Snapshot!string:
+    # 95% used with a megabyte of page cache: enough to pass the policy if the
+    # moment is allowed at all.
+    memory.parse("MemTotal: 1000 kB\nMemAvailable: 50 kB\nCached: 1048576 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+
+fn cool_snapshot() -> memory.Snapshot!string:
+    # 50% used: below every threshold the settings allow.
+    memory.parse("MemTotal: 1000 kB\nMemAvailable: 500 kB\nCached: 1048576 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+
+fn test_defaults_are_off_and_safe():
+    assert default_threshold() == 90
+    assert default_cooldown_min() == 30
+    assert cooldown_seconds(30) == 1800.0
+    assert threshold_valid(75)
+    assert threshold_valid(98)
+    assert not threshold_valid(74)
+    assert not threshold_valid(99)
+    assert cooldown_valid(5)
+    assert cooldown_valid(1440)
+    assert not cooldown_valid(4)
+    assert not cooldown_valid(1441)
+    # An out-of-range cooldown falls back to the default rather than dividing
+    # by zero or disabling the cooldown entirely.
+    assert cooldown_seconds(0) == 1800.0
+    assert cooldown_seconds(-1) == 1800.0
+
+fn test_disabled_by_default_never_runs() -> !string:
+    let s = hot_snapshot()?
+    # Default settings, 24 hours of wall clock, no previous run: still nothing.
+    let d = evaluate(&s, false, default_threshold(), default_cooldown_min(), 86400.0, 0.0)
+    assert not d.run
+    assert d.reason == "disabled"
+    assert d.label(false) == "Automatic mode is off"
+    assert d.label(true) == "自动模式已关闭"
+
+fn test_runs_when_enabled_and_due() -> !string:
+    let s = hot_snapshot()?
+    let d = evaluate(&s, true, 90, 30, 100.0, 0.0)
+    assert d.run
+    assert d.reason == "due"
+    # The sentence carries the numbers the decision was made on.
+    let why = d.label(false)
+    assert why.starts_with("Memory use 95% reached the 90% threshold")
+    assert d.label(true).starts_with("内存占用 95% 已达 90% 阈值")
+
+fn test_cooldown_blocks_a_second_run() -> !string:
+    let s = hot_snapshot()?
+    let first = evaluate(&s, true, 90, 30, 1000.0, 0.0)
+    assert first.run
+    # 29 minutes later the very same snapshot is refused, and the reason says
+    # so with the remaining time rather than a generic "not now".
+    let d = evaluate(&s, true, 90, 30, 1000.0 + 29.0 * 60.0, 1000.0)
+    assert not d.run
+    assert d.reason == "cooldown"
+    let why = d.label(false)
+    assert why.starts_with("Last automatic run 29 min ago; the 30 min cooldown still blocks it for 1 min")
+    assert d.label(true).starts_with("距上次自动执行仅 29 分钟，30 分钟冷却还剩 1 分钟")
+    # Exactly 30 minutes after the last run the cooldown lets go.
+    assert evaluate(&s, true, 90, 30, 1000.0 + 1800.0, 1000.0).run
+    # One second early it still holds.
+    assert not evaluate(&s, true, 90, 30, 1000.0 + 1799.0, 1000.0).run
+
+fn test_short_cooldown_is_honoured() -> !string:
+    let s = hot_snapshot()?
+    # A 5-minute cooldown (the minimum the settings allow) still blocks at 4:59.
+    assert not evaluate(&s, true, 90, 5, 1000.0 + 299.0, 1000.0).run
+    # The 5-minute cooldown is the one actually enforced, not the 30-minute
+    # default: 299 s after a run is still inside it, and a moment with no
+    # previous run is allowed (the 30-minute test above is the one that proves
+    # the positive path against a real previous run).
+    assert not evaluate(&s, true, 90, 5, 1299.0, 1000.0).run
+    assert evaluate(&s, true, 90, 5, 1000.0, 0.0).run
+
+fn test_threshold_is_inclusive_and_specific() -> !string:
+    let cool = cool_snapshot()?
+    let d = evaluate(&cool, true, 90, 30, 100.0, 0.0)
+    assert not d.run
+    assert d.reason == "below-threshold"
+    assert d.label(false) == "Memory use 50% is below the 90% threshold"
+    assert d.label(true) == "内存占用 50% 低于 90% 阈值"
+    # 95% used against a 95 threshold is exactly at the line: run.
+    assert evaluate(hot_snapshot()?, true, 95, 30, 100.0, 0.0).run
+    # A threshold above the current use does not run even with everything else
+    # on the edge.
+    assert not evaluate(&cool, true, 75, 5, 90000.0, 0.0).run
+
+fn test_invalid_settings_are_reported_not_performed() -> !string:
+    let s = hot_snapshot()?
+    let bad_threshold = evaluate(&s, true, 99, 30, 100.0, 0.0)
+    assert not bad_threshold.run
+    assert bad_threshold.reason == "threshold-invalid"
+    assert bad_threshold.label(false) == "Automatic mode will not run: the threshold 99% is outside 75..98%"
+    let bad_cooldown = evaluate(&s, true, 90, 4, 100.0, 0.0)
+    assert not bad_cooldown.run
+    assert bad_cooldown.reason == "cooldown-invalid"
+    assert bad_cooldown.label(true) == "自动模式不会执行：冷却 4 分钟超出 5..1440 分钟范围"
+    # Disabled still wins over an invalid setting: the switch is the answer.
+    assert evaluate(&s, false, 99, 4, 100.0, 0.0).reason == "disabled"
+
+fn test_low_page_cache_is_named() -> !string:
+    let tiny = memory.parse("MemTotal: 1000 kB\nMemAvailable: 10 kB\nCached: 1024 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")?
+    let d = evaluate(&tiny, true, 90, 30, 100.0, 0.0)
+    assert not d.run
+    assert d.reason == "low-page-cache"
+    # 1024 KiB of cache is 1 MiB, below the 256 MiB floor.
+    assert d.label(false) == "Reclaimable page cache is only 1 MiB, below the 256 MiB floor"
+
+fn test_unavailable_snapshot_never_runs():
+    let off = evaluate_unavailable(false, "sample failed", "采样失败")
+    assert not off.run
+    assert off.reason == "disabled"
+    let on = evaluate_unavailable(true, "Memory sample unavailable", "内存采样不可用")
+    assert not on.run
+    assert on.reason == "sample-unavailable"
+    assert on.label(true) == "内存采样不可用"
+
+fn test_every_refusal_is_one_of_the_named_reasons() -> !string:
+    # The status line must always be able to say WHY, so the reason code set is
+    # closed. This walks the whole decision surface — switch, threshold,
+    # cooldown and memory use — and asserts each answer names one of them.
+    let s = hot_snapshot()?
+    let cool = cool_snapshot()?
+    let mut seen = 0
+    for enabled in 0..2:
+        for threshold in 74..100:
+            for cooldown in [4, 5, 30, 1440, 1441]:
+                for offset in 0..4:
+                    let now = 1000.0 + f64(offset) * 600.0
+                    for hot in 0..2:
+                        let mut d = evaluate(&cool, enabled == 1, threshold, cooldown, now, 0.0)
+                        if hot == 1: d = evaluate(&s, enabled == 1, threshold, cooldown, now, 0.0)
+                        let known = d.reason == "disabled" or d.reason == "threshold-invalid" or d.reason == "cooldown-invalid" or d.reason == "cooldown" or d.reason == "below-threshold" or d.reason == "low-page-cache" or d.reason == "due"
+                        assert known
+                        assert (d.reason == "due") == d.run
+                        assert d.label(false).len() > 0
+                        assert d.label(true).len() > 0
+                        seen += 1
+    assert seen == 2 * 26 * 5 * 4 * 2
+
+fn test_cooldown_until_matches_the_gate():
+    assert cooldown_until(0.0, 30) == -1.0
+    assert cooldown_until(-1.0, 30) == -1.0
+    assert cooldown_until(1000.0, 30) == 2800.0
+    assert cooldown_until(1000.0, 5) == 1300.0

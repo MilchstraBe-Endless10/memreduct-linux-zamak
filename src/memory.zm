@@ -79,6 +79,37 @@ pub fn percent_thousandths(used_kib: i64, total_kib: i64) -> i64:
     if total_kib <= 0: return 0
     (max(0, used_kib) * 100000 + total_kib // 2) // total_kib
 
+# /proc/pressure/memory, "some avg10=..." line, avg10 scaled to hundredths of a
+# percent (centi). The four-step main-button flow shows this number verbatim in
+# its scope-and-risk step: a high value is the machine saying it is already
+# busy, and the flow must not lure the user into pressing on anyway.
+# Returns -1 when the file or the field is unreadable — "unknown", never 0.
+pub fn psi_some_avg10_centi() -> i64!string:
+    let text = fs.read("/proc/pressure/memory")?
+    for line in text.lines():
+        let parts = line.words()
+        if len(parts) < 2: continue
+        if parts[0] != "some": continue
+        for field in parts:
+            let kv = field.split("=")
+            if len(kv) != 2: continue
+            if kv[0] != "avg10": continue
+            # avg10 is a float like "5.72". Parse the integer part and the two
+            # decimals without touching float formatting anywhere else.
+            let halves = kv[1].split(".")
+            if len(halves) != 2: fail f"invalid avg10 {kv[1]}"
+            let whole = string.parse_i64(halves[0]) catch e:
+                fail f"invalid avg10 {kv[1]}"
+            let mut frac = halves[1]
+            if len(frac) == 0: fail f"invalid avg10 {kv[1]}"
+            if len(frac) == 1: frac = frac + "0"
+            if len(frac) > 2: frac = f"{frac[0]}{frac[1]}"
+            let digits = string.parse_i64(frac) catch e:
+                fail f"invalid avg10 {kv[1]}"
+            if whole < 0: fail "negative PSI"
+            return whole * 100 + digits
+    fail "missing 'some avg10' line"
+
 fn test_read_key() -> !string:
     let sample = "MemTotal:      4096000 kB\nMemAvailable: 2048000 kB\nCached: 12345 kB\n"
     assert read_key(sample, "Cached")? == 12345

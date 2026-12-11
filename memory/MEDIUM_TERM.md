@@ -1,7 +1,96 @@
 # 中期记忆 / Roadmap State
-更新时间：2026-10-30；当前真实状态以本节为准，后续各节均为有日期的历史快照。
+更新时间：2026-11-07；当前真实状态以本节为准，后续各节均为有日期的历史快照。
 
-## 2026-10-30 当前补充：R8 指定提交 CI 修复状态
+## 2026-11-07 当前补充：R5 v4 syscall 实际发生但被驻留量限幅；结果界面修正
+
+- 用户授权的自建临时目标操作通过 Polkit，身份/启动时间/UID/scope/token 全部核验一致；唯一一次 `process_madvise(MADV_PAGEOUT)` 返回 0，`call_count=1`，但 helper 当时只观测到 64 KiB 私有驻留页，将 256 MiB 预算限幅为 65,536 bytes。进程 RSS 观察 `3640→3576 KiB`、Swap 不变；advised 字节不等于实际释放量。65,536 页数据检查通过，临时进程和 scope 正常清理。大额度效果仍未验证。
+- 再次观察到用户等待 Polkit 时目标页快速换出；helper 依据 live pagemap 正确限幅。未重试，也未操作日常进程、Swap/ZRAM 或 M0。
+- `src/main.zm` 的 PAGEOUT 结果标题已改为“内核已接受 helper 实际选定的请求”，避免让人误读为用户预算全额执行。Python/C、Shell、Zamak 0.2.0 与生产 M0+M1 profile 构建通过。更新后的协议 v4 GUI 候选仍仅在本地 AI 输出目录，尚未安装。
+
+## 2026-11-06 当前补充：R5 已安装；真实大额度回收尚未实机验收
+
+- 本地实现提交 `d6f74897fdd30f2a218512176f8ab81af6460e89`，Tree `ade839414e0f2ffc5f1cea7cbd82981ff7c9223c`，基于 `8b251faa81efe613f34d91ce433a52e0878a3bff`。UI 可选 256 MiB、512 MiB 或 1 GiB 每次请求上限；PAGEOUT 按实时 RSS 与 helper 可选映射重新限幅，exact app-scope 模式按 cgroup v2 `anon + file` charge 限幅并向唯一 scope 的 `memory.reclaim` 写入一次。额度是请求上限，不是释放量承诺。
+- 安全边界：helper 固定协议 v3、固定操作枚举和目标身份；cgroup 路径由目标重新导出并以目录 FD/`O_NOFOLLOW` 遍历；子 cgroup、成员不一致、超出 scope、身份或快照改变均失败关闭；没有拆分请求或自动重试。PAGEOUT 与 app-scope 权限检查分开。GUI 保留操作影响警告和非因果归属的前后测量。
+- 本地证据：治理 34 PASS；Python/C 233 PASS + 1 路径限制 SKIP；Shell syntax PASS；Zamak 0.2.0 check/test/build PASS（82 tests）；Arch helper/native build、生产 no-test-hook GUI build、Xvfb 模拟预算和 app-scope 状态 PASS。生产 GUI 正常模式在私有 Xvfb 启动并经 GTK Close 正常退出 0，GTK/GDK warnings 0。安装前只读 preflight 通过。
+- 候选包和 SHA-256 见 `SHORT_TERM.md` 的 R5 当前条目；测试日志/截图位于用户 AI 输出目录对应的 `MemReduct-R5-2026-11-06/` 子目录。原 worktree `artifacts/` 保留。
+- **安装状态：**获批后通过一次 `pkexec` 只替换 `/usr/bin/memreduct-zamak` 与 `/usr/libexec/memreduct-zamak-crossproc-helper`。新 SHA 分别为 `a23cbb24ca0037fed4232a2db6eada1ec58844304a7fb5e01027c10abe12dacf` 与 `6762ab9c7c5a6d5a648485a60d465caaa93fa0c65363aa30c8d76c78fe94ab83`，均 `root:root 0755`。M0 helper 与两份 Polkit policy SHA 未变，Crossproc action 可见且 helper protocol marker 为 v3。旧 GUI/helper 已备份；精确安装和回滚脚本及备份路径见 `SHORT_TERM.md` 顶部。
+- **仍未验收：**安装后没有启动 GUI 或发起 Crossproc Polkit/helper，也没有执行 PAGEOUT、`memory.reclaim`、M0 页缓存清理或 Swap/ZRAM。真实 Hyprland 流程、实际几百 MiB/1 GiB 回收、RSS/scope/MemAvailable 观察和日常应用响应均未验证。不能宣称已证明实际释放 256 MiB–1 GiB；Windows 整页 1:1 仍 NOT PASS。
+
+## 2026-11-05 当前补充：生产桥接隔离与 M0+M1 本机候选包
+
+- 本地代码 HEAD `fe5ba4a16d2a2070c60dba11eed868337f15d57f`，Tree `84b01a1aec5170b6ae0a6cf5866ab0c028e2da5e`，父 `b3bc3f5d6200197fe1deb6c48d504bb619a1648e`。生产 GUI bridge 与 CI bridge 分离，安装预检按唯一 profile marker 和两个 gate 拒绝错误 profile。
+- M0+M1 候选 GUI SHA `2a3a15584918f3298049a4b705bc8de0d558a455d38a788ca47689c756d9469d`，静态门禁、normal-mode Xvfb 主窗启动/GTK Close 及独立 CI fixture 模拟通过。该证据不包括生产 live picker、Polkit 或真实回收。
+- 本机已安装 Crossproc helper 与候选 SHA 不同；候选包含重新构建的 helper/policy、只读安装预检和本机原文件/缺失路径快照。安装/回退未执行，系统文件保持不变。
+- 治理 34、Python/C 206 PASS + 1 路径限制 SKIP、20 Shell、Zamak check/test 81/build 均通过。没有推送、Polkit/helper、内存 syscall、页缓存或 Swap/ZRAM 操作。日常 M1.3 清理仍未完成验收，Windows 3.5.2 整页像素 1:1 仍 NOT PASS。
+
+## 2026-11-05 当前补充：M1.3 目标绑定修复及 M0+M1 候选
+
+- 所有者报告此前一轮 `MADV_PAGEOUT` 虽被内核接受 16 MiB 建议，但实际 PID 与该次一次性授权的 PID 不一致。该结果属于目标完整性失败，不能作为日常应用清理通过证据；本地没有重放该操作。
+- 基础目标快照绑定位于父提交 `425d87df41364d73627bccd8dac8c1db707da8c4`；本轮新增预算/输入改动提交 `247b51465a9a067b269d595741cfa5cd29ff2ca6`（Tree `54be50458f111cfd5df55355367dab0d33d3def9`）。整合代码把候选快照绑定至 PID、start_time、UID、comm/exe/cmdline/cgroup 指纹和已复核映射摘要；授权前与特权 helper 内再验证，目标失效时拒绝，不切换至同名进程。预算为单次 16/32/64 MiB（默认 16 MiB，helper 64 MiB 硬上限），不保存、不重试，实际建议范围还受复核映射限制。
+- 本地 `m0+m1-candidate` 有两个真实生产 gate 且移除了测试 hooks，M0 页缓存和 M1 跨进程路径都进入候选构建。安装模式与只读 preflight 已有源码；preflight 通过，但本轮未安装候选、未执行卸载/回滚验证。
+- 主机只读核验发现 page-cache helper 与两份策略匹配候选 SHA，两个 Polkit action 可见；已安装 Crossproc helper 为 root:root 0755，但 SHA 与候选不符。当前候选不得直接连接该旧 helper；先取得精确更新授权并更新/验证 Crossproc helper，且保留 M0 文件。
+- Xvfb GUI 测试覆盖鼠标/键盘预算选择、取消及 mock 部分结果，零 helper/零 syscall；此前 Wayland 选择/风险/取消证据属于较旧构建，不能算本修复的 Wayland 端到端验收。当前构建的 Hyprland 输入和身份匹配真实日常回收仍未验收。
+- 本轮治理 34 PASS、Python/C 203 项中 202 PASS/1 环境路径限制 skip、Shell 语法 PASS；M0+M1 二进制与 helper 的 SHA、Zamak 日志及截图记录在 `memory/SHORT_TERM.md`。Windows 3.5.2 整页 1:1 仍 NOT PASS。没有远端写入、Polkit 请求、真实清理、Swap/ZRAM 操作。
+
+## 历史快照（2026-11-04 — M1.3 生产 Wayland 选择/取消通过，日常回收仍未授权）
+
+- 在所有者批准的本机 Hyprland 测试中，隔离 XDG profile 的空白 Pinta 进程 PID `1874718`（UID 四元组 1000，start_time `41781042`，exe `/usr/share/dotnet/dotnet`，用户 `app-pinta-m13-test-r2.scope`）通过未启用 `MEMREDUCT_CI`/`MEMREDUCT_TEST` 的生产 M0+M1 候选进入真实候选列表，index 22/32。GUI 显示其身份、790 个私有 region 及映射长度估计，并成功打开 PAGEOUT 风险页。
+- 点击 Cancel 后界面明确显示请求未开始，requested/advised bytes、regions、helper calls 均为 0；没有 Polkit、helper、`process_madvise` 或其他进程操作。Mem Reduct 测试窗正常退出 0；Pinta 的精确临时 scope 随后停止且进程退出。证据、PNG 与哈希清单见 `memory/SHORT_TERM.md` 最新条目所列 `continuation-2026-11-04-02/m0-m1-candidate/real-wayland/`。
+- 修复 `MR_CAND_SKIP_LIMIT` 未记录 32-row list ceiling 的诊断缺口；不改变候选资格或 helper 安全规则。M1.3 的目标选择/风险/取消可在真实 Wayland 使用，**实际日常应用回收仍未执行，须针对具体目标另行授权**。全页 Windows v3.5.2 1:1 仍 NOT PASS；PR 未推送/改动。
+
+## 2026-11-03 当前补充：M1.2 实测成功；M1.3 模拟 GUI 与只读实时扫描通过，日常进程回收未完成
+
+- M1.2 的真实受控测试结果来自所有者发布的 [Issue #12 验收记录](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/issues/12#issuecomment-6599614790)：一次 authenticated `MADV_PAGEOUT`，对项目创建的 1 MiB 临时子进程映射，helper 报告 1 MiB advised，resident pages 256/256→0/256，目标存活且数据完整，临时资源已清理。此值不是净释放 RAM；单次授权已耗尽。此处不是本轮重跑或独立二进制审计。
+- M1.3 本地实现位于 `feat/issue-12-m1-3-manual-reclaim`：UI/候选枚举基础提交 `3bd2a7f1b3bcb975bac3d31302fc146e61475bee`，模拟结果诚实标注修正 `e32c2ba3b802a6b90c696a2af127d04a5fcf033e`，GTK titlebar 生命周期修正 `74574a93c4059946ddc446e7787efa0a8a0e9adc`。
+- 隔离 Xvfb GUI 用固定候选夹具通过鼠标/键盘选择、确认取消、模拟授权/helper 部分结果、关闭与退出；`call_count=0`、没有进程列表扫描、syscall 或系统写入。另以临时非 root harness 对真实 `/proc` 做只读扫描：512 项 scanned、32 项 bounded candidates，opt-in helper preflight 返回 ready。随后在 Xvfb 中运行既有 opt-in GUI 候选（SHA `c8777d78f86899e27f338a7df0c750a6d6d9a5173a33080a5270a4d23bf53bb3`，`MEMREDUCT_CI=1`、live scan 非 simulation）：32 项 live picker 打开、选中一行后 Escape 取消，退出正常且无 GTK warning；没有确认目标、启动 helper/Polkit 或 syscall。以上分开验证 fixture UI、live scanner/preflight 和 live rows selection/cancel；仍不验证真实 Hyprland 或真实日常应用回收。
+- Python 190 passed / 1 个既有超长路径 skip；Zamak 0.2.0 check、80/80 tests、build；治理 34 项、Shell 20 项、默认 GUI 与 cross-process opt-in GUI 构建均通过。两个运行构建和 Xvfb evidence SHA/日志见 `memory/SHORT_TERM.md` 指向的 AI 产出目录。
+- 同次 Xvfb 日志仍观测到主 Canvas `327×359`，对照当前 provisional `337×369` 请求少 `10×10`；本轮未修此几何差异，也不据此声称视觉/1:1 通过。
+- 默认 GUI 的跨进程与页缓存特权 gate 仍关闭；本地 opt-in 候选仅启用跨进程 gate，页缓存 gate 关闭。没有运行 Polkit、helper 或真实日常目标。实际目标测试仍须针对具体目标另行授权；M1.3 未完成，ADR-0007 仍 PROPOSED。Windows 整页 1:1 仍 NOT PASS；无远端 push/PR 修改。
+- M1.2 orchestration `SystemExit(0)` 误报的脚本源码没有在本工作树或检查的 `p3c-integrate` 工作树中找到。没有对不相关的未提交 runner 代码作猜测性修改。
+
+## 2026-11-02 当前补充：Issue #12 M1.1 凭据与进程保护复审修正
+
+- 本地隔离分支 `feat/issue-12-crossproc-helper`，代码提交 `8f236dcd77325c171ff2e76771e1f948710d4ce6`（Tree `ba31f0fc6910284fb3ffdb897bc7fc75f7353b36`，父 `1c4565f6e5f4808fe4f2cf376b0508ac93dcc416`）。pkexec root-target 凭据模型按 `ruid=0/euid=0` 验证；仍要求有效 `CAP_SYS_NICE`。`PKEXEC_UID` 仅作为请求者声明，helper 另从目标 `/proc/<pid>/status` 核验 UID 四元组并要求与声明一致；同时核验完整 exe、cgroup、PID/start_time、pidfd 和祖先关系，身份不可验证或不属于该用户的受支持应用 scope 时拒绝。
+- 候选枚举与 root helper 共用保护规则；安装脚本准备了源/已安装 policy 字节一致、专属 action ID、固定 `exec.path` 与 `pkaction` 识别检查。回归通过：治理 34 项、Python 186 项（1 项超长路径环境限制 skip）、Zamak 0.2.0 76/76、check/build、Arch 原生构建、Shell 语法与 diff 检查。
+- **本地 M1.1 修改尚未推送；未安装 helper/Policy，未运行真实 pkexec 或 `process_madvise`。** 本机 `pkaction` 目前没有专属 action，符合未安装状态。安全复审后的安装仍是单独门槛；Issue #12 的一次性真实 MADV_PAGEOUT 授权不在本轮使用。
+
+## 2026-10-31 当前补充：P3A 偏好持久化与清理模拟本地候选
+
+- 本地集成分支 `codex/memred-parallel-integrator` 的代码提交为 `ba85775ecfe3b1be072e34eb2ee0f0304201eb76`（Tree `f4e84ef30525f377554be659a7cce3ea8c8795ad`，父 `d51cbf7b6572c7b386b1d77eb1cc418a015f432f`），尚未推送。偏好存储沿用已并入本地候选的 C 安全存储层；主窗现调用它实现 English/简中和亮/暗保存、启动恢复及事务式 Reset。正常模式 Xvfb 验证四种组合与重启恢复通过。当前默认值为 English + Light；ADR 产品默认仍需所有者确认。
+- 仅 `MEMREDUCT_CI=1` 下连接固定测试授权器和测试 helper 的 Clean 模拟闭环；正常生产启动保持 Clean 禁用。没有触发 Polkit、root helper、`sync`、`drop_caches` 或系统写操作。
+- 本地治理、安全、Zamak、shell 和生产 GUI/helper 构建回归通过；详细来源、输出目录及 SHA 见 `memory/SHORT_TERM.md` 最新条目。所有结论为本地候选，不代表 PR #7/远端 CI 已更新。
+- 当前仍需处理的产品验收：实际 Hyprland 键鼠交互、Windows v3.5.2 整页 1:1 还原，以及经独立安全/产品批准后的 Polkit、安装边界和目标主机特权测试。P2C 的 12 项简中来源差异继续 `DECISION_REQUIRED`。
+
+## 2026-10-31 当前补充：并行 P2C 产品代码候选
+
+- 本地隔离集成树从 `db50fd15bc8254240f70c476c0aa5a3cab954a68` 并入 UI、清理核心、视觉三条代理工作线；Integrator 另负责 `src/main.zm` 与 CI/test 集成，代码合入点 `90a3acf348b1bfe13a4aa04ac15959d9ecb3044a`。代理提交分别为 UI `10b3c21e3bb120f185958e37f5de4b77968d637e`、核心 `bc3ce482dd2192e4fb2c780816678e03718ed9aa`、视觉 `6f8147f7f101e14a56cfbaae3a53252d2af1e888`，Integrator 代码提交 `d6394996828189c6cb30a896070cb64b8974da52`；随后 `1d74922437558c96b76b069aae4afe27ce333316` 增加可见的 mock 授权/helper 中间态反馈。实际并行代理为三条，没有第四名 CI Agent 同时开发；各合并和 follow-up 只作用于本地 `codex/memred-parallel-integrator`。
+- UI 工作线修复 Reset 确认对话框键盘焦点；视觉线将 Tray ComboBox 关闭高度差从 1.5 px 降到 0.125 px（依据既有 Windows screenshot-backed 几何 artifact，未生成当前截图，也未声明整页 1:1）。
+- 核心线增加固定 pagecache 异步桥状态枚举及 fake-pkexec 测试，只在临时普通文件上模拟 helper。Integrator 在主窗加入 CI 专用确认→mock 授权→mock helper 状态机、取消/忙碌/结果反馈和无因果归属的 MemAvailable 前后观察断言；仅测试环境打开，生产 Clean 按钮保持禁用且不调用桥。ADR-0005 仍 `PROPOSED`。
+- UI 复核发现 Reset、Close 和确认框选项缺少 Space 激活，并且 GTK 小写 `space` 事件未处理；提交 `4e826f3619a1caef41775bafea8a62cb08f44946` 与 `1ba589b86d53fa0909febcce4871fb939d23c715` 补齐并新增回归测试。当前代码 HEAD `1ba589b86d53fa0909febcce4871fb939d23c715`，Tree `afa501db8b91f98908209ebeb33274afc627ac6c`。
+- 最终代码验证 PASS：治理 34；C/Python 安全 15/15；Zamak 0.2.0 75/75、check/build；生产 GUI/helper build；Shell 语法；Canvas 探针源码未变且既有 12/12 artifact 可核对；`git diff --check`。最终 GUI SHA-256 `6a8c42745de6dbe081f445b74f1219c89443df0cce143a5b650fbb55e7e91886`，构建日志和二进制位于 AI 输出目录 `报告与研究/MemReduct-Parallel-Delivery-2026-10-31/integrator-final-1ba589b/`。
+- 实际 Wayland 运行：以当前 `wayland-1` 会话、普通用户和 7 秒测试 timer 运行 exact-source GUI 两次，均正常退出 0、无 GTK warning/critical/error。一次为 Main，另一次同时打开 Settings/Appearance (IDD 103)，resource 136 checked preview 只读且无持久化/副作用。截图 337×369 和 558×335，hash 分别 `7b170ecd3b5e861be171253e5da2d8e481595ce410915e1ae207c250e90700e9`、`0dde7b2ee89174316ee9b61259abf45829623248cd4d6045cc3965e2d3005783`，在 `integrator-final-1ba589b/real-wayland/`。这验证启动/绘制/采样/定时关闭，不代表五页键鼠、主题语言配对或 1:1。
+- 未运行：缺少 Xvfb/Openbox/Weston/PowerShell，故本地 GUI XTEST、Weston 生命周期、Windows DLU/截图/新比较未运行；没有新的 GitHub CI。PR #7 远端仍 HEAD `db05ecd8ca2d49130f21a86cb5f233d378e914ad`、Base main、OPEN/Draft；main `83dbf58fb039645f08e08bc89170adcdaa7997be`，没有 push/Ready/Merge。像素 1:1 NOT PASS，95/120 同源文字仍超 2 px，12 项中文来源差异 `DECISION_REQUIRED`。
+- 集成后的 CI/测试工具单独审查未发现可安全复现的根因，未改代码；治理 34、Shell 12、diff check PASS。Xvfb/Openbox/Weston/PowerShell 缺失，GUI 与 Windows 自动实验仍 NOT RUN。
+- 下一门槛：获得推送授权后以新 HEAD 运行全部 GitHub workflows；Xvfb 流程必须验证真实 Reset 与 CI mock Clean 事件，Windows runner 必须复验 MapDialogRect/DLU 与比较链路。生产清理还需独立产品/安全审批、安装/卸载方案、真实 Polkit 生命周期审查和单独授权的目标主机验收。
+
+## 历史快照（2026-10-31 — P2C-R8 三项 CI 阻塞本地修复）
+
+- PR #7 远端仍 OPEN / Draft、Base `main@83dbf58fb039645f08e08bc89170adcdaa7997be`、Head `db05ecd8ca2d49130f21a86cb5f233d378e914ad`；没有推送或新 HEAD Actions。隔离工作树本地代码提交 `bbe588ccd24bef7828dda34066f0743b24caf350`、Tree `61dea19a945f59f9a207bf568c731ce2877b76c5`、父 `b2827621a1045ba1ebcd81e84cd81f7fc41c7c2a`。
+- P2B 将基于秒数的故障注入改为仅 CI 可用的 0600 一次性私有触发文件；在故障前验证真实采样与渲染后截图，再触发并验证错误、旧值失效、不可用重绘、前后像素变化和无成功重采样。测试状态在受控故障后锁存至进程退出。
+- P2C resource 136 修正为验证 Appearance 初始状态和资源 ID；导航事件测试先离开再返回，并断言原勾选状态保留。Checkbox 136 增加 hover/down/up、Tab/Space 状态截图、控件局部差异和无副作用断言。
+- Windows `MapDialogRect` 现使用独立 C# helper 复现外部 HWND 调用；另在受控 `CreateDialogIndirectParamW` 对话框上按实际页字体脸名、8pt 资源字号验证 RECT/PID/类/DPI/映射，并与 52 字母 GDI 宽度及原版页面实测像素矩形交叉核对。PowerShell/Windows API 未在本机执行，外部 HWND 的 `0xC0000005` 根因仍等待 Windows Runner 证据；DLU 错误未降为 SKIP。
+- 本机 PASS：治理 34 项、安全 14 项、Shell 12 项、Zamak 0.2.0 check/test/build（69/69）、production GUI/helper build、Arch build、工作流 YAML 解析及 `git diff --check`。Xvfb、Weston、PowerShell 不可用，实际 XTEST、Windows DLU 和新截图比较未运行。
+- 活动 PR #6 审计工作树未触碰。原有未跟踪 `artifacts/` 保留（21 个文件清单摘要 SHA-256 `d906a5f4606cb83a1cb3eb6f4b1ab79adfaed6ceab78805610fba5d65984e6b5`）。像素 1:1 仍 NOT PASS；无特权清理、Polkit、Swap/ZRAM、活动 Hyprland 输入均未执行。
+
+## 历史快照（2026-10-30；PR #7 db05ecd 新 HEAD 的 CI 状态）
+
+- PR #7 OPEN / Draft、Base `main@83dbf58fb039645f08e08bc89170adcdaa7997be`、Head `db05ecd8ca2d49130f21a86cb5f233d378e914ad`；新 HEAD `mergeable=true`，未合并、未改 Base/main。
+- Build [41029656984](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/41029656984) PASS；P2A [41029657044](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/41029657044) Xvfb/Weston PASS、探针 12/12；P2B [41029656992](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/41029656992) Weston PASS、Xvfb FAIL；P2C [41029656981](https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/actions/runs/41029656981) Windows/Linux capture FAIL、visual compare SKIPPED。
+- P2B 失败为过早的 15 秒采样注入与截图时序冲突；P2C Linux 的 resource 136 预览页面已在启动时选中，脚本错误等待重复导航事件；Windows Win32 校准调用 `MapDialogRect` 时访问冲突。当前本地候选 `b2827621a1045ba1ebcd81e84cd81f7fc41c7c2a`（父 db05、Tree `f404eb9aa74e6fc9d056d8a635836066d35c2fec`）仅修改三份 CI 脚本，尚未推送；Windows 假设需 hosted run 验证。
+- 本地治理 34 项、安全测试 13/13、Zamak 68/68 与 build、两个修改 Shell 的语法、diff check 均 PASS。主机缺 Xvfb/Weston/PowerShell，故本地未执行实际 GUI/Windows 修复复验；无新 HEAD Actions。
+- 视觉 1:1 仍 NOT PASS；Hyprland 键鼠、内存清理、Polkit、Swap/ZRAM 仍未验收。候选脚本提交需要独立复审与新的推送授权。
+
+## 历史快照（2026-10-30；PR #7 Head faa3426）— R8 指定提交 CI 修复状态
 
 - PR #7 远端 OPEN / Draft、Base main，HEAD faa3426a6b17f50b088c86ab56e7d7cae689af5e，main 83dbf58fb039645f08e08bc89170adcdaa7997be，未合并。指定 R8 提交已推送，main-base Build / P2A PASS，P2B Xvfb 与 P2C Linux/Windows 图形验证失败，详见 SHORT_TERM 和对应 Actions。
 - 失败在 CI harness/Win32 采集胶水：P2B 旧日志正则未包含新 collapsed=false 字段；P2C xdotool 键名 Space 无效；PowerShell 传递 [ref] RECT 给 MapDialogRect 引发访问冲突。修复已本地提交 9b5895026ae1c48a301aaf285e3cffab8f17a446（父 FAA），未推送。远端仍 FAA，不能称修复后 CI 通过。
@@ -288,3 +377,26 @@ PR #7 的 Xvfb/XTEST + Weston run `40284909745` 两项通过，Windows native ba
 - ADR 修正覆盖：预 rename 失败保持旧目标；rename 成功后新名已可见；目录 fsync 失败为 `VISIBLE_DURABILITY_UNCERTAIN`，安全回读协调 UI；普通保存锁内重读并拒绝覆盖损坏、不可读、future schema 或不安全配置；Reset/未来 schema 降级需要不同确认和备份；XDG/HOME 根 symlink 目录以已校验 dirfd 为锚，app/叶节点 no-follow；稳定 `preferences.lock` 校验 UID/mode/nlink，释放不 unlink。
 - 推荐默认 `zh-CN + light` 仍待所有者确认。范围仍只有语言、应用主题；12 项上游简中来源差异保持 `DECISION_REQUIRED`。
 - 最新集成快照和五 PR 状态/检查链接、#4 probe 保留和 memory 冲突规则、PR #6 内存失败重绘 evidence 与拟回复已更新到 `docs/PR_INTEGRATION_READINESS.md`。当前 PR #6 thread `discussion_r4371210356` 仍 unresolved/non-outdated；现有 exact-head Xvfb 证据已核验，但本轮未回复或关闭线程。
+
+## 2026-11-30 阶段表对齐现实（以当前代码与真机证据为准）
+- 阶段表下方的「P2–P6 未开始」行已过时，实际进度：P3 核心（特权隔离回收）已由 Q16–Q18 完成并真机验证；P1/P2A/P2B/P2C 保持原状（UI 高保真像素 1:1 仍 NOT PASS，等真实 Windows 截图与 12 项简中来源差异决策）。
+- Q18 六线状态（全部远端已推）：
+  - A 容量账本（capacity_ledger + 五维预算门 refuse/throttle/allow）：完成，22 项测试。
+  - B 文件回收守卫（换入哨兵/PSI/冷页枚举）：完成；真机四轮拒绝零写入为正面证据；run_batch 最后一跳（放行分支）待平静窗补验。
+  - C gate 取证 + advise gate：完成；方案 C（翻译单元对）2026-11-27 owner 批准落地，生产候选反汇编 returns_1；NOT gate 需真机 peace-window 验证一次 advise 路线。
+  - D 产品 UI（回收选项/预算门显示/确认流）：完成，真机 Xvfb+xdotool 全链路验收（menu→picker→mode2→authorize→结果页），PAGEOUT errno 0。
+  - E 审计：完成（Q18-E-AUDIT-FINAL.md，§9 十项未达/§10 两路径）；三项 owner 决策 ①②③ 已于 2026-11-27/30 全部落地核验。
+  - F workingset GUI 接线：完成（b1910b1+64ff46c），helper 已装（sha256 一致），真机验收闭环。
+- 集成：q18/full-integration（64ff46c + b 线合并 + 8ac496a installer SOH 修复）→ Draft PR #15。安装器曾带 0x01 字节致 workingset 协议检查恒失败，已修复并补测试夹具。
+- 待办排序：PR #15 复审/合并 → 脱敏（§9 #8）→ run_batch 平静窗补验 → P4（设置持久化 F-04 / 自动模式 F-05 默认关）→ 托盘/SNI → PKGBUILD/release（P6）。
+- MEDIUM_TERM 阶段表原行保留作历史，不再更新；后续进度以本节与 SHORT_TERM 为准。
+
+## 2026-12-08 补充：PR #15 独立复核、两项真缺陷修复与需求差距盘点
+- 复核（基准 7b3f9e4，`git ls-remote` 核验远端）：交接报告硬事实基本属实；PR #15 已发独立复核评论（2026-12-07T04:03Z，COMMENTED）。
+- 修复一（workingset 标记链）：`MR_WORKINGSET_PROTOCOL_ABI=1;` 此前没有生产者——安装器 grep 错对象（crossproc helper）、真实 helper 二进制不含标记、GUI preflight 恒 HELPER_PROTOCOL，mode-3 按钮真机不可选。修复：helper 内嵌标记（外部链接 const 保 .rodata）、bridge/安装器改用共享宏并查正确对象、build-arch.sh 补编 helper、生产脚本编译进 build/ 并断言标记、安装器补 ws 目标属主/模式校验；新增 TestRealHelperArtifact（真实产物必须过 preflight）与安装器负向用例（变异检验证实旧版本被当场抓住）。上文「F 线真机验收闭环」修正为：mode-2（crossproc helper）闭环，mode-3（workingset helper）真机从未执行过。
+- 修复二（Wayland lane 归因）：「客户端日志含私有 socket 名」断言不可满足（WAYLAND_DEBUG 协议追踪无 socket 路径，PR #14/#15 同病，10-30 起恒红）；改为 `ss -xp state established` 内核级归因（weston 侧路径条目取 inode 对，客户端 pid 在对端条目匹配），本地 socket 对冒烟正向 OK + 负向控制 CORRECTLY_REFUSED。
+- 脱敏收尾：q18b_realmachine_validate.py 默认改仓库相对；RUN-LOG:4 / SHORT_TERM:77 / Q18-E-AUDIT-FINAL 三处占位符替换；新增 tests/test_publication_hygiene.py 防回归（DESENSITIZATION-CHECKLIST.md 豁免，测试自己抓出并修掉了第 150 行残留）。
+- ADR-0007 机制段修正为翻译单元选择（2026-11-27 owner 批准的机制），整体状态仍 PROPOSED。
+- run_batch 11-30 探测读数补记（此前未入档）：PSI some 13.2%、换入 770 MB/min（当时 node×4 + ChatGPT 各占 0.5–1.4 GB）；放行分支仍是零证据。
+- 需求差距（对照 PRD F-01..F-07，详见 SHORT_TERM 2026-12-08）：回收链（F-02/F-03）已闭环；F-04 持久化底层完备但 GUI 未接线（设置页 50 控件 49 禁用）；F-05 半成品未接线（默认关，符合红线）；F-06 仅结果页只读 zram 数字，无状态页；F-07 无 PKGBUILD/卸载验收；托盘全缺（TRAY-DESIGN.md 仅设计稿）。P4 开工前提：ADR-0004 批准。
+- 环境事件（如实记录）：2026-12-07 15:47 有并发会话（/tmp 痕迹 mr-x11-repro2/3、ui-v3-r2-review）删除本工作树 docs/ROLLBACK_Q16.md（未提交删除，已 git restore 恢复）并清掉 /tmp/zc-q18-review 取证目录；删除者无法归因。zam 随 node@26.8.2 被清而消失，已按 CI 配方重装（@veyralux/zamak@0.2.0，node@26.13.1）。

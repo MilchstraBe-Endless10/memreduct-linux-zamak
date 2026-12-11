@@ -151,13 +151,15 @@ pub fn menu_row_height_px() -> f64:
     22.0
 
 pub fn root_menu_row_count(menu: i64) -> i64:
-    if menu == 1: return 3
-    if menu == 2: return 5
+    if menu == 1: return 5
+    # F-05 的自动模式行是**第 6 行**（Language 之后）。行数必须一起加，
+    # 否则 menu_item_at 的循环走不到它：画得出来却点不中，是最坏的组合。
+    if menu == 2: return 6
     if menu == 3: return 4
     return 3
 
 pub fn root_menu_separator(menu: i64, row: i64) -> bool:
-    (menu == 1 and row == 1) or (menu == 2 and row == 3)
+    (menu == 1 and row == 3) or (menu == 2 and row == 3)
 
 fn root_menu_slot_height(menu: i64, row: i64) -> f64:
     if root_menu_separator(menu, row): return 7.0
@@ -187,15 +189,74 @@ pub fn language_menu_item_rect(popup: &ui.Rect, row: i64) -> ui.Rect:
     let row_h = menu_row_height_px()
     ui.rect(popup.x + inset, popup.y + inset + f64(row) * row_h, popup.w - inset * 2.0, row_h)
 
+# Ten rows now, not nine: the balanced-clean entry is appended after the
+# existing nine so no previously documented row index moves. Every caller that
+# iterates the popup must use this constant instead of a literal.
+pub const CLEAN_MENU_ROWS: i64 = 10
+
 pub fn clean_menu_item_rect(popup: &ui.Rect, row: i64) -> ui.Rect:
     let inset = popup_inset_px()
     let row_h = clean_row_height_px()
     ui.rect(popup.x + inset, popup.y + inset + f64(row) * row_h, popup.w - inset * 2.0, row_h)
 
 pub fn clean_button_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
+    # The canvas already excludes the GTK holder inset, so the button sits on
+    # the canvas floor. Subtracting one extra pixel keeps the 21px button inside
+    # the canvas instead of letting its last row fall off the edge.
     let x = x_at_dlu(8.0, canvas_width)
     let right = canvas_width - 6.0
     ui.rect(x, canvas_height - 22.0, right - x, 21.0)
+
+# ---- PRD F-06: ZRAM read-only row --------------------------------------
+# The strip between the last metric caption and the status line is empty in
+# the 3.5.2 template. It is the only place a new line fits without moving
+# anything: the three metric groups, the two column rules, the status line at
+# DLU 183 and the 21px button at the canvas floor all keep their coordinates,
+# and the 337x369 canvas size is untouched.
+#
+# Measured at 337x369: third group's last caption top = 254.5 (10px of ink,
+# so it ends at 264.5), status line top = 319.0, button top = 347.0. The strip
+# is therefore 264.5..319.0 -- 54px, which fits three 7pt lines at 14px pitch
+# (267.5 / 281.5 / 295.5, last ink ending ~304.5). Three lines, because the
+# read-only contract is a standing statement about the row, not a message that
+# only appears when something is wrong: a user who only ever sees the healthy
+# state must still be told that this build will not change their zram.
+pub fn zram_caption_line_height_px() -> f64:
+    14.0
+
+pub fn zram_line_count() -> i64:
+    3
+
+pub fn zram_block_top_px(canvas_height: f64) -> f64:
+    # Anchored to the third group's last caption rather than the canvas top, so
+    # the block follows the group if the group geometry ever moves, and anchored
+    # above the status line so it can never be pushed onto it.
+    metric_row_y(2, 2, canvas_height) + 13.0
+
+pub fn zram_line_y_px(line: i64, canvas_height: f64) -> f64:
+    zram_block_top_px(canvas_height) + f64(line) * zram_caption_line_height_px()
+
+pub fn zram_text_x(canvas_width: f64) -> f64:
+    # Indented one step past the group titles, like the metric captions.
+    x_at_dlu(14.0, canvas_width)
+
+pub fn zram_text_right_x(canvas_width: f64) -> f64:
+    # Clipped one pixel inside the canvas edge so a long reason cannot paint
+    # over the border.
+    canvas_width - 1.0
+
+# Which single line the GUI has room for. The reader always yields exactly
+# one of these states, and the GUI must not invent a fourth one by falling
+# through a chain of ifs.
+pub const ZRAM_STATE_NONE: i64 = 0
+pub const ZRAM_STATE_NO_ZRAM: i64 = 1
+pub const ZRAM_STATE_UNUSED: i64 = 2
+pub const ZRAM_STATE_UNAVAILABLE: i64 = 3
+pub const ZRAM_STATE_DEVICE: i64 = 4
+
+pub fn clean_button_bottom_gap_px(canvas_height: f64) -> i64:
+    let button = clean_button_rect(325.0, canvas_height)
+    i64(canvas_height - button.bottom())
 
 pub fn clean_button_label_x(canvas_width: f64, canvas_height: f64, text_width: f64) -> f64:
     let button = clean_button_rect(canvas_width, canvas_height)
@@ -345,8 +406,45 @@ pub fn language_popup_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
 
 pub fn clean_popup_rect(canvas_width: f64, canvas_height: f64, button: &ui.Rect) -> ui.Rect:
     let width = 248.0
-    let height = 8.0 * clean_row_height_px() + 4.0
+    let height = f64(CLEAN_MENU_ROWS) * clean_row_height_px() + 4.0
     fit_popup_rect(canvas_width, canvas_height, canvas_width - width - 6.0, button.y - height - 6.0, width, height)
+
+# ---- Q17 pulse result panel -------------------------------------------
+# The honest deep-clean result cannot live in the one-line status area: the
+# settled gain, the moment it was measured, the zram trace and the follow-up
+# advice would each evict the others. A fixed panel is how all of them stay
+# visible at once instead of one number standing in for the whole answer.
+pub fn pulse_panel_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
+    let width = min(309.0, canvas_width - 12.0)
+    # 180 px carries twelve 13 px text rows (y+9 .. y+152) and still leaves the
+    # close button (bottom-24 = y+156) below the last row. The shorter 132 px
+    # first draft put row 11 under the button, which failed the containment
+    # test written next to it; honesty needs the rows, so the panel grew.
+    let height = 180.0
+    let x = (canvas_width - width) / 2.0
+    let y = max(26.0, (canvas_height - height) / 2.0)
+    ui.rect(x, y, width, height)
+
+pub fn pulse_line_y(panel: &ui.Rect, row: i64) -> f64:
+    panel.y + 9.0 + f64(row) * 13.0
+
+pub fn pulse_close_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.right() - popup_inset_px() - 62.0, panel.bottom() - 24.0, 54.0, 18.0)
+
+# ---- Q18-D four-step main-button flow ------------------------------------
+# The flow panel reuses the pulse panel's footprint (same rect, more rows), so
+# there is exactly one overlay geometry to keep inside the production canvas.
+pub fn flow_row_y(panel: &ui.Rect, row: i64) -> f64:
+    panel.y + 9.0 + f64(row) * 13.0
+
+pub fn flow_primary_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 9.0, panel.bottom() - 44.0, 120.0, 18.0)
+
+pub fn flow_advanced_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 135.0, panel.bottom() - 44.0, 120.0, 18.0)
+
+pub fn flow_close_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.right() - popup_inset_px() - 62.0, panel.bottom() - 24.0, 54.0, 18.0)
 
 pub fn fit_popup_rect(view_width: f64, view_height: f64, x: f64, y: f64, w: f64, h: f64) -> ui.Rect:
     let width = min(w, max(0.0, view_width - 4.0))
@@ -378,6 +476,50 @@ fn test_three_group_rows_are_vertical_and_separated():
         if group < 2:
             assert(metric_row_y(group, 2, 357.0) < group_title_y(group + 1, 357.0))
 
+
+fn test_zram_row_fits_the_empty_strip_without_moving_anything():
+    # The canvas is 337x369. Both lines must sit in the empty strip between the
+    # third group's last caption and the status line, above the Clean button,
+    # and must not collide with either.
+    let height = 369.0
+    let width = 337.0
+    let line0 = zram_line_y_px(0, height)
+    let line1 = zram_line_y_px(1, height)
+    let last_caption = metric_row_y(2, 2, height)
+    let status_y = y_at_dlu(183.0, height)
+    let button_top = clean_button_rect(width, height).y
+    # Below the last caption's ink (caption top + one line of 8pt text).
+    assert(last_caption + 11.0 < line0)
+    assert(line0 < line1)
+    # Both lines land above the status row and the button.
+    assert(line1 + 10.0 < status_y)
+    assert(status_y < button_top)
+    # The block never leaves the canvas.
+    assert(line0 > 0.0)
+    assert(line1 + 10.0 < height)
+    assert(zram_text_x(width) > x_at_dlu(8.0, width))
+    assert(zram_text_right_x(width) > zram_text_x(width))
+    assert(zram_text_right_x(width) <= width)
+
+fn test_zram_row_does_not_move_the_existing_layout():
+    # The contract size and every pre-existing anchor are unchanged by F-06.
+    assert(main_window_width_px() == 337)
+    assert(main_window_height_px() == 369)
+    assert(clean_button_rect(337.0, 369.0).y == 347.0)
+    # Columns, status line and list bottom stay where the 3.5.2 capture put
+    # them; the ZRAM block is inserted in space that was already empty.
+    let height = 369.0
+    assert(metric_row_y(2, 2, height) < zram_block_top_px(height))
+    assert(zram_line_y_px(1, height) < y_at_dlu(183.0, height))
+
+fn test_zram_states_are_distinct():
+    # Four distinct states, no overlap: a lone int with aliased values would
+    # let "no zram" render as "unavailable".
+    assert(ZRAM_STATE_NONE != ZRAM_STATE_NO_ZRAM)
+    assert(ZRAM_STATE_NO_ZRAM != ZRAM_STATE_UNUSED)
+    assert(ZRAM_STATE_UNUSED != ZRAM_STATE_UNAVAILABLE)
+    assert(ZRAM_STATE_UNAVAILABLE != ZRAM_STATE_DEVICE)
+    assert(ZRAM_STATE_DEVICE != ZRAM_STATE_NONE)
 fn test_main_layout_matches_official_96dpi_capture():
     # Coordinates are measured on the verified 3.5.2 screenshot after aligning
     # the Windows HWND client surface with the 337x369 GTK application surface.
@@ -460,12 +602,58 @@ fn test_all_popup_rectangles_fit_viewport():
         assert(root.x >= 2.0 and root.y >= 2.0)
         assert(root.right() <= 323.0 and root.bottom() <= 355.0)
 
+fn test_clean_menu_extension_row_is_inside_popup():
+    let button = clean_button_rect(325.0, 357.0)
+    let popup = clean_popup_rect(325.0, 357.0, &button)
+    let extension = clean_menu_item_rect(&popup, 8)
+    assert(extension.x >= popup.x)
+    assert(extension.y >= popup.y)
+    assert(extension.right() <= popup.right())
+    assert(extension.bottom() <= popup.bottom())
+
+fn test_every_clean_menu_row_fits_inside_the_popup():
+    # A hard-coded row count in the popup height is how a longer menu silently
+    # loses its last entry off the bottom edge. Check all of them, not just the
+    # one extension row the older test happened to name.
+    let button = clean_button_rect(325.0, 357.0)
+    let popup = clean_popup_rect(325.0, 357.0, &button)
+    for row in 0..CLEAN_MENU_ROWS:
+        let item = clean_menu_item_rect(&popup, row)
+        assert(item.x >= popup.x)
+        assert(item.y >= popup.y)
+        assert(item.right() <= popup.right())
+        assert(item.bottom() <= popup.bottom())
+
+fn test_pulse_panel_and_every_line_stay_inside_the_production_canvas():
+    # The honest result panel is drawn over the whole list area, so it has to
+    # fit the real window for every locale: a line that hangs off the edge is
+    # the same failure as a number the user cannot read.
+    let width = f64(main_client_width_px())
+    let height = f64(main_client_height_px() + menu_height_px())
+    let panel = pulse_panel_rect(width, height)
+    assert(panel.x >= 2.0 and panel.y >= 2.0)
+    assert(panel.right() <= width - 2.0)
+    assert(panel.bottom() <= height - 2.0)
+    # Sixteen short lines plus the close button is what the panel must carry.
+    for row in 0..12:
+        assert(pulse_line_y(&panel, row) >= panel.y)
+    assert(pulse_line_y(&panel, 11) < pulse_close_rect(&panel).y)
+    let close = pulse_close_rect(&panel)
+    assert(close.x >= panel.x and close.right() <= panel.right())
+    assert(close.bottom() <= panel.bottom())
+
+fn test_pulse_panel_shrinks_with_a_small_canvas_instead_of_overflowing():
+    let tiny = pulse_panel_rect(160.0, 120.0)
+    assert(tiny.x >= 0.0)
+    assert(tiny.right() <= 160.0)
+    assert(tiny.y >= 0.0)
+
 fn test_main_menu_separators_have_distinct_noninteractive_rows():
-    assert(root_menu_row_count(1) == 3)
-    assert(root_menu_row_count(2) == 5)
+    assert(root_menu_row_count(1) == 5)
+    assert(root_menu_row_count(2) == 6)
     assert(root_menu_row_count(3) == 4)
     assert(root_menu_row_count(4) == 3)
-    assert(root_menu_separator(1, 1))
+    assert(root_menu_separator(1, 3))
     assert(root_menu_separator(2, 3))
     assert(not root_menu_separator(3, 3))
     let file = menu_root_rect(325.0, 357.0, 1)
