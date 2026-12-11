@@ -40,6 +40,11 @@
   治理状态：ADR-0004 仍 PROPOSED 未批准；Issue #8 开放中。
   `memory/MEDIUM_TERM.md` 中过期的"尚未实现"表述已同步纠正。
   `p3a-preferences-abi.sh` NOT RUN（缺预构建 crossproc artifact，非回归）。
+- **PR #20 已创建并全绿**：base=main ← head=clean/pr7-necessary-files@73fe69b5，
+  3 文件 +41/−2；7/7 CI + CodeRabbit 全部 PASS。首跑 X11 Xvfb 车道
+  flake（"Client did not exit within 10s of WM close"，与既有记录一致，
+  真机 Hyprland 同路径 1–3s 退出）重跑后 8m17s PASS。合并与关闭旧 #7
+  仍待用户批准。
 - **批准后执行（2026-12-11）**：① `clean/pr7-necessary-files` 已推送，远端
   SHA `73fe69b5` 与本地一致；② Issue #3 正文已应用 SHA 纠正：全部资源链接
   改为 tag `v.3.5.2` → `2f5c55d15f69…`，并附纠正注记（保留 04402de8 旧值
