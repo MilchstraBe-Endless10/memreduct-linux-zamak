@@ -135,4 +135,7 @@
   progress/GUI-CHAIN-AUTOMATION-BLOCKED-20261108.md；q16_full4.png。
 - 验证：zam check OK、zam test 118/0、python 672 OK、bash -n 全过、
   PR checks 8/8 pass（X11 lane 首跑 10s 关闭超时为偶发，重跑 pass）。
+  f963b2f 触发的 CI 中 X11 lane 又红一次：apt update 对 packages.microsoft.com
+  403（外部源网络问题，run 48761543870 日志 classification=repository/network
+  connection failure），重跑 failed jobs 后全绿，与代码无关。
   PR #7 状态 MERGEABLE/CLEAN，等待 ChatGPT/用户决定合并或关闭。
