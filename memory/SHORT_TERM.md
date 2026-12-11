@@ -121,3 +121,24 @@
 教训：生产候选在 Xvfb 下不带 MEMREDUCT_CI=1 会自己 exit 0，想截图看窗口必须带这个 env；本轮为此白跑了几次。
 
 检索词：F-05 F-06 F-07 PR17 PR18 PR19 manifest zram 自动模式 回滚
+## 2026-12-11 PR #7 冲突清理（本分支）
+
+- 结论：P2C-4 的全部校准内容（compare_font_candidates.py、compare_p2c_dark.py、
+  p2c-settings-xvfb.sh、windows-native-baseline.ps1、FONT_POLICY、schema 2 持久化）
+  已经由 main 收编且严格更新（分支侧停在 10-30，main 到 12-11）。合并 origin/main
+  时全部共享文件取 main 侧，本分支剩余独有内容只有下述记录文件。
+- 丢弃：三个 2026-11-14 的 S4 progress 检查点（本机标识符泄漏，不满足
+  tests/test_publication_hygiene.py）；2026-10-28 的 P2C Windows 基线 workflow
+  （Q18-E 审计已裁：等 CI_PRODUCTION_START 的旧 lane 对生产二进制恒定超时，
+  run 48754647543 复现证据）。内容仍在本分支 git 历史中可查。
+- 保留增量：test.yml 的 bash -n 扩展到 scripts/ci/*.sh；
+  progress/GUI-CHAIN-AUTOMATION-BLOCKED-20261108.md。（q16_full4.png 仅保留在 feat 分支历史，不进 main）。
+- 验证：zam check OK、zam test 118/0、python 672 OK、bash -n 全过、
+  PR checks 8/8 pass（X11 lane 首跑 10s 关闭超时为偶发，重跑 pass）。
+  f963b2f 触发的 CI 中 X11 lane 又红一次：apt update 对 packages.microsoft.com
+  403（外部源网络问题，run 48761543870 日志 classification=repository/network
+  connection failure），重跑 failed jobs 后全绿，与代码无关。
+  PR #7 状态 MERGEABLE/CLEAN，等待 ChatGPT/用户决定合并或关闭。
+  2026-12-11 后续：8d82c04 的 CI 7/7 pass；补写了 PR #7 描述
+  （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
+  12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
