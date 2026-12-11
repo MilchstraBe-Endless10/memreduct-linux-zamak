@@ -126,10 +126,14 @@ extern unsigned long g_signal_handler_find(
     void *data);
 extern void g_signal_handler_block(void *instance, unsigned long handler_id);
 extern void g_signal_handler_unblock(void *instance, unsigned long handler_id);
+/* The callback is GCallback (void (*)(void)) in GLib's own idiom: any handler
+ * type is converted to it explicitly. GCC's -Wcast-function-type exempts
+ * void (*)(void), and ISO C permits function-pointer-to-function-pointer
+ * conversion, so this stays -pedantic -Werror clean. */
 extern unsigned long g_signal_connect_data(
     GtkWidget *instance,
     const char *detailed_signal,
-    int (*callback)(GtkWidget *widget, void *event, void *data),
+    void (*callback)(void),
     void *data,
     void *destroy_data,
     int connect_flags);
@@ -260,7 +264,7 @@ static int install_settings_scroll_handler(GtkWindow *window)
     GtkWidget *widget = (GtkWidget *)window;
     gtk_widget_add_events(widget, GDK_SCROLL_MASK);
     const unsigned long handler_id = g_signal_connect_data(
-        widget, "scroll-event", on_settings_scroll, NULL, NULL, 0);
+        widget, "scroll-event", (void (*)(void))on_settings_scroll, NULL, NULL, 0);
     if (handler_id == 0) {
         return 0;
     }
@@ -346,10 +350,12 @@ static int on_map_grab_idle(void *data)
     return 0;
 }
 
-static int on_window_map_grab_focus(GtkWidget *widget, void *event, void *data)
+/* GTK emits the zero-argument "map" signal as handler(window, user_data):
+ * exactly two arguments. The area arrives as user_data. A third declared
+ * parameter reads an undefined register (crashed on the CI runner). */
+static int on_window_map_grab_focus(GtkWidget *widget, void *data)
 {
     (void)widget;
-    (void)event;
     GtkWidget *area = (GtkWidget *)data;
     if (area != NULL) {
         /* Best effort: even if this fails, canvas_key_deliver still routes.
@@ -380,9 +386,14 @@ static int install_key_bridge(GtkWindow *window, const char *tag, int *installed
         }
         return 0;
     }
-    g_signal_connect_data((GtkWidget *)window, "map", on_window_map_grab_focus, area, NULL, 0);
-    g_signal_connect_data((GtkWidget *)window, "key-press-event", canvas_key_deliver, area, NULL, 0);
-    g_signal_connect_data((GtkWidget *)window, "key-release-event", canvas_key_deliver, area, NULL, 0);
+    /* "map" has no signal arguments: GTK invokes the handler as
+     * handler(window, user_data). The local extern types the callback as the
+     * common (widget, event, data) shape, so the two-argument map handler is
+     * cast here; the actual invocation still carries exactly two arguments. */
+    g_signal_connect_data((GtkWidget *)window, "map",
+                          (void (*)(void))on_window_map_grab_focus, area, NULL, 0);
+    g_signal_connect_data((GtkWidget *)window, "key-press-event", (void (*)(void))canvas_key_deliver, area, NULL, 0);
+    g_signal_connect_data((GtkWidget *)window, "key-release-event", (void (*)(void))canvas_key_deliver, area, NULL, 0);
     *installed = 1;
     if (getenv("MEMREDUCT_CI") != NULL) {
         fprintf(stderr, "CI_KEY_FOCUS_BRIDGE window=%s installed=1 canvas=areaWidget map_grab=1 forward=1\n", tag);
@@ -1143,7 +1154,7 @@ static int install_main_delete_handler(GtkWindow *window, unsigned int signal_id
     }
 
     const unsigned long handler_id = g_signal_connect_data(
-        (GtkWidget *)window, "delete-event", on_main_delete, NULL, NULL, 0);
+        (GtkWidget *)window, "delete-event", (void (*)(void))on_main_delete, NULL, NULL, 0);
     if (handler_id == 0) {
         g_signal_handler_unblock(window, existing_close_handler);
         return 0;
@@ -1221,7 +1232,7 @@ static int install_settings_delete_handler(GtkWindow *window, unsigned int signa
     const unsigned long handler_id = g_signal_connect_data(
         (GtkWidget *)window,
         "delete-event",
-        on_settings_delete,
+        (void (*)(void))on_settings_delete,
         NULL,
         NULL,
         0);
