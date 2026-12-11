@@ -400,3 +400,7 @@ PR #7 的 Xvfb/XTEST + Weston run `40284909745` 两项通过，Windows native ba
 - run_batch 11-30 探测读数补记（此前未入档）：PSI some 13.2%、换入 770 MB/min（当时 node×4 + ChatGPT 各占 0.5–1.4 GB）；放行分支仍是零证据。
 - 需求差距（对照 PRD F-01..F-07，详见 SHORT_TERM 2026-12-08）：回收链（F-02/F-03）已闭环；F-04 持久化底层完备但 GUI 未接线（设置页 50 控件 49 禁用）；F-05 半成品未接线（默认关，符合红线）；F-06 仅结果页只读 zram 数字，无状态页；F-07 无 PKGBUILD/卸载验收；托盘全缺（TRAY-DESIGN.md 仅设计稿）。P4 开工前提：ADR-0004 批准。
 - 环境事件（如实记录）：2026-12-07 15:47 有并发会话（/tmp 痕迹 mr-x11-repro2/3、ui-v3-r2-review）删除本工作树 docs/ROLLBACK_Q16.md（未提交删除，已 git restore 恢复）并清掉 /tmp/zc-q18-review 取证目录；删除者无法归因。zam 随 node@26.8.2 被清而消失，已按 CI 配方重装（@veyralux/zamak@0.2.0，node@26.13.1）。
+
+## F-05/F-06(phase1)/F-07 进入 main（2026-12-11）
+- PR #17/#18/#19 经用户批准合并，origin/main `85f9f4d`。main 集成验收全绿（check / zam 118 / python 672 / 生产候选构建 / leg_a PASS / leg_b 108-0-0 含 zram 行 OCR 实测比对）。F-06 缺设备分支补齐 bwrap 命名空间端到端证据（docs/evidence/F06-device-missing/）。
+- 阶段含义：P4 范畴的自动模式（默认关、冷却、CI 标记）与 P5 的 ZRAM 只读展示已并入主线；P5 的 ZRAM 管理策略半区仍未开始、需 ADR。PR #7（P2C-4）仍 DRAFT/CONFLICTING 待复审。

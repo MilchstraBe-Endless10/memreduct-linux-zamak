@@ -121,3 +121,11 @@
 教训：生产候选在 Xvfb 下不带 MEMREDUCT_CI=1 会自己 exit 0，想截图看窗口必须带这个 env；本轮为此白跑了几次。
 
 检索词：F-05 F-06 F-07 PR17 PR18 PR19 manifest zram 自动模式 回滚
+## 2026-12-11 F-05/F-06/F-07 三 PR 合并 + main 集成验收 + F-06 缺设备分支端到端闭环
+
+- **合并（用户批准「合并继续去做可以」）**：PR #17（F-07 打包）、#18（F-06 ZRAM 只读行）、#19（F-05 自动模式）全部 merge 进 main。#19 与 main 冲突（src/main.zm、src/ui_geometry.zm、scripts/ci/p3a-preferences-xvfb.sh），在 `worktrees/f05-pkg` 本地合并解决：imports 三方共存（auto_mode+std/fs+zram）；fit_auto_line 与 fit_zram_line 各自保留完整函数体；refresh 取 main（refresh_zram 先于 sample_for_ui）；ui_geometry/xvfb 侧 F-06 增量全保留。合并树 `zam check` OK、`zam test` 118 通过、python `Ran 672 tests, OK (skipped=6, expected failures=1)`，提交 `2f87673` 推送后由 GitHub merge `85f9f4d` 收口。远端分支已删。
+- **main 集成验收**：基于 `85f9f4d` 独立 worktree：check OK、zam 118/0、python 672 OK、全部脚本 `bash -n` 通过；生产候选构建（profile m1-opt-in-candidate）成功；leg_a（偏好 ABI+落盘+重启回读）PASS；leg_b Xvfb 108/0/0，其中 zram 行 OCR 与 /proc/swaps+mm_stat 实测值一致。
+- **F-06 缺设备分支端到端（本轮补上的最后一块证据）**：宿主真有 zram，用 bwrap 非特权用户命名空间向 app 隐藏设备（/proc/swaps 只留 swapfile、/sys/block 置空），不写任何 /sys、不动宿主 swap。control（真实视图）行显示 `zram0 3984 MiB / 15809 MB compression 0.27x zstd` + 只读声明；device-missing 显示 "No ZRAM device is in use as swap."（第二行空，只读声明仍在）。两图全图像素差仅 1124 px（0.8%），恰为 zram 行区域。截图入库 `docs/evidence/F06-device-missing/{control,device-missing}.png`，SHA-256 分别 `18d676c5…a88bbf5f1`、`282e0fda…6a74271c`。
+- **本轮踩坑（防止复发）**：① kill bwrap 不杀命名空间内 app——孤儿进程窗口会被下一轮 xdotool 误捕获，须按 comm（basename 截 15 字符）pkill -x 并确认窗口消失；② `xdotool search` 无匹配仍退出码 0，判断「窗口存在与否」必须看输出非空而非退出码；③ `pkill -f` 会匹配外层包装命令行把自己杀掉（exit 143），用 `pkill -x`。
+- 遗留：主工作树仍在 `feat/issue-3-p2c-settings-ui`（PR #7 DRAFT、CONFLICTING，ahead 4/behind 44），未动。PR #7 冲突解决与 ChatGPT 复审仍待处理。本轮记忆提交分支 `docs/memory-f05-f06-close`（基于 85f9f4d），是否合并由用户/审查决定。
+- 检索词：F-05 F-06 F-07 合并 冲突解决 集成验收 bwrap zram 缺设备 端到端 xdotool 孤儿进程
