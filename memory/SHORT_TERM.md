@@ -128,7 +128,7 @@
   已经由 main 收编且严格更新（分支侧停在 10-30，main 到 12-11）。合并 origin/main
   时全部共享文件取 main 侧，本分支剩余独有内容只有下述记录文件。
 - 丢弃：三个 2026-11-14 的 S4 progress 检查点（本机标识符泄漏，不满足
-  tests/test_publication_hygiene.py）；十年~~十月的 P2C Windows 基线 workflow
+  tests/test_publication_hygiene.py）；2026-10-28 的 P2C Windows 基线 workflow
   （Q18-E 审计已裁：等 CI_PRODUCTION_START 的旧 lane 对生产二进制恒定超时，
   run 48754647543 复现证据）。内容仍在本分支 git 历史中可查。
 - 保留增量：test.yml 的 bash -n 扩展到 scripts/ci/*.sh；
