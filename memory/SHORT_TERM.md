@@ -281,3 +281,8 @@
   Agent G（dev/g-load-robust-method）：交织配对 A/B/A/B + 自相对指标
   （cgroup 内延迟探针/自身 memory.stat）+ PSI 分层协变量 + 受控压力档位
   （自带压力源，结论对机器忙闲不敏感）+ N≥5 中位数/IQR + 预注册剔除规则。
+- **第四轮（2026-12-12）**：Agent G 交付非空闲测量方法论（交织配对 A/B/C +
+  自相对指标 + PSI 分层 + 受控压力档位 + R1–R5 剔除规则），忙碌机器完成
+  D2 复测：File-first/超收/留存≈0 复现，~106 MiB refault 臂差未能归因
+  复现（如实报告）；B 守卫 psi_rise 在繁忙主机不可用→接线需 cgroup 局部
+  PSI 或绝对阈值。Draft PR #32，CI 9/9 绿，待批准合并。
