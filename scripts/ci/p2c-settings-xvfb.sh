@@ -976,7 +976,21 @@ capture "$appearance_window" 'production-checkbox-136-checked-default-en.png' "5
 crop_appearance_checkbox 'production-checkbox-136-checked-default-en.png' 'checkbox-136-checked-default-crop.png'
 hover_marker='CI_SETTINGS_MOUSE_MOVE target=136.0'
 hover_count="$(grep -Fc -- "$hover_marker" "$appearance_log" || true)"
-hover "$appearance_window" 173 91
+# The checkbox position depends on font metrics and CSD header height (both
+# differ between the CI runner and local machines). Bounded vertical sweep
+# over the checkbox column: each step probes a DIFFERENT position and the
+# sweep stops at the first hit, so this is position discovery, not retry.
+hover_hit=0
+for sweep_y in 85 88 91 94 97 100 103 106; do
+  hover "$appearance_window" 173 "$sweep_y"
+  if new_count="$(grep -Fc -- "$hover_marker" "$appearance_log" || true)" && (( new_count > hover_count )); then
+    hover_count="$new_count"; hover_hit=1
+    printf 'hover target resource=136 found at y=%s\n' "$sweep_y" | tee -a "$appearance_log"
+    break
+  fi
+  sleep 0.3
+done
+(( hover_hit )) || { printf 'no hover hit for resource=136 in the sweep\n' >&2; cat "$appearance_log" >&2; exit 1; }
 wait_appearance_new_marker "$hover_marker" "$hover_count"
 capture "$appearance_window" 'production-checkbox-136-hover-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-hover-en.png' 'checkbox-136-hover-crop.png'
