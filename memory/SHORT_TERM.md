@@ -270,3 +270,8 @@
   合并记录）进 main。main CI 绿。两轮 Agent Team 全部收尾。
   剩余产品事项：ADR-0004 签署、默认语言、ydotoold 守卫、上游 Zamak issue、
   balance_exec 三信号接线、空闲时段 D2 复测、已合并分支删除（6 个，需批准）。
+- **第三轮（2026-12-12）**：E 线 PR #30（balance_exec 三信号守卫 + 构成诊断
+  面板，agent 在途 286 行由 coordinator 收尾提交 71fff06，CI 9/9 绿）；
+  F 线 PR #31（P2C 车道 CI 登记 + wmctrl 优雅关闭 + hover 纵扫发现，
+  CI 10/10 绿）。两 PR 均待批准合并。D2 空闲复测因机器非空闲（load 7+）
+  推迟。
