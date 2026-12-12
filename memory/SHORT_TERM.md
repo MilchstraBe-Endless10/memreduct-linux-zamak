@@ -5,6 +5,34 @@
 本项目的历史开发笔记不随功能变更进入仓库；与均衡清理相关的证据和结论见
 `docs/PR_DRAFT_Q16_BALANCED_CLEAN.md`。
 
+## 2026-12-12 D2 第二轮：内存清理核心策略对比实验（dev/d-reclaim-research）
+
+- 实现 `scripts/mem_composition.py`（只读构成诊断：meminfo/vmstat/PSI/
+  zram mm_stat//proc/swaps/cgroup memory.stat + 可回收性诊断
+  `diagnose_reclaimability`，语义不可互换警告进入每份输出）+
+  `tests/test_mem_composition.py` 20 项 fixture 单测。
+- 策略 B（压力自适应批次）落地：`balance_reclaim.c` 新增
+  `mr_bal_reclaim_run_adaptive`（批次 8→1 MiB 只缩不涨；PSI 上限/
+  单步 refault 增量/单步产出率三信号停止，新 stop 名 refault、
+  low_yield），`balance_policy.c` 新增纯决策核 `mr_pol_adaptive_review`。
+  既有安全门语义零改动（test_balance_reclaim.py 15 项原样通过）。
+  `tests/d2_adaptive_harness.c` + `tests/test_d2_adaptive_policy.py`
+  16 项（含两层判定一致性测试）。
+- 真机对比实验（自建 systemd-run --user scope + 自建负载，无 root，
+  无全局操作）：`scripts/d2_reclaim_experiment.py` + `tests/d2_loadgen.c`
+  /`d2_latprobe.c`/`d2_strategy_runner.c`（回收走真实出厂后端）。
+  两轮原始数据在 worktree `artifacts/d2-full-run-{1,2}/`（gitignored）。
+- 关键结果（run-2）：A 臂请求 256 MiB/接受 256 MiB/8 ms，B 臂 216/208 MiB/
+  18 ms，两臂 anon 零移动（swappiness=0 承诺真机复核成立）；内核存在
+  超收（请求 256 MiB 时清空整个 file LRU）；留存≈0（活跃 working set
+  30 s 回填），A 臂 refault 比对照高约 106 MiB；前台延迟三臂无差。
+  结论与 Q17 同向：忙机上对活跃 cache 回收净收益≤0；产品建议 A 为主
+  路径、B 的三信号作执行期守卫。详见
+  `docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md`。
+- 验证：unittest discover 708 OK（skip=6, xfail=1 既有）；bash -n 20 文件
+  OK；zam check OK / zam test 118 passed / zam build OK（fresh
+  ZAMAK_CACHE_DIR）。/tmp tmpfs 满，编译临时目录用 TMPDIR 重定向（未动
+  其他 agent 的 /tmp 文件）。
 ## 2026-11-21 Q17 高压回收（feat/q17-high-pressure-reclaim）
 
 - ADR-0009 立项 + 两轮真机实测（98557e1, 7457b78）：memory.reclaim 在持续
@@ -143,31 +171,3 @@
   （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
   12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
 
-## 2026-12-12 D2 第二轮：内存清理核心策略对比实验（dev/d-reclaim-research）
-
-- 实现 `scripts/mem_composition.py`（只读构成诊断：meminfo/vmstat/PSI/
-  zram mm_stat//proc/swaps/cgroup memory.stat + 可回收性诊断
-  `diagnose_reclaimability`，语义不可互换警告进入每份输出）+
-  `tests/test_mem_composition.py` 20 项 fixture 单测。
-- 策略 B（压力自适应批次）落地：`balance_reclaim.c` 新增
-  `mr_bal_reclaim_run_adaptive`（批次 8→1 MiB 只缩不涨；PSI 上限/
-  单步 refault 增量/单步产出率三信号停止，新 stop 名 refault、
-  low_yield），`balance_policy.c` 新增纯决策核 `mr_pol_adaptive_review`。
-  既有安全门语义零改动（test_balance_reclaim.py 15 项原样通过）。
-  `tests/d2_adaptive_harness.c` + `tests/test_d2_adaptive_policy.py`
-  16 项（含两层判定一致性测试）。
-- 真机对比实验（自建 systemd-run --user scope + 自建负载，无 root，
-  无全局操作）：`scripts/d2_reclaim_experiment.py` + `tests/d2_loadgen.c`
-  /`d2_latprobe.c`/`d2_strategy_runner.c`（回收走真实出厂后端）。
-  两轮原始数据在 worktree `artifacts/d2-full-run-{1,2}/`（gitignored）。
-- 关键结果（run-2）：A 臂请求 256 MiB/接受 256 MiB/8 ms，B 臂 216/208 MiB/
-  18 ms，两臂 anon 零移动（swappiness=0 承诺真机复核成立）；内核存在
-  超收（请求 256 MiB 时清空整个 file LRU）；留存≈0（活跃 working set
-  30 s 回填），A 臂 refault 比对照高约 106 MiB；前台延迟三臂无差。
-  结论与 Q17 同向：忙机上对活跃 cache 回收净收益≤0；产品建议 A 为主
-  路径、B 的三信号作执行期守卫。详见
-  `docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md`。
-- 验证：unittest discover 708 OK（skip=6, xfail=1 既有）；bash -n 20 文件
-  OK；zam check OK / zam test 118 passed / zam build OK（fresh
-  ZAMAK_CACHE_DIR）。/tmp tmpfs 满，编译临时目录用 TMPDIR 重定向（未动
-  其他 agent 的 /tmp 文件）。
