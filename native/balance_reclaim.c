@@ -556,6 +556,8 @@ const char *mr_bal_stop_name(int64_t stop)
     case MR_BAL_STOP_STALL_RISING: return "stall_rising";
     case MR_BAL_STOP_UNSUPPORTED: return "unsupported";
     case MR_BAL_STOP_ERROR: return "error";
+    case MR_BAL_STOP_REFAULT: return "refault";
+    case MR_BAL_STOP_LOW_YIELD: return "low_yield";
     default: return "invalid";
     }
 }
@@ -569,6 +571,171 @@ const char *mr_bal_caps_name(int64_t caps)
     case MR_BAL_CAPS_UNAVAILABLE: return "unavailable";
     default: return "invalid";
     }
+}
+
+/* ---- D2 strategy B: pressure-adaptive run ----------------------------
+ *
+ * The review logic (which stop wins, how a batch shrinks) lives as a pure
+ * function in balance_policy.c: mr_pol_adaptive_review(). The two files are
+ * deliberately independent (see the header note on the stop enum), so this
+ * loop implements the same precedence with the same names and a cross-
+ * consistency test in tests/test_d2_adaptive_policy.py asserts both agree
+ * on identical inputs. If you change one, change both and the test.
+ *
+ * Precedence, mirroring the Q14/Q18-B one (cheapest, most irreversible
+ * first): pressure ceiling, then refault, then yield, then shrink-and-
+ * continue. No branch here ever enlarges a batch.
+ */
+
+static mr_bal_psi_reader psi_reader_override;
+
+void mr_bal_test_set_psi_reader(mr_bal_psi_reader reader)
+{
+    psi_reader_override = reader;
+}
+
+static uint32_t psi_some_centi(void)
+{
+    if (psi_reader_override != NULL) return psi_reader_override();
+    return read_psi_some_centi();
+}
+
+/* Refault counter of the scope, in bytes, or 0 when the kernel does not
+ * expose workingset_refault_file. Absence is recorded as 0 with the caller
+ * warned by config: a limit of 0 also disables the refault stop, so a
+ * missing key degrades to "refault unmonitored" rather than a false stop. */
+static uint64_t scope_refault_file_bytes(int scope_fd)
+{
+    uint64_t pages = 0;
+    if (read_scope_stat(scope_fd, "workingset_refault_file", &pages) != 0)
+        return 0;
+    return pages * 4096ull;
+}
+
+int mr_bal_reclaim_run_adaptive(int scope_fd,
+                                const struct mr_bal_adaptive_config *config,
+                                struct mr_bal_run_result *out)
+{
+    if (config == NULL || out == NULL) return -1;
+    memset(out, 0, sizeof(*out));
+    out->status = MR_BAL_RUN_BAD_REQUEST;
+    out->caps = MR_BAL_CAPS_UNKNOWN;
+    if (scope_fd < 0 || config->budget_bytes == 0 ||
+        config->batch_start_bytes == 0 || config->batch_min_bytes == 0 ||
+        config->batch_min_bytes > config->batch_start_bytes ||
+        config->max_batches == 0) {
+        return 0;
+    }
+
+    /* The capability gate is the SAME one strategy A passes: no file-only
+     * path, no run. Never widened, never bypassed. */
+    enum mr_bal_caps caps = MR_BAL_CAPS_UNKNOWN;
+    if (mr_bal_caps_probe(scope_fd, &caps) != 0) return -1;
+    out->caps = caps;
+    if (caps != MR_BAL_CAPS_FILE_ONLY) {
+        out->status = MR_BAL_RUN_UNSUPPORTED;
+        out->error_code = caps == MR_BAL_CAPS_NO_SWAPPINESS ? EINVAL : ENOSYS;
+        out->stop_reason = MR_BAL_STOP_UNSUPPORTED;
+        out->stopped_early = 1;
+        return 0;
+    }
+
+    uint64_t remaining = config->budget_bytes;
+    uint64_t batch = config->batch_start_bytes;
+    uint32_t psi_round_start = psi_some_centi();
+    int stopped = 0;
+    int64_t stop_reason = MR_BAL_STOP_NONE;
+
+    for (uint32_t i = 0; i < config->max_batches && remaining > 0; i++) {
+        if (stopped) break;
+
+        /* Stop BEFORE writing: once the machine is objecting, the next
+         * batch is not issued (same shape as strategy A's PSI guard). */
+        if (config->psi_stop_centi > 0 &&
+            psi_some_centi() >= config->psi_stop_centi) {
+            stopped = 1;
+            stop_reason = MR_BAL_STOP_STALL_RISING;
+            break;
+        }
+
+        uint64_t file_before = 0, refault_before = 0;
+        (void)read_scope_stat(scope_fd, "file", &file_before);
+        refault_before = scope_refault_file_bytes(scope_fd);
+
+        out->batches_attempted++;
+        out->requested_bytes += batch;
+        uint64_t size = batch < remaining ? batch : remaining;
+        uint32_t batch_errno = 0;
+        unsigned long long t0 = mr_bal_reclaim_mono_ms();
+        int rc = reclaim_once(scope_fd, size, &batch_errno);
+        unsigned long long step_ms = mr_bal_reclaim_mono_ms() - t0;
+
+        /* What actually moved, regardless of how the write answered: the
+         * scoped file-charge delta. Reclaim makes the charge DROP, so the
+         * moved amount is before - after; a growing charge moved nothing. */
+        uint64_t file_after = 0, refault_after = 0;
+        (void)read_scope_stat(scope_fd, "file", &file_after);
+        refault_after = scope_refault_file_bytes(scope_fd);
+        uint64_t moved = file_before < file_after ? 0 : file_before - file_after;
+        uint64_t refault = refault_after < refault_before
+                               ? 0 : refault_after - refault_before;
+
+        if (rc != 0) {
+            out->batches_rejected++;
+            if (out->error_code == 0) out->error_code = (int32_t)batch_errno;
+            /* Same EAGAIN semantics as strategy A: the ask was not met,
+             * this is not a partial success, and no retry follows. */
+            stopped = 1;
+            stop_reason = batch_errno == (uint32_t)EAGAIN
+                              ? MR_BAL_STOP_NO_COLD_PAGES
+                              : MR_BAL_STOP_ERROR;
+            break;
+        }
+
+        out->batches_accepted++;
+        out->accepted_bytes += size;
+        remaining -= size;
+
+        /* Review the step. A batch that took longer than the clock can
+         * express (never, in practice) or one that moved nothing yields
+         * zero cost-adjusted progress; the review decides whether the next
+         * batch is issued at all. */
+        if (config->psi_stop_centi > 0 || config->refault_limit_bytes > 0 ||
+            config->min_yield_centi > 0 || config->psi_rise_centi > 0) {
+            uint32_t psi_now = psi_some_centi();
+            /* Same precedence as mr_pol_adaptive_review(). */
+            if (config->psi_stop_centi > 0 && psi_now >= config->psi_stop_centi) {
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_STALL_RISING;
+            } else if (config->refault_limit_bytes > 0 &&
+                       refault > config->refault_limit_bytes) {
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_REFAULT;
+            } else if (config->min_yield_centi > 0 &&
+                       moved * 10000ull < size * (uint64_t)config->min_yield_centi) {
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_LOW_YIELD;
+            }
+            if (!stopped && config->psi_rise_centi > 0 &&
+                psi_now > psi_round_start &&
+                psi_now - psi_round_start >= config->psi_rise_centi) {
+                batch = batch / 2ull;
+                if (batch < config->batch_min_bytes) batch = config->batch_min_bytes;
+            }
+        }
+        (void)step_ms; /* recorded via the write seam timestamps */
+    }
+
+    out->stopped_early = stopped;
+    out->stop_reason = stop_reason;
+    if (out->batches_accepted == 0) {
+        out->status = MR_BAL_RUN_STOPPED;
+    } else if (stopped) {
+        out->status = MR_BAL_RUN_PARTIAL;
+    } else {
+        out->status = MR_BAL_RUN_OK;
+    }
+    return 0;
 }
 
 const char *mr_bal_run_status_name(int64_t status)

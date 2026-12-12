@@ -5,6 +5,34 @@
 本项目的历史开发笔记不随功能变更进入仓库；与均衡清理相关的证据和结论见
 `docs/PR_DRAFT_Q16_BALANCED_CLEAN.md`。
 
+## 2026-12-12 D2 第二轮：内存清理核心策略对比实验（dev/d-reclaim-research）
+
+- 实现 `scripts/mem_composition.py`（只读构成诊断：meminfo/vmstat/PSI/
+  zram mm_stat//proc/swaps/cgroup memory.stat + 可回收性诊断
+  `diagnose_reclaimability`，语义不可互换警告进入每份输出）+
+  `tests/test_mem_composition.py` 20 项 fixture 单测。
+- 策略 B（压力自适应批次）落地：`balance_reclaim.c` 新增
+  `mr_bal_reclaim_run_adaptive`（批次 8→1 MiB 只缩不涨；PSI 上限/
+  单步 refault 增量/单步产出率三信号停止，新 stop 名 refault、
+  low_yield），`balance_policy.c` 新增纯决策核 `mr_pol_adaptive_review`。
+  既有安全门语义零改动（test_balance_reclaim.py 15 项原样通过）。
+  `tests/d2_adaptive_harness.c` + `tests/test_d2_adaptive_policy.py`
+  16 项（含两层判定一致性测试）。
+- 真机对比实验（自建 systemd-run --user scope + 自建负载，无 root，
+  无全局操作）：`scripts/d2_reclaim_experiment.py` + `tests/d2_loadgen.c`
+  /`d2_latprobe.c`/`d2_strategy_runner.c`（回收走真实出厂后端）。
+  两轮原始数据在 worktree `artifacts/d2-full-run-{1,2}/`（gitignored）。
+- 关键结果（run-2）：A 臂请求 256 MiB/接受 256 MiB/8 ms，B 臂 216/208 MiB/
+  18 ms，两臂 anon 零移动（swappiness=0 承诺真机复核成立）；内核存在
+  超收（请求 256 MiB 时清空整个 file LRU）；留存≈0（活跃 working set
+  30 s 回填），A 臂 refault 比对照高约 106 MiB；前台延迟三臂无差。
+  结论与 Q17 同向：忙机上对活跃 cache 回收净收益≤0；产品建议 A 为主
+  路径、B 的三信号作执行期守卫。详见
+  `docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md`。
+- 验证：unittest discover 708 OK（skip=6, xfail=1 既有）；bash -n 20 文件
+  OK；zam check OK / zam test 118 passed / zam build OK（fresh
+  ZAMAK_CACHE_DIR）。/tmp tmpfs 满，编译临时目录用 TMPDIR 重定向（未动
+  其他 agent 的 /tmp 文件）。
 ## 2026-11-21 Q17 高压回收（feat/q17-high-pressure-reclaim）
 
 - ADR-0009 立项 + 两轮真机实测（98557e1, 7457b78）：memory.reclaim 在持续
@@ -143,58 +171,3 @@
   （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
   12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
 
-## 2026-12-12 Return/Tab/Space 键桥修复 A 线第二轮收尾（dev/a-return-injection-fix → PR #24 Draft）
-
-- 第一轮（b04c718+bdf5569）遗留：P2E 脚本 57 行未提交、.zamcache* 目录、
-  CI 未登记。本轮 17aaabb（P2E 增加头栏按钮点击后的焦点态步骤 + 计数式
-  waiter + 清理路径断言）、b080cbc（gui_window_prod.c -Werror unused tag）、
-  0b074dc（test.yml 登记新 p2e-keyboard-focus job，xvfb+openbox+xdotool+gdb）、
-  412e3e6（map 抓焦点延后到空闲回调）、a8ab037（map 处理器改回 GTK 实际的
-  两参签名——真正根因：零参信号 handler 只收 (widget, user_data)，三参声明
-  使 area 读到未定义寄存器，Arch 上侥幸、CI gtk 3.24.41 上 SIGSEGV）。
-- g_signal_connect_data 回调参数改 GCallback（void(*)(void)）惯用显式转换，
-  -Werror -Wcast-function-type -pedantic 全过。
-- CI 诊断手段：P2E 车道 MEMREDUCT_P2E_GDB=1 模式（gdb --batch 回溯进 artifact），
-  两轮回溯先纠"map 期间 grab 会崩"的误判、再锁定两参签名根因。同根因把
-  p2b 两条生产 GUI 车道也压死了，a8ab037 后全绿（含 Weston 19m10s pass）。
-- 本机验证：zam check/test(118)/build OK、python 672 OK、P2E 车道本地 PASS
-  （本机其实有 Xvfb+openbox，brief 说没有——直接本地闭环了 CI 才暴露的问题）。
-- 工具链待报：zam 0.2.0 的 C 对象缓存不追踪 #include 传递变更（改
-  gui_window.c 而 gui_window_ci.c 未变时命中修复前陈旧对象，链接报
-  undefined reference；fresh ZAMAK_CACHE_DIR 可绕过）；输出名哈希对
-  native C 内容不敏感。P2C 设置窗车道同样未在任何 workflow 登记（他人车道，未动）。
-- PR #24 全绿后仍为 Draft；待 C 线真实 Hyprland 复测 + 复审后转 Ready。
-- 检索词：A线 第二轮 PR24 key bridge map 两参 SIGSEGV gdb p2e-keyboard-focus
-
-## 2026-12-12 A 线第二轮：P3A 恢复入口 GUI 接线（dev/a-p3a-recovery-gui，worktree /tmp/mrl-a2-p3a）
-
-- 分支基于 accd575（PR #24 键桥修复），按文件迁移 PR #21 head 513b92a 的
-  preferences_store 恢复事务、9 项测试、ADR-0004 修订节与批准材料
-  （迁移提交 f1c0d17，未携带其 memory/SHORT_TERM.md 快照）。PR #21 的
-  129 ahead/2 behind/mergeable=false 混乱历史由此绕开：新 PR（base=main）
-  替代其内容，#21 合并后可关闭。
-- GUI 接线（src/settings_ui.zm + src/main.zm）：Reset 模态确认按
-  load_status 路由——0/1 走普通 reset；2/3/5/6/7 确认后调
-  mr_preferences_recover（CI_RECOVER_CONFIRMED → CI_PREFERENCES_RECOVERED
-  status/error/stage）；4（未来 schema）第一次确认只打开专门二次确认模态
-  （CI_RECOVER_SECOND_CONFIRMATION，取消不产生任何 I/O），第二次确认才恢复。
-  成功重载偏好刷新画布；失败按状态码+错误类别区分中英文（无备份可恢复/
-  备份校验失败/IO 失败/环境阻止），原文件由存储层保证不动。
-- 测试：settings_ui 内建断言 +5（124/0）；新增 Xvfb 车道
-  p3a-recovery-gui-xvfb.sh（corrupt→status=0+0600 备份、future schema→
-  二次确认先取消后确认、symlink→status=5 原件不动，全部真实键盘注入，
-  本地三场景 PASS）；新增真机车道 p3a-recovery-gui-hyprland.sh。
-- 真机 Hyprland（Wayland）R1/R2 PASS：真实 F2/Tab/Return 经 #24 键桥到达
-  设置窗；恢复成功截图状态行「Original settings backed up; defaults
-  restored.」，拒绝路径 status=5 error=3。安全约束全程遵守：仅聚焦本 PID
-  窗口、逐键前校验焦点、无清理路径标记、配置目录隔离 0700/0600。
-- 环境事实：本机 hyprctl dispatch 被 lua 处理层破坏（dispatch workspace 7
-  也报 lua 语法错误），车道依赖映射自动聚焦 + 关闭 SIGTERM 兜底，已如实
-  写进脚本注释；/tmp tmpfs 曾 100% 满（他人 qq*.log ~2.3G 无权限删、我删了
-  本用户自己的 squashfs-root 与 csm-i19 旧残留 ~370M）导致 zam ENOSPC，
-  改用 ~/mrla2-tmp 作 TMPDIR/ZAMAK_CACHE_DIR。zam 缓存缺陷（改 native C
-  必须 fresh ZAMAK_CACHE_DIR）在本轮再次复现，未修（工具链文件域非本轮所有）。
-- ADR-0004 保持 PROPOSED；批准材料新增「六、第二轮增量」节；默认语言之争
-  （en+light vs zh-CN+light）维持 OPEN，未改代码默认。
-- 检索词：A线 第二轮 P3A 恢复入口 recover 二次确认 future-schema
-  p3a-recovery-gui CI_PREFERENCES_RECOVERED

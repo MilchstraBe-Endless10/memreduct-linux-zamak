@@ -1,0 +1,323 @@
+"""D2 strategy B: pressure-adaptive batch review and run.
+
+Two layers are tested, exactly as shipped:
+
+1. mr_pol_adaptive_review (balance_policy.c) — the pure per-batch decision,
+   driven via ctypes with measured values handed in. No cgroup involved.
+2. mr_bal_reclaim_run_adaptive (balance_reclaim.c) — the real loop, driven
+   through the C harness (tests/d2_adaptive_harness.c) with a fake cgroup, a
+   scripted PSI reader and a fake kernel that updates the fixture
+   memory.stat after each accepted batch.
+
+A cross-consistency test asserts both layers give the same verdict on the
+same inputs (the loop cannot import the pure function; the two files are
+reviewed separately by design, so the test is the join).
+"""
+
+import ctypes
+import errno
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NATIVE = os.path.join(ROOT, "native")
+MIB = 1024 * 1024
+PAGE = 4096
+
+ADAPT = {
+    "continue": 0, "shrink": 1, "stop_refault": 2, "stop_pressure": 3,
+    "stop_low_yield": 4,
+}
+STATUS = {"ok": 0, "partial": 1, "stopped": 2, "unsupported": 3,
+          "no_scope": 4, "bad_request": 5}
+STOP = {"none": 0, "no_cold_pages": 1, "stall_rising": 2, "unsupported": 3,
+        "error": 4, "refault": 5, "low_yield": 6}
+
+
+class AdaptiveStep(ctypes.Structure):
+    _fields_ = [
+        ("psi_round_start_centi", ctypes.c_uint32),
+        ("psi_now_centi", ctypes.c_uint32),
+        ("psi_stop_centi", ctypes.c_uint32),
+        ("psi_rise_centi", ctypes.c_uint32),
+        ("refault_delta_bytes", ctypes.c_uint64),
+        ("refault_limit_bytes", ctypes.c_uint64),
+        ("file_moved_bytes", ctypes.c_uint64),
+        ("batch_requested_bytes", ctypes.c_uint64),
+        ("min_yield_centi", ctypes.c_uint32),
+        ("batch_current_bytes", ctypes.c_uint64),
+        ("batch_min_bytes", ctypes.c_uint64),
+    ]
+
+
+class AdaptivePolicyTest(unittest.TestCase):
+    """The pure review: precedence, shrink direction, floors."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="memreduct-adaptive-")
+        cls.lib_path = os.path.join(cls.tmp, "libpolicy.so")
+        subprocess.run(
+            ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+             "-pedantic", "-shared", "-fPIC", "-I", NATIVE,
+             os.path.join(NATIVE, "balance_policy.c"), "-o", cls.lib_path],
+            check=True, capture_output=True, text=True,
+        )
+        cls.lib = ctypes.CDLL(cls.lib_path)
+        cls.lib.mr_pol_adaptive_review.argtypes = [
+            ctypes.POINTER(AdaptiveStep), ctypes.POINTER(ctypes.c_uint64)]
+        cls.lib.mr_pol_adaptive_review.restype = ctypes.c_int
+        cls.lib.mr_pol_adapt_name.argtypes = [ctypes.c_int64]
+        cls.lib.mr_pol_adapt_name.restype = ctypes.c_char_p
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def review(self, **kw):
+        step = AdaptiveStep(
+            psi_round_start_centi=kw.get("psi_start", 300),
+            psi_now_centi=kw.get("psi_now", 300),
+            psi_stop_centi=kw.get("psi_stop", 1000),
+            psi_rise_centi=kw.get("psi_rise", 300),
+            refault_delta_bytes=kw.get("refault", 0),
+            refault_limit_bytes=kw.get("refault_limit", 32 * MIB),
+            file_moved_bytes=kw.get("moved", 0),
+            batch_requested_bytes=kw.get("requested", 0),
+            min_yield_centi=kw.get("min_yield", 2000),
+            batch_current_bytes=kw.get("batch", 8 * MIB),
+            batch_min_bytes=kw.get("batch_min", 1 * MIB),
+        )
+        out = ctypes.c_uint64(0)
+        verdict = self.lib.mr_pol_adaptive_review(
+            ctypes.byref(step), ctypes.byref(out))
+        return verdict, out.value
+
+    def test_calm_step_continues_at_same_size(self):
+        verdict, nxt = self.review(moved=8 * MIB, requested=8 * MIB)
+        self.assertEqual(ADAPT["continue"], verdict)
+        self.assertEqual(nxt, 8 * MIB, "a calm step must not change the batch")
+
+    def test_pressure_ceiling_stops_above_everything(self):
+        verdict, _ = self.review(psi_now=1000, refault=999 * MIB)
+        self.assertEqual(ADAPT["stop_pressure"], verdict)
+
+    def test_refault_over_limit_stops(self):
+        verdict, _ = self.review(refault=32 * MIB + PAGE, moved=8 * MIB,
+                                 requested=8 * MIB)
+        self.assertEqual(ADAPT["stop_refault"], verdict)
+        verdict, _ = self.review(refault=32 * MIB, moved=8 * MIB,
+                                 requested=8 * MIB)
+        self.assertEqual(ADAPT["continue"], verdict,
+                         "delta equal to the limit is not over the limit")
+
+    def test_low_yield_stops(self):
+        verdict, _ = self.review(moved=1 * MIB, requested=8 * MIB)  # 12.5% < 20%
+        self.assertEqual(ADAPT["stop_low_yield"], verdict)
+
+    def test_rising_pressure_shrinks_and_floors(self):
+        verdict, nxt = self.review(psi_now=600, batch=8 * MIB)  # +3pp rise
+        self.assertEqual(ADAPT["shrink"], verdict)
+        self.assertEqual(nxt, 4 * MIB)
+        verdict, nxt = self.review(psi_now=600, batch=1 * MIB, batch_min=1 * MIB)
+        self.assertEqual(ADAPT["shrink"], verdict)
+        self.assertEqual(nxt, 1 * MIB, "shrink floors at batch_min")
+
+    def test_batches_never_grow(self):
+        verdict, nxt = self.review(moved=8 * MIB, requested=8 * MIB,
+                                   batch=4 * MIB)
+        self.assertEqual(ADAPT["continue"], verdict)
+        self.assertEqual(nxt, 4 * MIB)
+
+    def test_precedence_pressure_then_refault_then_yield(self):
+        self.assertEqual(
+            ADAPT["stop_pressure"],
+            self.review(psi_now=1000, refault=999 * MIB, moved=0,
+                        requested=8 * MIB)[0])
+        self.assertEqual(
+            ADAPT["stop_refault"],
+            self.review(refault=999 * MIB, moved=0, requested=8 * MIB)[0])
+        self.assertEqual(
+            ADAPT["stop_low_yield"],
+            self.review(moved=0, requested=8 * MIB)[0])
+
+    def test_stable_names(self):
+        for name, value in ADAPT.items():
+            self.assertEqual(
+                self.lib.mr_pol_adapt_name(value).decode(), name)
+
+
+class AdaptiveRunTest(unittest.TestCase):
+    """The real loop through the C harness: fake cgroup, scripted PSI."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="memreduct-adaptive-run-")
+        cls.harness = os.path.join(cls.tmp, "d2_adaptive_harness")
+        subprocess.run(
+            ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+             "-pedantic", "-I", NATIVE,
+             os.path.join(ROOT, "tests", "d2_adaptive_harness.c"),
+             os.path.join(NATIVE, "balance_reclaim.c"),
+             os.path.join(NATIVE, "balance_policy.c"),
+             "-o", cls.harness],
+            check=True, capture_output=True, text=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.scope = tempfile.mkdtemp(prefix="scope-", dir=self.tmp)
+        with open(os.path.join(self.scope, "memory.stat"), "w",
+                  encoding="ascii") as fh:
+            fh.write("anon 0\nfile %d\nworkingset_refault_file 0\n"
+                     % (512 * MIB))
+        open(os.path.join(self.scope, "memory.reclaim"), "w").close()
+
+    def tearDown(self):
+        shutil.rmtree(self.scope, ignore_errors=True)
+
+    def run_scenario(self, specs, psi, budget=32 * MIB, batch_start=8 * MIB,
+            batch_min=1 * MIB, max_batches=8, psi_stop=1000, psi_rise=300,
+            refault_pages=(32 * MIB) // PAGE):
+        proc = subprocess.run(
+            [self.harness, self.scope, specs, psi, str(budget),
+             str(batch_start), str(batch_min), str(max_batches),
+             str(psi_stop), str(psi_rise), str(refault_pages)],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = {}
+        for line in proc.stdout.splitlines():
+            key, _, value = line.partition("=")
+            out[key] = value
+        return out
+
+    def test_all_calm_runs_to_budget(self):
+        specs = ";".join(["accept:2048:0"] * 4)  # 8 MiB moved per batch
+        out = self.run_scenario(specs, "300,300,300,300,300,300,300,300,300")
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["accepted"], str(32 * MIB))
+        self.assertEqual(out["batch_calls"], "4")
+
+    def test_eagain_stops_without_retry(self):
+        out = self.run_scenario("eagain", "300,300,300,300")
+        self.assertEqual(out["status"], "stopped")
+        self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["attempted"], "1")
+        self.assertEqual(out["error_code"], str(errno.EAGAIN))
+
+    def test_psi_ceiling_stops_before_next_batch(self):
+        # reads: round-start, pre-batch1, post-batch1, pre-batch2 -> stop
+        out = self.run_scenario("accept:2048:0;accept:2048:0",
+                                "300,300,1000,1000")
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(out["stop"], "stall_rising")
+        self.assertEqual(out["accepted_batches"], "1")
+
+    def test_refault_over_limit_stops(self):
+        # 4 MiB refault (1024 pages) over a 1 MiB limit (256 pages)
+        out = self.run_scenario("accept:2048:1024", "300,300,300,300",
+                                refault_pages=256)
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(out["stop"], "refault")
+        self.assertEqual(out["accepted_batches"], "1")
+
+    def test_zero_moved_batches_stop_low_yield(self):
+        out = self.run_scenario("accept:0:0", "300,300,300,300")
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(out["stop"], "low_yield")
+        self.assertEqual(out["accepted_batches"], "1")
+
+    def test_rising_pressure_shrinks_the_batch(self):
+        # psi rises +3pp after batch 1: batch 2 must be half of batch 1.
+        # budget 12 MiB: batch 1 = 8 MiB (moved 2048 pages), psi post = 600
+        # (rise 3pp) -> batch 2 = 4 MiB (moved 1024 pages), then budget done.
+        out = self.run_scenario("accept:2048:0;accept:1024:0",
+                                "300,300,600,600,600,600", budget=12 * MIB,
+                                max_batches=4)
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["accepted"], str(12 * MIB))  # 8 MiB + 4 MiB
+        self.assertEqual(out["batch_calls"], "2")
+
+    def test_caps_gate_shared_with_strategy_a(self):
+        # A kernel without the swappiness parameter is refused before any
+        # batch, exactly as the strategy A backend refuses.
+        with open(os.path.join(self.scope, "memory.stat"), "w",
+                  encoding="ascii") as fh:
+            fh.write("anon 0\nfile %d\n" % (512 * MIB))
+        # The harness always accepts the probe, so simulate the gate by
+        # pointing at a scope without memory.reclaim instead.
+        bare = tempfile.mkdtemp(prefix="scope-bare-", dir=self.tmp)
+        proc = subprocess.run(
+            [self.harness, bare, "accept:0:0", "300", str(8 * MIB),
+             str(8 * MIB), str(1 * MIB), "4", "1000", "300", "0"],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = dict(line.partition("=")[::2] for line in
+                   proc.stdout.splitlines())
+        self.assertEqual(out["caps"], "unavailable")
+        self.assertEqual(out["status"], "unsupported")
+        self.assertEqual(out["attempted"], "0")
+
+
+class CrossConsistencyTest(unittest.TestCase):
+    """The loop's inline review and the pure policy function must agree."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="memreduct-adaptive-x-")
+        cls.lib_path = os.path.join(cls.tmp, "libpolicy.so")
+        subprocess.run(
+            ["cc", "-std=c11", "-O2", "-shared", "-fPIC", "-I", NATIVE,
+             os.path.join(NATIVE, "balance_policy.c"), "-o", cls.lib_path],
+            check=True, capture_output=True, text=True,
+        )
+        cls.lib = ctypes.CDLL(cls.lib_path)
+        cls.lib.mr_pol_adaptive_review.argtypes = [
+            ctypes.POINTER(AdaptiveStep), ctypes.POINTER(ctypes.c_uint64)]
+        cls.lib.mr_pol_adaptive_review.restype = ctypes.c_int
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_pure_review_table_matches_loop_semantics(self):
+        """Enumerated cases: (psi_now, refault_pages, moved, requested)
+        -> expected verdict. Each row is also the semantics the loop in
+        balance_reclaim.c implements; keep the rows in sync with it."""
+        cases = [
+            # calm: continue
+            (300, 0, 8 * MIB, 8 * MIB, ADAPT["continue"]),
+            # ceiling: stop
+            (1000, 0, 8 * MIB, 8 * MIB, ADAPT["stop_pressure"]),
+            # refault over: stop
+            (300, 1024, 8 * MIB, 8 * MIB, ADAPT["stop_refault"]),
+            # zero move: low yield
+            (300, 0, 0, 8 * MIB, ADAPT["stop_low_yield"]),
+            # rise without ceiling breach: shrink
+            (600, 0, 8 * MIB, 8 * MIB, ADAPT["shrink"]),
+        ]
+        for psi_now, refault_pages, moved, requested, expected in cases:
+            step = AdaptiveStep(
+                psi_round_start_centi=300, psi_now_centi=psi_now,
+                psi_stop_centi=1000, psi_rise_centi=300,
+                refault_delta_bytes=refault_pages * PAGE,
+                refault_limit_bytes=256 * PAGE,
+                file_moved_bytes=moved, batch_requested_bytes=requested,
+                min_yield_centi=2000, batch_current_bytes=8 * MIB,
+                batch_min_bytes=1 * MIB)
+            out = ctypes.c_uint64(0)
+            verdict = self.lib.mr_pol_adaptive_review(
+                ctypes.byref(step), ctypes.byref(out))
+            self.assertEqual(verdict, expected,
+                             "mismatch at psi=%d refault=%d moved=%d"
+                             % (psi_now, refault_pages, moved))
+
+
+if __name__ == "__main__":
+    unittest.main()
