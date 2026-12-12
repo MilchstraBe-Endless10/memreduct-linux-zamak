@@ -600,6 +600,13 @@ static uint32_t psi_some_centi(void)
     return read_psi_some_centi();
 }
 
+/* Exported so balance_exec.c's batch guard reads the same source (and honours
+ * the same test override) as the adaptive run above. */
+uint32_t mr_bal_psi_some_centi(void)
+{
+    return psi_some_centi();
+}
+
 /* Refault counter of the scope, in bytes, or 0 when the kernel does not
  * expose workingset_refault_file. Absence is recorded as 0 with the caller
  * warned by config: a limit of 0 also disables the refault stop, so a
