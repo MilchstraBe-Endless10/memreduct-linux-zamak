@@ -13,6 +13,10 @@ pub fn action_select_simplified_chinese() -> i64: 11
 pub fn action_reset_preferences() -> i64: 12
 pub fn action_toggle_always_on_top() -> i64: 13
 pub fn action_toggle_confirm_clear() -> i64: 14
+# ADR-0004 section 3: confirm the dedicated "back up and restore defaults"
+# recovery (corrupt file, or a future-schema file after its second
+# confirmation). Main maps this to mr_preferences_recover.
+pub fn action_recover_preferences() -> i64: 15
 
 struct TestPreview:
     resource_id: i64
@@ -43,13 +47,23 @@ pub struct State:
     # can never show a value the disk does not hold.
     always_on_top: bool
     confirm_clear: bool
+    # Last known LoadStatus of the preferences store, mirrored from main so the
+    # Reset modal can show the right note (corrupt file, future schema) and the
+    # confirm button can route to the recovery transaction instead of the
+    # ordinary reset. 1 (VALID) until main supplies the real value.
+    load_status: i64
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true)
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, load_status: 1)
 
 pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool):
     s.always_on_top = always_on_top
     s.confirm_clear = confirm_clear
+
+# Mirror the store's LoadStatus into the dialog so the Reset modal can name
+# the recovery path before any I/O happens.
+pub fn set_load_status(s: &mut State, status: i64):
+    s.load_status = status
 
 fn checkbox_preview_spec(id: i64) -> settings_resources.ControlSpec:
     if id == 116: return settings_resources.lookup(0, id)
@@ -92,6 +106,18 @@ fn reset_question(zh: bool) -> string:
 
 fn reset_default_description(zh: bool) -> string:
     text(zh, "Default: English + Light (en + light)", "默认：English + 亮色（en + light）")
+
+# Note under the Reset question, chosen by the mirrored store LoadStatus.
+fn reset_note(zh: bool, load_status: i64) -> string:
+    if load_status == 2: return text(zh, "The settings file is corrupt; confirming backs it up and then restores defaults.", "设置文件已损坏；确认后将先备份原文件，再恢复默认值。")
+    if load_status == 4: return text(zh, "The settings file was created by a newer version; recovery or overwrite needs a dedicated second confirmation.", "配置由更新版本创建；恢复或覆盖需要专门二次确认。")
+    reset_default_description(zh)
+
+fn future_schema_question(zh: bool) -> string:
+    text(zh, "This configuration was created by a newer version. Recover defaults anyway?", "配置由更新版本创建。仍要恢复默认值？")
+
+fn future_schema_description(zh: bool) -> string:
+    text(zh, "Recovery backs up the current file and discards fields this version cannot read.", "恢复将先备份当前配置，并丢弃此版本无法读取的字段。")
 
 fn text(zh: bool, en: string, cn: string) -> string:
     if zh: return cn
@@ -630,7 +656,7 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
         p.fill_rect(&modal, &bg)
         outline(p, &modal, &border)
         canvas_text(s, p, 83, "question", modal.x + 10.0, modal.y + 10.0, reset_question(zh), fg, 8.0, false)
-        canvas_text(s, p, 0, "limitation", modal.x + 10.0, modal.y + 27.0, reset_default_description(zh), disabled, 8.0, false)
+        canvas_text(s, p, 0, "limitation", modal.x + 10.0, modal.y + 27.0, reset_note(zh, s.load_status), disabled, 8.0, false)
         let yes = ui_geometry.settings_modal_button_rect(width, height, true)
         let no = ui_geometry.settings_modal_button_rect(width, height, false)
         p.fill_rect(&yes, &button_bg)
@@ -638,6 +664,26 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
         outline(p, &yes, &border)
         outline(p, &no, &border)
         canvas_text(s, p, 105, "confirm-reset", yes.x + 19.0, yes.y + 5.0, text(zh, "Reset", "重置"), fg, 8.0, false)
+        canvas_text(s, p, 0, "cancel-reset", no.x + 19.0, no.y + 5.0, text(zh, "Cancel", "取消"), fg, 8.0, false)
+        if reset_choice_focused(s, 701): outline(p, &yes, &fg)
+        if reset_choice_focused(s, 702): outline(p, &no, &fg)
+
+    # Dedicated second confirmation for a future-schema file (LoadStatus 4):
+    # the ordinary Reset confirmation is never allowed to silently overwrite
+    # or downgrade a file this version cannot read.
+    if s.modal == 2:
+        let modal = ui_geometry.settings_reset_modal_rect(width, height)
+        p.fill_rect(&modal, &bg)
+        outline(p, &modal, &border)
+        canvas_text(s, p, 83, "question", modal.x + 10.0, modal.y + 10.0, future_schema_question(zh), fg, 8.0, false)
+        canvas_text(s, p, 0, "limitation", modal.x + 10.0, modal.y + 27.0, future_schema_description(zh), disabled, 8.0, false)
+        let yes = ui_geometry.settings_modal_button_rect(width, height, true)
+        let no = ui_geometry.settings_modal_button_rect(width, height, false)
+        p.fill_rect(&yes, &button_bg)
+        p.fill_rect(&no, &button_bg)
+        outline(p, &yes, &border)
+        outline(p, &no, &border)
+        canvas_text(s, p, 105, "confirm-reset", yes.x + 19.0, yes.y + 5.0, text(zh, "Recover", "恢复"), fg, 8.0, false)
         canvas_text(s, p, 0, "cancel-reset", no.x + 19.0, no.y + 5.0, text(zh, "Cancel", "取消"), fg, 8.0, false)
         if reset_choice_focused(s, 701): outline(p, &yes, &fg)
         if reset_choice_focused(s, 702): outline(p, &no, &fg)
@@ -672,7 +718,7 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
             canvas_text(s, p, 123, "popup-chinese", chinese.x + 5.0, chinese.y + 4.0, "简体中文", fg, 8.0, false)
 
 pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
-    if s.modal == 1:
+    if s.modal == 1 or s.modal == 2:
         if ui_geometry.settings_modal_button_rect(width, height, true).contains(x, y): return 701.0
         if ui_geometry.settings_modal_button_rect(width, height, false).contains(x, y): return 702.0
         return 700.0
@@ -759,10 +805,35 @@ pub fn release(s: &mut State, target: f64, zh: bool) -> i64:
 
 pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
     s.pressed = 0.0
+    if s.modal == 2:
+        if target == 701.0:
+            s.modal = 0
+            s.focus = 106
+            if s.test_mode: println(f"CI_RECOVER_SECOND_CONFIRMED action={action_recover_preferences()}")
+            return action_recover_preferences()
+        elif target == 702.0 or target == 700.0:
+            s.modal = 0
+            s.focus = 106
+            s.status = text(zh, "Recovery cancelled", "已取消恢复")
+            if s.test_mode: println("CI_RECOVER_CANCELLED no_system_change=true")
+        return action_none()
     if s.modal == 1:
         if target == 701.0:
             s.modal = 0
             s.focus = 106
+            if s.load_status == 4:
+                # Future-schema file: the ordinary Reset confirmation may not
+                # touch it. A dedicated second confirmation owns the recovery.
+                s.modal = 2
+                s.focus = 701
+                if s.test_mode: println("CI_RECOVER_SECOND_CONFIRMATION reason=future-schema")
+                return action_none()
+            if s.load_status != 0 and s.load_status != 1:
+                # Corrupt, unreadable, unsafe or blocked: the recovery
+                # transaction decides and reports; the file stays untouched
+                # whenever it refuses.
+                if s.test_mode: println(f"CI_RECOVER_CONFIRMED action={action_recover_preferences()}")
+                return action_recover_preferences()
             if s.test_mode: println(f"CI_RESET_CONFIRMED action={action_reset_preferences()}")
             return action_reset_preferences()
         elif target == 702.0 or target == 700.0:
@@ -877,6 +948,26 @@ fn next_focus(s: &mut State, direction: i64):
         else: s.focus = nav_focus
 
 pub fn key(s: &mut State, name: string, zh: bool) -> i64:
+    if s.modal == 2:
+        if name == "Escape" or name == "Esc" or name == "\x1b":
+            s.modal = 0
+            s.focus = 106
+            s.status = text(zh, "Recovery cancelled", "已取消恢复")
+            if s.test_mode: println("CI_RECOVER_CANCELLED no_system_change=true source=keyboard")
+        elif name == "Tab" or name == "\t" or name == "Shift+Tab" or name == "ISO_Left_Tab":
+            s.focus = if s.focus == 701: 702 else: 701
+            if s.test_mode: println(f"CI_RECOVER_FOCUS choice={s.focus}")
+        elif name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "Space" or name == "space" or name == " " or name == "Spacebar":
+            let choice = s.focus
+            s.modal = 0
+            s.focus = 106
+            if choice == 702:
+                s.status = text(zh, "Recovery cancelled", "已取消恢复")
+                if s.test_mode: println("CI_RECOVER_CANCELLED no_system_change=true source=keyboard")
+            else:
+                if s.test_mode: println(f"CI_RECOVER_SECOND_CONFIRMED action={action_recover_preferences()} source=keyboard")
+                return action_recover_preferences()
+        return action_none()
     if s.modal == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b":
             s.modal = 0
@@ -897,6 +988,16 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
                 s.status = text(zh, "Reset cancelled", "已取消重置")
                 if s.test_mode: println("CI_RESET_CANCELLED no_system_change=true source=keyboard")
             else:
+                if s.load_status == 4:
+                    # Future-schema file: a dedicated second confirmation owns
+                    # the recovery; the ordinary Reset may not touch it.
+                    s.modal = 2
+                    s.focus = 701
+                    if s.test_mode: println("CI_RECOVER_SECOND_CONFIRMATION reason=future-schema source=keyboard")
+                    return action_none()
+                if s.load_status != 0 and s.load_status != 1:
+                    if s.test_mode: println(f"CI_RECOVER_CONFIRMED action={action_recover_preferences()} source=keyboard")
+                    return action_recover_preferences()
                 if s.test_mode: println(f"CI_RESET_CONFIRMED action={action_reset_preferences()} source=keyboard")
                 return action_reset_preferences()
         return action_none()
@@ -1571,3 +1672,88 @@ fn test_combo_mouse_release_selects_language_through_production_transition():
     pointer(&mut s, 802.0, true)
     assert(release(&mut s, 802.0, false) == action_select_simplified_chinese())
     assert(not s.language_open and s.pressed == 0.0)
+
+fn test_reset_note_names_the_store_state_under_the_question():
+    assert reset_note(false, 1) == "Default: English + Light (en + light)"
+    assert reset_note(true, 0) == "默认：English + 亮色（en + light）"
+    assert reset_note(false, 2) == "The settings file is corrupt; confirming backs it up and then restores defaults."
+    assert reset_note(true, 2) == "设置文件已损坏；确认后将先备份原文件，再恢复默认值。"
+    assert reset_note(false, 4) == "The settings file was created by a newer version; recovery or overwrite needs a dedicated second confirmation."
+    assert reset_note(true, 4) == "配置由更新版本创建；恢复或覆盖需要专门二次确认。"
+    assert action_recover_preferences() == 15
+    assert future_schema_question(false) == "This configuration was created by a newer version. Recover defaults anyway?"
+    assert future_schema_question(true) == "配置由更新版本创建。仍要恢复默认值？"
+    assert future_schema_description(false) == "Recovery backs up the current file and discards fields this version cannot read."
+    assert future_schema_description(true) == "恢复将先备份当前配置，并丢弃此版本无法读取的字段。"
+
+fn test_corrupt_file_reset_confirms_the_recovery_transaction():
+    let mut s = initial(true)
+    set_load_status(&mut s, 2)
+    assert click(&mut s, 105.0, true) == action_none()
+    assert s.modal == 1 and s.focus == 701
+    # Confirm routes to the recovery action, not the ordinary reset.
+    assert click(&mut s, 701.0, true) == action_recover_preferences()
+    assert s.modal == 0 and s.focus == 106
+
+fn test_future_schema_reset_requires_the_dedicated_second_confirmation():
+    let mut s = initial(true)
+    set_load_status(&mut s, 4)
+    # First confirmation opens the dedicated second modal, never a reset.
+    assert click(&mut s, 105.0, false) == action_none()
+    assert s.modal == 1 and s.focus == 701
+    assert click(&mut s, 701.0, false) == action_none()
+    assert s.modal == 2 and s.focus == 701
+    # Cancel from the second confirmation touches nothing.
+    assert click(&mut s, 702.0, false) == action_none()
+    assert s.modal == 0 and s.status == "Recovery cancelled"
+    # Reopen and confirm through the keyboard: modal 1 -> modal 2 -> action 15.
+    assert click(&mut s, 105.0, false) == action_none()
+    assert key(&mut s, "Enter", false) == action_none()
+    assert s.modal == 2 and s.focus == 701
+    assert key(&mut s, "Tab", false) == action_none()
+    assert s.focus == 702
+    assert key(&mut s, "Enter", false) == action_none()
+    assert s.modal == 0 and s.status == "Recovery cancelled"
+    assert key(&mut s, "Enter", false) == action_none()
+    assert s.modal == 1
+    assert key(&mut s, "Enter", false) == action_none()
+    assert s.modal == 2
+    assert key(&mut s, "Space", false) == action_recover_preferences()
+    assert s.modal == 0 and s.focus == 106
+    # Escape inside the second confirmation cancels it too (Chinese locale).
+    assert key(&mut s, "Enter", true) == action_none()
+    assert s.modal == 1
+    assert key(&mut s, "Enter", true) == action_none()
+    assert s.modal == 2
+    assert key(&mut s, "Escape", true) == action_none()
+    assert s.modal == 0 and s.status == "已取消恢复"
+
+fn test_valid_or_absent_files_keep_the_ordinary_reset_confirmation():
+    for status in [0, 1]:
+        let mut s = initial(true)
+        set_load_status(&mut s, status)
+        assert click(&mut s, 105.0, true) == action_none()
+        assert s.modal == 1
+        assert click(&mut s, 701.0, true) == action_reset_preferences()
+        assert s.modal == 0
+
+fn test_second_confirmation_modal_hit_targets_match_buttons():
+    let mut s = initial(true)
+    set_load_status(&mut s, 4)
+    click(&mut s, 105.0, true)
+    click(&mut s, 701.0, true)
+    assert s.modal == 2
+    let yes = ui_geometry.settings_modal_button_rect(558.0, 335.0, true)
+    let no = ui_geometry.settings_modal_button_rect(558.0, 335.0, false)
+    assert hit(&s, yes.x + 5.0, yes.y + 5.0, 558.0, 335.0) == 701.0
+    assert hit(&s, no.x + 5.0, no.y + 5.0, 558.0, 335.0) == 702.0
+    assert hit(&s, 5.0, 5.0, 558.0, 335.0) == 700.0
+
+fn test_unreadable_or_unsafe_files_route_reset_confirmation_to_recovery():
+    for status in [3, 5, 6, 7]:
+        let mut s = initial(true)
+        set_load_status(&mut s, status)
+        assert click(&mut s, 105.0, false) == action_none()
+        assert s.modal == 1
+        assert click(&mut s, 701.0, false) == action_recover_preferences()
+        assert s.modal == 0 and s.focus == 106

@@ -600,3 +600,76 @@ const char *mr_pol_verdict_name(int64_t verdict)
     default: return "invalid";
     }
 }
+
+/* ---- D2 strategy B: pressure-adaptive batch review (pure) ------------- */
+
+/* Yield of one batch, in the file_moved/requested ratio, expressed in
+ * hundredths of a percent so it shares the centi scale of every other
+ * threshold in this file. Overflow-safe: both sides are scaled before the
+ * division, and a zero request is treated as full yield (nothing was asked,
+ * so nothing can disappoint). */
+static uint32_t step_yield_centi(uint64_t moved, uint64_t requested)
+{
+    if (requested == 0) return 10000u;
+    if (moved == 0) return 0;
+    if (moved > UINT64_MAX / 10000ull) return 10000u;
+    uint64_t ratio = (moved * 10000ull) / requested;
+    return ratio > 10000ull ? 10000u : (uint32_t)ratio;
+}
+
+int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
+                           uint64_t *next_batch_bytes)
+{
+    if (next_batch_bytes != NULL) *next_batch_bytes = 0;
+    if (step == NULL) return MR_POL_ADAPT_STOP_PRESSURE;
+
+    /* 1. Absolute pressure ceiling. The Q18-B lesson in its sharpest form:
+     * past this line our writes are part of the problem, and no yield number
+     * can buy permission to continue. */
+    if (step->psi_stop_centi > 0 && step->psi_now_centi >= step->psi_stop_centi)
+        return MR_POL_ADAPT_STOP_PRESSURE;
+
+    /* 2. Refault inside the step. These are pages the user touched again
+     * within one batch window -- direct evidence the step took working set,
+     * and more irreversible the longer it continues. */
+    if (step->refault_limit_bytes > 0 &&
+        step->refault_delta_bytes > step->refault_limit_bytes)
+        return MR_POL_ADAPT_STOP_REFAULT;
+
+    /* 3. Low yield. Only judged on real batches: a zero-byte request has no
+     * yield to disappoint anyone with. Measured on this host (Q14 line B,
+     * live control runs) whole-machine readings drift on their own, so the
+     * ratio uses the scoped file delta, not a global counter. */
+    if (step->batch_requested_bytes > 0 && step->min_yield_centi > 0 &&
+        step_yield_centi(step->file_moved_bytes,
+                         step->batch_requested_bytes) < step->min_yield_centi)
+        return MR_POL_ADAPT_STOP_LOW_YIELD;
+
+    /* 4. Rising pressure shrinks the next batch. Shrinking is the only
+     * adaptive direction this review permits; a rise is not yet an objection
+     * (that is the ceiling above) but it is a warning the loop must obey
+     * before the next write, not after it. */
+    uint64_t next = step->batch_current_bytes;
+    if (step->psi_rise_centi > 0 && step->psi_now_centi > step->psi_round_start_centi &&
+        step->psi_now_centi - step->psi_round_start_centi >= step->psi_rise_centi) {
+        next = step->batch_current_bytes / 2ull;
+        if (next < step->batch_min_bytes) next = step->batch_min_bytes;
+        if (next_batch_bytes != NULL) *next_batch_bytes = next;
+        return MR_POL_ADAPT_SHRINK;
+    }
+
+    if (next_batch_bytes != NULL) *next_batch_bytes = next;
+    return MR_POL_ADAPT_CONTINUE;
+}
+
+const char *mr_pol_adapt_name(int64_t verdict)
+{
+    switch (verdict) {
+    case MR_POL_ADAPT_CONTINUE: return "continue";
+    case MR_POL_ADAPT_SHRINK: return "shrink";
+    case MR_POL_ADAPT_STOP_REFAULT: return "stop_refault";
+    case MR_POL_ADAPT_STOP_PRESSURE: return "stop_pressure";
+    case MR_POL_ADAPT_STOP_LOW_YIELD: return "stop_low_yield";
+    default: return "invalid";
+    }
+}
