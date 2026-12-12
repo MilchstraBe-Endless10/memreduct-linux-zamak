@@ -27,7 +27,9 @@
 #define CONFIG_NAME "preferences.conf"
 #define LOCK_NAME "preferences.lock"
 #define TEMP_PREFIX ".preferences.tmp."
+#define BACKUP_PREFIX ".preferences.bak."
 #define MAX_CONFIG_BYTES 4096U
+#define MAX_BACKUP_BYTES (64U * 1024U)
 #define TEMP_ATTEMPTS 16
 
 struct preferences {
@@ -124,6 +126,20 @@ static int64_t error_from_errno(int error_number) {
 }
 
 #ifdef MR_PREFERENCES_TESTING
+/* Test-only synthetic schema 0 migration; see preferences_store.h. */
+int64_t mr_preferences_test_migrate_v0(const char *locale, int64_t dark,
+                                       int64_t *language, int64_t *theme) {
+    if (locale == NULL || language == NULL || theme == NULL) return MR_PREFERENCES_INVALID_ARGUMENT;
+    int64_t parsed_language;
+    if (strcmp(locale, "en") == 0) parsed_language = MR_PREFERENCES_EN;
+    else if (strcmp(locale, "zh") == 0) parsed_language = MR_PREFERENCES_ZH_CN;
+    else return MR_PREFERENCES_INVALID_ARGUMENT;
+    if (dark != 0 && dark != 1) return MR_PREFERENCES_INVALID_ARGUMENT;
+    *language = parsed_language;
+    *theme = dark == 1 ? MR_PREFERENCES_DARK : MR_PREFERENCES_LIGHT;
+    return MR_PREFERENCES_COMMITTED_DURABLE;
+}
+
 static int64_t next_test_fault = MR_PREFERENCES_TEST_NO_FAULT;
 
 int64_t mr_preferences_test_inject_fault(int64_t fault) {
@@ -1164,6 +1180,360 @@ static void adopt_absent_defaults(int allow_save) {
     state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
     state.values_known = 1;
     state.can_save = allow_save;
+}
+
+/* ADR-0004 section 3: refusal mapping for the recovery entry point. Unsafe
+   objects, foreign owners and unreadable sources cannot be backed up safely,
+   so recovery is refused and the original object is never touched: the user
+   handles those outside the app. Environment/path problems keep the ordinary
+   blocked state. */
+static int64_t recovery_refusal(int64_t load_status) {
+    switch (load_status) {
+        case MR_PREFERENCES_UNSAFE_OBJECT:
+        case MR_PREFERENCES_OWNERSHIP_OR_MODE:
+        case MR_PREFERENCES_UNREADABLE:
+            return MR_PREFERENCES_RECOVERY_REQUIRED;
+        default: return MR_PREFERENCES_BLOCKED_RELOAD;
+    }
+}
+
+/* Copy the exact original bytes to a random unique 0600 .preferences.bak.*
+   file and fsync file and directory. On any failure the backup is removed
+   and the original is left untouched. *link_stat must already have passed
+   leaf_metadata_status. */
+static int backup_original_bytes(int app_fd, const struct stat *link_stat,
+                                 unsigned char *original, size_t *original_length) {
+    struct stat source_stat;
+    int source_fd = safe_openat(app_fd, CONFIG_NAME, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0);
+    if (source_fd == -1) return -1;
+    if (fstat(source_fd, &source_stat) == -1 ||
+        source_stat.st_dev != link_stat->st_dev || source_stat.st_ino != link_stat->st_ino ||
+        leaf_metadata_status(&source_stat) != MR_PREFERENCES_VALID) {
+        (void)close(source_fd);
+        errno = EIO;
+        return -1;
+    }
+    if (source_stat.st_size < 0 || (uint64_t)source_stat.st_size > MAX_BACKUP_BYTES) {
+        (void)close(source_fd);
+        errno = EFBIG;
+        return -1;
+    }
+    size_t total = 0;
+    while (total < MAX_BACKUP_BYTES + 1) {
+        ssize_t count = read(source_fd, original + total, MAX_BACKUP_BYTES + 1 - total);
+        if (count == -1 && errno == EINTR) continue;
+        if (count == -1) {
+            int saved = errno;
+            (void)close(source_fd);
+            errno = saved;
+            return -1;
+        }
+        if (count == 0) break;
+        total += (size_t)count;
+    }
+    struct stat after;
+    int stat_result = fstat(source_fd, &after);
+    int close_result = close(source_fd);
+    if (stat_result == -1 || close_result == -1 || !same_file_metadata(&source_stat, &after) ||
+        total > MAX_BACKUP_BYTES) {
+        errno = EIO;
+        return -1;
+    }
+
+    static const char hex[] = "0123456789abcdef";
+    unsigned char random[16];
+    for (int attempt = 0; attempt < TEMP_ATTEMPTS; attempt++) {
+        if (random_bytes(random, sizeof(random)) == -1) return -1;
+        size_t prefix_length = sizeof(BACKUP_PREFIX) - 1;
+        char name[sizeof(BACKUP_PREFIX) + sizeof(random) * 2];
+        memcpy(name, BACKUP_PREFIX, prefix_length);
+        for (size_t i = 0; i < sizeof(random); i++) {
+            name[prefix_length + i * 2] = hex[random[i] >> 4];
+            name[prefix_length + i * 2 + 1] = hex[random[i] & 0x0f];
+        }
+        name[prefix_length + sizeof(random) * 2] = '\0';
+        int fd = safe_openat(app_fd, name,
+                             O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd == -1) {
+            if (errno == EEXIST) continue;
+            return -1;
+        }
+        struct stat created;
+        if (fstat(fd, &created) == -1 || !S_ISREG(created.st_mode) ||
+            created.st_uid != geteuid() || created.st_nlink != 1 ||
+            fchmod(fd, 0600) == -1 || fstat(fd, &created) == -1 ||
+            leaf_metadata_status(&created) != MR_PREFERENCES_VALID) {
+            int saved = errno == 0 ? EIO : errno;
+            (void)close(fd);
+            (void)unlinkat(app_fd, name, 0);
+            errno = saved;
+            return -1;
+        }
+        size_t written = 0;
+        while (written < total) {
+            ssize_t count = write_bytes(fd, original + written, total - written);
+            if (count == -1 && errno == EINTR) continue;
+            if (count <= 0) {
+                int saved = count == 0 ? EIO : errno;
+                (void)close(fd);
+                (void)unlinkat(app_fd, name, 0);
+                errno = saved;
+                return -1;
+            }
+            written += (size_t)count;
+        }
+        if (sync_fd(fd) == -1) {
+            int saved = errno;
+            (void)close(fd);
+            (void)unlinkat(app_fd, name, 0);
+            errno = saved;
+            return -1;
+        }
+        if (close(fd) == -1) {
+            int saved = errno;
+            (void)unlinkat(app_fd, name, 0);
+            errno = saved;
+            return -1;
+        }
+        /* The backup only counts once its directory entry is durable. */
+        if (sync_fd(app_fd) == -1) {
+            struct stat current;
+            if (fstatat(app_fd, name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+                current.st_dev == created.st_dev && current.st_ino == created.st_ino)
+                (void)unlinkat(app_fd, name, 0);
+            return -1;
+        }
+        *original_length = total;
+        return 0;
+    }
+    errno = EEXIST;
+    return -1;
+}
+
+/* True when the config name still refers to exactly the object that was
+   verified and backed up. Recovery cannot compare full bytes for files larger
+   than the load cap, so identity is metadata + inode; when both snapshots
+   captured the bytes they are compared too. */
+static int recovery_original_intact(int app_fd, const struct stat *link_stat,
+                                    const struct config_snapshot *before) {
+    struct stat now_stat;
+    if (fstatat(app_fd, CONFIG_NAME, &now_stat, AT_SYMLINK_NOFOLLOW) == -1) return 0;
+    if (now_stat.st_dev != link_stat->st_dev || now_stat.st_ino != link_stat->st_ino) return 0;
+    if (leaf_metadata_status(&now_stat) != MR_PREFERENCES_VALID) return 0;
+    if (before->length > 0 && before->status == MR_PREFERENCES_CORRUPT) {
+        struct config_snapshot current;
+        if (read_config(app_fd, &current) != MR_PREFERENCES_CORRUPT) return 0;
+        if (current.length != before->length) return 0;
+        if (memcmp(current.bytes, before->bytes, before->length) != 0) return 0;
+    }
+    return 1;
+}
+
+int64_t mr_preferences_recover(void) {
+    int root_fd = -1;
+    int app_fd = -1;
+    int lock_fd = -1;
+    int64_t result = MR_PREFERENCES_FAILED_UNCHANGED;
+    int64_t stage = MR_PREFERENCES_STAGE_ARGUMENT;
+    int64_t error = MR_PREFERENCES_ERROR_NONE;
+    int64_t renamed = 0;
+    int64_t readback_status = -1;
+
+    stage = MR_PREFERENCES_STAGE_CONFIG_ROOT;
+    int root_status = open_config_root(&root_fd);
+    if (root_status != MR_PREFERENCES_VALID) {
+        state.can_save = 0;
+        return finish_store(MR_PREFERENCES_BLOCKED_RELOAD, stage,
+                            error_from_load_status(root_status), 0, -1);
+    }
+
+    stage = MR_PREFERENCES_STAGE_APP_DIRECTORY;
+    int app_status = open_app_directory(root_fd, 0, &app_fd);
+    (void)close(root_fd);
+    root_fd = -1;
+    if (app_status == MR_PREFERENCES_ABSENT) {
+        /* Nothing to recover; the ordinary reset path owns this state. */
+        return finish_store(MR_PREFERENCES_NO_CHANGE, stage, MR_PREFERENCES_ERROR_NONE, 0, -1);
+    }
+    if (app_status != MR_PREFERENCES_VALID) {
+        state.can_save = 0;
+        return finish_store(recovery_refusal(app_status), stage,
+                            error_from_load_status(app_status), 0, -1);
+    }
+
+    stage = MR_PREFERENCES_STAGE_LOCK;
+    int lock_status = open_lock_file(app_fd, &lock_fd);
+    if (lock_status != MR_PREFERENCES_VALID) {
+        state.can_save = 0;
+        result = recovery_refusal(lock_status);
+        error = error_from_load_status(lock_status);
+        goto done;
+    }
+
+    stage = MR_PREFERENCES_STAGE_RELOAD;
+    struct config_snapshot before;
+    int load_status = read_config(app_fd, &before);
+    if (load_status == MR_PREFERENCES_VALID || load_status == MR_PREFERENCES_ABSENT) {
+        result = MR_PREFERENCES_NO_CHANGE;
+        error = MR_PREFERENCES_ERROR_NONE;
+        goto done;
+    }
+    if (load_status != MR_PREFERENCES_CORRUPT && load_status != MR_PREFERENCES_UNSUPPORTED_SCHEMA) {
+        state.can_save = 0;
+        result = recovery_refusal(load_status);
+        error = error_from_load_status(load_status);
+        readback_status = load_status;
+        goto done;
+    }
+
+    /* Verify the object again and copy its exact bytes aside before any write. */
+    stage = MR_PREFERENCES_STAGE_BACKUP;
+    struct stat link_stat;
+    unsigned char original[MAX_BACKUP_BYTES + 1];
+    size_t original_length = 0;
+    if (fstatat(app_fd, CONFIG_NAME, &link_stat, AT_SYMLINK_NOFOLLOW) == -1 ||
+        leaf_metadata_status(&link_stat) != MR_PREFERENCES_VALID ||
+        backup_original_bytes(app_fd, &link_stat, original, &original_length) == -1) {
+        int backup_error = errno;
+        struct stat check;
+        int refused_object = fstatat(app_fd, CONFIG_NAME, &check, AT_SYMLINK_NOFOLLOW) != -1 &&
+                             leaf_metadata_status(&check) != MR_PREFERENCES_VALID;
+        if (refused_object) {
+            state.can_save = 0;
+            result = MR_PREFERENCES_RECOVERY_REQUIRED;
+            error = error_from_load_status(MR_PREFERENCES_UNSAFE_OBJECT);
+        } else if (backup_error == EFBIG) {
+            /* Larger than 64 KiB: in-app recovery refused, original preserved. */
+            state.can_save = 0;
+            result = MR_PREFERENCES_RECOVERY_REQUIRED;
+            error = MR_PREFERENCES_ERROR_IO;
+        } else {
+            /* Backup I/O failure: nothing about the original has changed. */
+            result = MR_PREFERENCES_FAILED_UNCHANGED;
+            error = error_from_errno(backup_error);
+        }
+        goto done;
+    }
+
+    /* Defaults transaction: same primitives and ordering as a normal save. */
+    struct preferences defaults = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+                                   MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
+                                   MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
+                                   MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
+                                   MR_AUTO_COOLDOWN_MIN_DEFAULT};
+    unsigned char canonical[MAX_CONFIG_BYTES];
+    size_t canonical_length = serialize_preferences(&defaults, canonical, sizeof(canonical));
+    if (canonical_length == 0) {
+        stage = MR_PREFERENCES_STAGE_TEMP_CREATE;
+        error = MR_PREFERENCES_ERROR_IO;
+        result = MR_PREFERENCES_FAILED_UNCHANGED;
+        goto done;
+    }
+
+    char temporary_name[sizeof(TEMP_PREFIX) + 33];
+    struct stat temporary_stat;
+    int64_t write_failure_stage = MR_PREFERENCES_STAGE_TEMP_CREATE;
+    stage = MR_PREFERENCES_STAGE_TEMP_CREATE;
+    if (write_temp(app_fd, canonical, canonical_length, temporary_name,
+                   sizeof(temporary_name), &temporary_stat, &write_failure_stage) == -1) {
+        stage = write_failure_stage;
+        error = error_from_errno(errno);
+        result = MR_PREFERENCES_FAILED_UNCHANGED;
+        goto done;
+    }
+
+    stage = MR_PREFERENCES_STAGE_PRE_RENAME_CHECK;
+    if (!recovery_original_intact(app_fd, &link_stat, &before)) {
+        readback_status = MR_PREFERENCES_RECOVERY_REQUIRED;
+        remove_temp_if_owned(app_fd, temporary_name, &temporary_stat);
+        state.can_save = 0;
+        result = MR_PREFERENCES_RECOVERY_REQUIRED;
+        error = MR_PREFERENCES_ERROR_CONFLICT;
+        stage = MR_PREFERENCES_STAGE_READBACK;
+        goto done;
+    }
+
+    stage = MR_PREFERENCES_STAGE_RENAME;
+    if (rename_config(app_fd, temporary_name) == -1) {
+        int rename_error = errno;
+        struct config_snapshot after;
+        (void)read_config(app_fd, &after);
+        readback_status = after.status;
+        struct stat check;
+        int original_still = fstatat(app_fd, CONFIG_NAME, &check, AT_SYMLINK_NOFOLLOW) == 0 &&
+                             check.st_dev == link_stat.st_dev && check.st_ino == link_stat.st_ino;
+        if (original_still) {
+            remove_temp_if_owned(app_fd, temporary_name, &temporary_stat);
+            result = MR_PREFERENCES_FAILED_UNCHANGED;
+            error = error_from_errno(rename_error);
+            renamed = 0;
+        } else if (snapshot_is_expected(&after, canonical, canonical_length)) {
+            adopt_snapshot(&after, 1);
+            remember_pending_sync(canonical, canonical_length, -1);
+            result = MR_PREFERENCES_VISIBLE_DURABILITY_UNCERTAIN;
+            error = MR_PREFERENCES_ERROR_IO;
+            renamed = -1;
+        } else if (after.status == MR_PREFERENCES_VALID || after.status == MR_PREFERENCES_ABSENT) {
+            adopt_snapshot(&after, 0);
+            clear_pending_sync();
+            result = MR_PREFERENCES_VISIBLE_DURABILITY_UNCERTAIN;
+            error = MR_PREFERENCES_ERROR_CONFLICT;
+            renamed = -1;
+        } else {
+            state.values_known = 0;
+            state.can_save = 0;
+            clear_pending_sync();
+            result = MR_PREFERENCES_RECOVERY_REQUIRED;
+            error = error_from_load_status(after.status);
+            stage = MR_PREFERENCES_STAGE_READBACK;
+            renamed = -1;
+        }
+        goto done;
+    }
+
+    renamed = 1;
+    stage = MR_PREFERENCES_STAGE_DIRECTORY_FSYNC;
+    if (sync_fd(app_fd) == -1) {
+        int sync_error = errno;
+        struct config_snapshot after;
+        (void)read_config(app_fd, &after);
+        readback_status = after.status;
+        if (snapshot_is_expected(&after, canonical, canonical_length)) {
+            adopt_snapshot(&after, 1);
+            remember_pending_sync(canonical, canonical_length, 1);
+            result = MR_PREFERENCES_VISIBLE_DURABILITY_UNCERTAIN;
+            error = error_from_errno(sync_error);
+        } else if (after.status == MR_PREFERENCES_VALID || after.status == MR_PREFERENCES_ABSENT) {
+            adopt_snapshot(&after, 0);
+            clear_pending_sync();
+            result = MR_PREFERENCES_VISIBLE_DURABILITY_UNCERTAIN;
+            error = MR_PREFERENCES_ERROR_CONFLICT;
+        } else {
+            state.values_known = 0;
+            state.can_save = 0;
+            clear_pending_sync();
+            result = MR_PREFERENCES_RECOVERY_REQUIRED;
+            error = error_from_load_status(after.status);
+            stage = MR_PREFERENCES_STAGE_READBACK;
+        }
+        goto done;
+    }
+
+    state.value = defaults;
+    state.values_known = 1;
+    state.can_save = 1;
+    clear_pending_sync();
+    stage = MR_PREFERENCES_STAGE_COMPLETE;
+    result = MR_PREFERENCES_COMMITTED_DURABLE;
+
+done:
+    if (lock_fd >= 0) {
+        (void)flock(lock_fd, LOCK_UN);
+        (void)close(lock_fd);
+    }
+    if (app_fd >= 0) (void)close(app_fd);
+    if (root_fd >= 0) (void)close(root_fd);
+    return finish_store(result, stage, error, renamed, readback_status);
 }
 
 int64_t mr_preferences_load(void) {

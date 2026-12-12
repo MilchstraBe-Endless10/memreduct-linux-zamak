@@ -72,7 +72,7 @@ def bind_api(library):
         'mr_preferences_last_error', 'mr_preferences_last_rename_succeeded',
         'mr_preferences_last_readback_status',
         'mr_preferences_auto_enabled', 'mr_preferences_auto_threshold',
-        'mr_preferences_auto_cooldown_min',
+        'mr_preferences_auto_cooldown_min', 'mr_preferences_recover',
     ):
         function = getattr(library, name)
         function.restype = ctypes.c_int64
@@ -86,6 +86,12 @@ def bind_api(library):
     if hasattr(library, 'mr_preferences_test_inject_fault'):
         library.mr_preferences_test_inject_fault.argtypes = [ctypes.c_int64]
         library.mr_preferences_test_inject_fault.restype = ctypes.c_int64
+    if hasattr(library, 'mr_preferences_test_migrate_v0'):
+        library.mr_preferences_test_migrate_v0.argtypes = [
+            ctypes.c_char_p, ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64),
+        ]
+        library.mr_preferences_test_migrate_v0.restype = ctypes.c_int64
     return library
 
 
@@ -532,6 +538,158 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_set_theme(-1), INVALID_ARGUMENT)
         self.assertEqual(self.config.read_bytes(), original)
 
+    # ------------------------------------------------------------------
+    # ADR-0004 section 3: explicit "back up and restore defaults" recovery.
+    # ------------------------------------------------------------------
+    BACKUP_STAGE = 15
+
+    def backups(self):
+        return sorted(self.app.glob('.preferences.bak.*'))
+
+    def test_recover_from_corrupt_backs_up_exact_bytes_then_writes_defaults(self):
+        original = b'schema=1\nlanguage=fr\ntheme=light\n'
+        self.write_config(original)
+        self.assertEqual(self.lib.mr_preferences_load(), CORRUPT)
+        self.assertEqual(self.lib.mr_preferences_can_save(), 0)
+        self.assertEqual(self.lib.mr_preferences_recover(), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_last_stage(), STAGE_COMPLETE)
+        # Defaults are live again and saving is unblocked.
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.assertEqual(self.config.read_bytes(), DEFAULTS)
+        self.assertEqual(self.lib.mr_preferences_can_save(), 1)
+        self.assertEqual(self.lib.mr_preferences_set_theme(1), COMMITTED_DURABLE)
+        # Exactly one backup exists, holds the untouched original, is 0600,
+        # and is never mistaken for the configuration.
+        self.assertEqual(len(self.backups()), 1)
+        backup = self.backups()[0]
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        self.assertEqual(backup.stat().st_nlink, 1)
+        self.no_temp_files()
+
+    def test_recover_from_future_schema_preserves_original_in_backup(self):
+        original = b'schema=3\nlanguage=ja\ntheme=dim\nnew_setting=keep\n'
+        self.write_config(original)
+        self.assertEqual(self.lib.mr_preferences_load(), UNSUPPORTED_SCHEMA)
+        self.assertEqual(self.lib.mr_preferences_recover(), COMMITTED_DURABLE)
+        self.assertEqual(self.config.read_bytes(), DEFAULTS)
+        self.assertEqual(len(self.backups()), 1)
+        self.assertEqual(self.backups()[0].read_bytes(), original)
+        # A follow-up load sees a valid defaults file, not the future schema.
+        self.assertEqual(self.lib.mr_preferences_load(), VALID)
+        self.no_temp_files()
+
+    def test_recover_refuses_unsafe_and_unreadable_objects_without_touching_them(self):
+        sentinel = self.work / 'sentinel'
+        sentinel.write_bytes(b'untouched')
+        sentinel.chmod(0o600)
+        self.make_app()
+        self.config.symlink_to(sentinel)
+        self.assertEqual(self.lib.mr_preferences_recover(), RECOVERY_REQUIRED)
+        self.assertEqual(sentinel.read_bytes(), b'untouched')
+        self.assertTrue(self.config.is_symlink())
+        self.config.unlink()
+        self.assertEqual(self.backups(), [])
+
+        # Ownership/mode failures are likewise manual-fix-only, and the
+        # recovery entry point must not chmod anything.
+        self.write_config(DEFAULTS, mode=0o644)
+        self.assertEqual(self.lib.mr_preferences_recover(), RECOVERY_REQUIRED)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o644)
+        self.assertEqual(self.config.read_bytes(), DEFAULTS)
+        self.assertEqual(self.backups(), [])
+        self.config.chmod(0o600)
+
+        # An owner-readable-but-unreadable file (mode 000, euid owner).
+        self.config.chmod(0o000)
+        self.assertEqual(self.lib.mr_preferences_recover(), RECOVERY_REQUIRED)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o000)
+        self.assertEqual(self.backups(), [])
+        self.config.chmod(0o600)
+
+    def test_recover_refuses_sources_over_64_kib(self):
+        oversized = b'schema=1\nlanguage=fr\ntheme=light\n' + b'x' * (64 * 1024)
+        self.write_config(oversized)
+        self.assertEqual(self.lib.mr_preferences_load(), CORRUPT)
+        self.assertEqual(self.lib.mr_preferences_recover(), RECOVERY_REQUIRED)
+        self.assertEqual(self.config.read_bytes(), oversized)
+        self.assertEqual(self.backups(), [])
+
+    def test_recover_on_valid_or_absent_is_no_change(self):
+        self.assertEqual(self.lib.mr_preferences_load(), ABSENT)
+        self.assertEqual(self.lib.mr_preferences_recover(), NO_CHANGE)
+        self.assertFalse(self.app.exists())
+
+        self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_theme(1), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_recover(), NO_CHANGE)
+        self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=en\ntheme=dark\n')
+        self.assertEqual(self.backups(), [])
+
+    def test_recover_backup_io_failure_keeps_original_and_cleans_up(self):
+        original = b'schema=1\nlanguage=fr\ntheme=light\n'
+        self.write_config(original)
+        self.assertEqual(self.lib.mr_preferences_load(), CORRUPT)
+        for fault in ('write_fail', 'file_fsync_fail', 'dir_fsync_fail'):
+            with self.subTest(fault=fault):
+                self.assertEqual(self.lib.mr_preferences_load(), CORRUPT)
+                self.fault(fault)
+                self.assertEqual(self.lib.mr_preferences_recover(), FAILED_UNCHANGED)
+                self.assertEqual(self.lib.mr_preferences_last_stage(), self.BACKUP_STAGE)
+                # The original corrupt file is byte-identical and untouched;
+                # no half-written backup or temp object survives.
+                self.assertEqual(self.config.read_bytes(), original)
+                self.assertEqual(self.backups(), [])
+                self.no_temp_files()
+
+    def test_recovered_state_survives_a_fresh_process(self):
+        self.write_config(b'schema=3\nlanguage=ja\ntheme=dim\n')
+        self.assertEqual(self.lib.mr_preferences_load(), UNSUPPORTED_SCHEMA)
+        self.assertEqual(self.lib.mr_preferences_recover(), COMMITTED_DURABLE)
+        probe = (
+            'import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
+            'lib.mr_preferences_load.restype=ctypes.c_int64; '
+            'lib.mr_preferences_language.restype=ctypes.c_int64; '
+            'lib.mr_preferences_theme.restype=ctypes.c_int64; '
+            'print(lib.mr_preferences_load(),lib.mr_preferences_language(),lib.mr_preferences_theme())'
+        )
+        result = subprocess.run([sys.executable, '-c', probe, str(self.library_path)],
+                                check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout.strip(), '1 0 0')
+
+    # ------------------------------------------------------------------
+    # ADR-0004 sections 1.3/6: test-only synthetic schema 0 migration.
+    # Production builds must not compile it; the loader never accepts schema 0.
+    # ------------------------------------------------------------------
+    def test_synthetic_schema0_migration_is_a_pure_v1_mapping(self):
+        migrate = self.lib.mr_preferences_test_migrate_v0
+        for locale, dark, language, theme in (
+            (b'en', 0, 0, 0),
+            (b'en', 1, 0, 1),
+            (b'zh', 0, 1, 0),
+            (b'zh', 1, 1, 1),
+        ):
+            out_language = ctypes.c_int64(-1)
+            out_theme = ctypes.c_int64(-1)
+            self.assertEqual(migrate(locale, dark,
+                                     ctypes.byref(out_language), ctypes.byref(out_theme)),
+                             COMMITTED_DURABLE)
+            self.assertEqual((out_language.value, out_theme.value), (language, theme))
+        for locale, dark in ((b'fr', 0), (b'', 0), (b'en', 2), (b'en', -1)):
+            out_language = ctypes.c_int64(-1)
+            out_theme = ctypes.c_int64(-1)
+            self.assertEqual(migrate(locale, dark,
+                                     ctypes.byref(out_language), ctypes.byref(out_theme)),
+                             INVALID_ARGUMENT)
+            self.assertEqual((out_language.value, out_theme.value), (-1, -1))
+
+    def test_production_loader_never_treats_schema0_as_supported(self):
+        self.write_config(b'schema=0\nlocale=en\ndark=1\n')
+        self.assertEqual(self.lib.mr_preferences_load(), UNSUPPORTED_SCHEMA)
+        self.assertEqual(self.lib.mr_preferences_can_save(), 0)
+        self.assertEqual(self.lib.mr_preferences_set_theme(1), BLOCKED_RELOAD)
+        self.assertEqual(self.config.read_bytes(), b'schema=0\nlocale=en\ndark=1\n')
+
 
 class TestProductionPathResolution(unittest.TestCase):
     @classmethod
@@ -628,6 +786,9 @@ class TestProductionPathResolution(unittest.TestCase):
         result = subprocess.run(['nm', '-D', str(self.library_path)], check=True,
                                 capture_output=True, text=True)
         self.assertNotIn('mr_preferences_test_inject_fault', result.stdout)
+        self.assertNotIn('mr_preferences_test_migrate_v0', result.stdout)
+        # The recovery entry point is a public API and must be present.
+        self.assertIn('mr_preferences_recover', result.stdout)
 
 
 if __name__ == '__main__':

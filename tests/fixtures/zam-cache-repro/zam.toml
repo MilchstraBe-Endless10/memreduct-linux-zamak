@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Minimal reproduction fixture for the zam 0.2.0 native object-cache defect
+# (PR #24 evidence, Agent C round 2). Do NOT point any production script at
+# this project: it exists only so tests and scripts/zam-cache-repro.sh can
+# demonstrate the stale-object and undefined-reference failure modes in an
+# isolated copy.
+[project]
+name = "zam_cache_repro"
+version = "0.1.0"
+entry = "src/main.zm"
+modules = "src"
+
+[native]
+# a.c is the zam build's only view of b.c: b.c reaches the compiler exclusively
+# through a.c's #include, exactly like native/gui_window_ci.c includes
+# native/gui_window.c in the main project. c.c is a second translation unit so
+# the link-error stage of the repro has something to reference the renamed
+# function with.
+sources = ["native/a.c", "native/c.c"]

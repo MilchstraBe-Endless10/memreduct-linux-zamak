@@ -230,4 +230,55 @@ const char *mr_pol_scope_skip_reason(const struct mr_pol_config *config,
 const char *mr_pol_stop_name(int64_t stop);
 const char *mr_pol_verdict_name(int64_t verdict);
 
+/* ---- D2 strategy B: pressure-adaptive batch review (pure) -------------
+ *
+ * Strategy A (file-first scoped reclaim) needs no new decision code: it is
+ * the existing backend run under the existing config. Strategy B asks the
+ * question per batch instead: "did that step pay for itself, and how big may
+ * the next step be". Like the rest of this file the answer is a pure
+ * function of measured values handed in; no file is opened, no clock is
+ * read, so every branch is testable without a cgroup.
+ *
+ * The verdict precedence mirrors the Q14/Q18-B one: the cheapest, most
+ * irreversible reason wins, and no verdict anywhere here ever enlarges a
+ * batch. Pressure only ever shrinks or stops.
+ */
+enum mr_pol_adapt {
+    MR_POL_ADAPT_CONTINUE = 0,     /* keep the current batch size */
+    MR_POL_ADAPT_SHRINK = 1,       /* continue, next batch half the size */
+    MR_POL_ADAPT_STOP_REFAULT = 2, /* pages came straight back: stop */
+    MR_POL_ADAPT_STOP_PRESSURE = 3,/* machine objecting: stop */
+    MR_POL_ADAPT_STOP_LOW_YIELD = 4/* step cost not worth it: stop */
+};
+
+struct mr_pol_adaptive_step {
+    /* PSI some-rate readings, in hundredths of a percent. */
+    uint32_t psi_round_start_centi; /* when this round began */
+    uint32_t psi_now_centi;         /* after the latest batch */
+    uint32_t psi_stop_centi;        /* absolute ceiling: stop, never push */
+    uint32_t psi_rise_centi;        /* rise over round start: shrink batch */
+    /* workingset_refault_file delta of the latest batch, in bytes. */
+    uint64_t refault_delta_bytes;
+    uint64_t refault_limit_bytes;
+    /* What the batch actually moved: the scoped file-charge delta, in
+     * bytes. The honest measure; the accepted byte count is not. */
+    uint64_t file_moved_bytes;
+    uint64_t batch_requested_bytes;
+    /* Minimum acceptable yield, in hundredths of a percent of the requested
+     * batch size. A full batch that moved less stops the round. */
+    uint32_t min_yield_centi;
+    /* Current and floor batch sizes. Shrinking stops at the floor; growing
+     * does not exist in this review. */
+    uint64_t batch_current_bytes;
+    uint64_t batch_min_bytes;
+};
+
+/* Review one completed batch. next_batch_bytes receives the size the next
+ * batch may use (only meaningful for CONTINUE/SHRINK). Returns an
+ * enum mr_pol_adapt value. */
+int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
+                           uint64_t *next_batch_bytes);
+
+const char *mr_pol_adapt_name(int64_t verdict);
+
 #endif /* MEMREDUCT_BALANCE_POLICY_H */

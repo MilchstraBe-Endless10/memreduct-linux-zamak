@@ -172,3 +172,13 @@ schema 迁移为纯函数，与路径和 I/O 分离。只有未来 ADR 明确添
 不采用数据库、JSON runtime、非原子保存、root helper 或 Polkit。自动清理、内存区域、托盘后台、全局快捷键及 Swap/ZRAM 永远不属于本阶段。
 
 本 ADR 仍为 **PROPOSED**。实现前须由 ChatGPT 独立复审并由项目所有者单独批准；本文件及 Issue #8 均不构成实现授权。
+
+## 修订记录（不改变原决策语义，仅同步事实）
+
+- **2026-12-11（P3A 收尾轮，实现同步）：**原决策（无特权、固定路径、fd 校验、原子事务、损坏不覆盖）不变；以下为实现与文本的事实同步：
+  1. **schema 演进到 2。**P3A 后续验收的 schema 2 扩展键为 `always_on_top`、`confirm_clear`（窗口置顶/清理确认，对位原版行为）与 F-05 `auto_enabled` / `auto_threshold`（75–98%，默认 90）/ `auto_cooldown_min`（5–1440 分钟，默认 30）。写入为稀疏规则：仅当扩展值偏离默认时才写 `schema=2` 及对应行，纯默认文件与 schema 1 canonical 33 字节（SHA-256 `a641d3ad…18e5d`）保持字节一致；schema 1 文件始终可读，未知更高 schema 仍按 `UNSUPPORTED_SCHEMA` 拒绝降级。`auto_*` 越界值在文件中回退默认而不判定整文件损坏（单个扩展值不能拖垮全部保存能力）；`language` / `theme` 的非法枚举仍为 `CORRUPT`。F-05 自动模式默认为关，自动清理定时器未激活。
+  2. **第 3 节恢复入口已实现为存储层 API `mr_preferences_recover`**（`native/preferences_store.c`）：仅接受可读损坏或未来 schema 文件；先以随机唯一 0600 `.preferences.bak.*` 精确备份原件（流式、上限 64 KiB、文件 fsync + 目录 fsync），备份完整后才执行默认值事务；UNSAFE_OBJECT / OWNERSHIP_OR_MODE / UNREADABLE / 超 64 KiB 一律返回 `RECOVERY_REQUIRED` 且不跟随、不改权、不删除。未来 schema 的「专门二次确认」由 UI 层以独立入口 + 专门文案承担（存储层入口与普通 Reset 是两个不同调用，结构上不可混淆）；GUI 恢复入口接线仍待后续轮次。
+  3. **第 1.3 节 test-only synthetic v0 迁移已实现**为纯函数 `mr_preferences_test_migrate_v0`（`locale=en|zh`、`dark=0|1`），仅存在于 test build（`MR_PREFERENCES_TESTING`）；生产库不含该符号，生产加载器不宣称支持 schema 0。
+  4. **第 2.1 节 generation/digest 实现为整快照字节比较**（`config_snapshot` 原始字节 + 元数据不变性检查），强于摘要比较；语义等价。
+  5. **默认值待决点：**运行时默认为 `en + light`；第 1.3 节建议默认 `zh-CN + light` 仍待项目所有者最终确认，确认前批准材料必须把默认语言列为待决签署点。
+  6. **第 6 节测试矩阵补充：**新增恢复流程（精确备份、0600、64 KiB 上限、拒绝路径、备份 I/O 失败回滚）与 v0 纯迁移函数测试；四组 language×theme 跨进程重启已由 `tests/test_preferences_store.py` 子进程探针覆盖，GUI 层四组合由既有 Xvfb 车道（`scripts/ci/p3a-preferences-xvfb.sh`）覆盖。

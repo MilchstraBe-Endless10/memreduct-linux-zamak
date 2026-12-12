@@ -1,0 +1,33 @@
+== stage 0: baseline build ==
+CACHE MISS 9404410bc484 main
+OBJECT MISS 68e72e7b325a main
+OBJECT MISS a20bd9089313 native/c.c
+OBJECT MISS f51948485684 native/a.c
+LINK MISS 78cd909d23ad
+TIMING check_ms=0.127 key_ms=0.003 object_ms=0.459 object_prepare_ms=243.787 link_ms=35.308 total_ms=316.109
+OUTPUT ./build/zam_cache_repro-78cd909d23adb8117f95927b301cc6042c1b0ba5c5b8bcade791485d0f75a424
+baseline binary: build/zam_cache_repro-78cd909d23adb8117f95927b301cc6042c1b0ba5c5b8bcade791485d0f75a424
+
+== stage 1: change b.c only (f returns 2); a.c untouched ==
+CACHE HIT 9404410bc484 main
+OBJECT HIT 68e72e7b325a main
+OBJECT HIT f51948485684 native/a.c
+OBJECT HIT a20bd9089313 native/c.c
+LINK HIT 78cd909d23ad
+TIMING check_ms=0.180 key_ms=0.003 object_ms=0.549 object_prepare_ms=0.657 link_ms=0.030 total_ms=1.142
+OUTPUT ./build/zam_cache_repro-78cd909d23adb8117f95927b301cc6042c1b0ba5c5b8bcade791485d0f75a424
+STAGE 1 REPRODUCED: OBJECT HIT reused stale a.c object; binary still prints '1' (expected '2')
+
+== stage 2: rename g->h in b.c, update c.c to call h; a.c untouched ==
+CACHE HIT 9404410bc484 main
+OBJECT HIT 68e72e7b325a main
+OBJECT HIT f51948485684 native/a.c
+OBJECT MISS a05aee552d0b native/c.c
+zam: native linking failed:
+/usr/bin/ld: module2.o: in function `mr_repro_c':
+program.c:(.text+0x1): undefined reference to `h'
+collect2: error: ld returned 1 exit status
+
+STAGE 2 REPRODUCED: stale a.c object + undefined reference at link
+
+Workdir with logs kept for inspection: /tmp/zam-cache-repro.Bid00Z

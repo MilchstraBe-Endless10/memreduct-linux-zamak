@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * D2 strategy runner: executes the shipped reclaim backends against one
+ * scope, for the comparable A/B experiment. This is a thin driver, not a
+ * reimplementation: strategy A calls mr_bal_reclaim_run() (the file-first
+ * backend as reviewed), strategy B calls mr_bal_reclaim_run_adaptive() (the
+ * pressure-adaptive extension). Both go through the same capability gate and
+ * the same swappiness=0 seam as production.
+ *
+ * Usage:
+ *   d2_strategy_runner <scope-dir> a <budget> <batch> <max-batches>
+ *   d2_strategy_runner <scope-dir> b <budget> <batch-start> <batch-min>
+ *                      <max-batches> <psi-stop> <psi-rise>
+ *                      <refault-limit-pages> <min-yield>
+ *
+ * Prints key=value lines (same names as the harnesses) plus the scoped file
+ * charge before/after and the workingset_refault_file delta observed by the
+ * runner itself.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "balance_reclaim.h"
+
+/* Same minimal stat reader the backend uses, for the runner's own
+ * before/after observations (read-only, relative to the scope fd). Returns
+ * (uint64)-1 when the read fails, so a missing key can never pollute a
+ * delta with a fake 0. */
+static uint64_t read_stat_key(int scope_fd, const char *key, int bytes_scale)
+{
+    int fd = openat(scope_fd, "memory.stat", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return (uint64_t)-1;
+    char text[16384];
+    ssize_t got = read(fd, text, sizeof(text) - 1);
+    (void)close(fd);
+    if (got <= 0) return (uint64_t)-1;
+    text[got] = '\0';
+    size_t key_length = strlen(key);
+    for (char *line = text; *line != '\0';) {
+        char *line_end = strchr(line, '\n');
+        if (line_end == NULL) line_end = line + strlen(line);
+        if ((size_t)(line_end - line) > key_length &&
+            strncmp(line, key, key_length) == 0 && line[key_length] == ' ') {
+            uint64_t value = 0;
+            int digits = 0;
+            for (char *p = line + key_length + 1; *p >= '0' && *p <= '9'; p++) {
+                value = value * 10u + (uint64_t)(*p - '0');
+                digits++;
+            }
+            if (digits > 0) return bytes_scale ? value : value * 4096ull;
+            return (uint64_t)-1;
+        }
+        if (*line_end == '\0') break;
+        line = line_end + 1;
+    }
+    return (uint64_t)-1;
+}
+
+#define MIB (1024ull * 1024ull)
+
+int main(int argc, char **argv)
+{
+    if (argc < 5) {
+        fprintf(stderr, "usage: %s <scope> a <budget> <batch> <max>\n"
+               "       %s <scope> b <budget> <start> <min> <max> <psi-stop>"
+               " <psi-rise> <refault-pages> <min-yield>\n", argv[0], argv[0]);
+        return 2;
+    }
+    int fd = open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) { perror("open scope"); return 1; }
+
+    uint64_t file_before = read_stat_key(fd, "file", 1);
+    uint64_t refault_before = read_stat_key(fd, "workingset_refault_file", 0);
+    uint64_t t0 = mr_bal_reclaim_mono_ms();
+
+    struct mr_bal_run_result result;
+    int rc;
+    if (strcmp(argv[2], "a") == 0) {
+        if (argc != 6) { fprintf(stderr, "strategy a needs 5 args\n"); return 2; }
+        struct mr_bal_run_config cfg;
+        mr_bal_run_config_for_budget(strtoull(argv[3], NULL, 10), &cfg);
+        cfg.batch_bytes = strtoull(argv[4], NULL, 10);
+        cfg.max_batches = (uint32_t)strtoul(argv[5], NULL, 10);
+        cfg.psi_stop_centi = 0; /* strategy A as shipped: no PSI guard here */
+        rc = mr_bal_reclaim_run(fd, &cfg, &result);
+    } else if (strcmp(argv[2], "b") == 0) {
+        if (argc != 11) { fprintf(stderr, "strategy b needs 10 args\n"); return 2; }
+        struct mr_bal_adaptive_config cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.budget_bytes = strtoull(argv[3], NULL, 10);
+        cfg.batch_start_bytes = strtoull(argv[4], NULL, 10);
+        cfg.batch_min_bytes = strtoull(argv[5], NULL, 10);
+        cfg.max_batches = (uint32_t)strtoul(argv[6], NULL, 10);
+        cfg.psi_stop_centi = (uint32_t)strtoul(argv[7], NULL, 10);
+        cfg.psi_rise_centi = (uint32_t)strtoul(argv[8], NULL, 10);
+        cfg.refault_limit_bytes = strtoull(argv[9], NULL, 10) * 4096ull;
+        cfg.min_yield_centi = (uint32_t)strtoul(argv[10], NULL, 10);
+        rc = mr_bal_reclaim_run_adaptive(fd, &cfg, &result);
+    } else {
+        fprintf(stderr, "strategy must be a or b\n");
+        return 2;
+    }
+    if (rc != 0) return 1;
+
+    /* Runner's own observations, while the scope fd is still open. */
+    uint64_t t1 = mr_bal_reclaim_mono_ms();
+    uint64_t file_after = read_stat_key(fd, "file", 1);
+    uint64_t refault_after = read_stat_key(fd, "workingset_refault_file", 0);
+    close(fd);
+
+    printf("status=%s\n", mr_bal_run_status_name(result.status));
+    printf("caps=%s\n", mr_bal_caps_name(result.caps));
+    printf("stop=%s\n", mr_bal_stop_name(result.stop_reason));
+    printf("requested=%llu\n", (unsigned long long)result.requested_bytes);
+    printf("accepted=%llu\n", (unsigned long long)result.accepted_bytes);
+    printf("attempted=%u\n", result.batches_attempted);
+    printf("accepted_batches=%u\n", result.batches_accepted);
+    printf("rejected_batches=%u\n", result.batches_rejected);
+    printf("error_code=%d\n", (int)result.error_code);
+    printf("stopped_early=%d\n", (int)result.stopped_early);
+    printf("duration_ms=%llu\n", (unsigned long long)(t1 - t0));
+    printf("file_before=%llu\n", (unsigned long long)file_before);
+    printf("file_before_readable=%d\n", file_before != (uint64_t)-1);
+    printf("file_after_runner=%llu\n", (unsigned long long)file_after);
+    printf("file_after_readable=%d\n", file_after != (uint64_t)-1);
+    printf("refault_before_runner=%llu\n", (unsigned long long)refault_before);
+    printf("refault_before_readable=%d\n",
+           refault_before != (uint64_t)-1);
+    printf("refault_after_runner=%llu\n", (unsigned long long)refault_after);
+    printf("refault_after_readable=%d\n", refault_after != (uint64_t)-1);
+    if (file_before != (uint64_t)-1 && file_after != (uint64_t)-1) {
+        printf("file_moved_runner=%lld\n",
+               (long long)(file_before - file_after));
+    } else {
+        printf("file_moved_runner=unreadable\n");
+    }
+    if (refault_before != (uint64_t)-1 && refault_after != (uint64_t)-1) {
+        printf("refault_delta_runner=%lld\n",
+               (long long)(refault_after - refault_before));
+    } else {
+        printf("refault_delta_runner=unreadable\n");
+    }
+    return 0;
+}
