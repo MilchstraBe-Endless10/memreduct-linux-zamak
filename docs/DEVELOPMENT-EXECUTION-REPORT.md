@@ -177,3 +177,33 @@
 |---|---|---|
 | #30 执行链守卫+构成面板 | 9/9 绿 | 转 Ready/合并 |
 | #31 P2C 车道登记 | 10/10 绿 | 转 Ready/合并 |
+
+---
+
+# 第四轮（2026-12-12）：非空闲环境测量方法论（Agent G）
+
+## 背景与合并
+
+- **#30/#31 已合并**（`cac8a37` / `1d690b5`），main 合并后 build-and-test 4/4 绿（linux / zam-cache / p2e / p2c 五车道聚齐）。
+- 用户纠正「等机器空闲」：这台机器没有空闲时段——失真问题要用方法论解决，不是等待。
+
+## 方法论升级（`scripts/d2_interleaved_experiment.py`，976 行）
+
+- **交织配对 A/B/C**：轮内顺序轮换、N=6，环境漂移两臂均摊（替代"先 A 后 B"顺序设计）
+- **自相对指标**：主判据全部来自臂自身 cgroup（memory.stat 前后差、cgroup 内延迟探针），机器全局量只作协变量
+- **PSI 分层 + 线性去趋势**：200ms 采样，<2% / 2–10% / >10% 三层，注明非因果模型
+- **自建受控压力档位**：low/medium/high——实验自带压力源，结论对机器忙闲不敏感
+- **预注册剔除规则 R1–R5**（含环境感知心跳上限：10s + 2s×背景 PSI 百分点）与中位数/IQR 呈现
+
+## 忙碌机器复测结果（artifacts/d2-interleaved-retest-1/，报告 docs/D2-LOADROBUST-RETEST.md）
+
+- 执行：low 6/6 剔除（R4 loadgen 自饿，如实报告）、medium 6/6 有效、high 5/6 有效
+- **与 D2 一致**：File-first 毫秒级 ✓；超收现象 ✓（high r5 请求 256 → file 250.6→0.0 MiB，更强）；留存≈0 ✓（A 中位数 0.00 MiB）
+- **不一致（如实报告）**：D2 的 ~106 MiB refault 臂差在环境 churn 下未能归因复现
+- **机制层更新**：B 守卫 psi_rise 信号在繁忙主机上每轮立即停滞——接线时应改 cgroup 局部 PSI 或绝对阈值（不放宽安全门）
+- 局限不隐藏：18 轮全落 >10% 层；PSI 去趋势粗糙；low 档在本机不可交付
+
+## 验证
+
+- 新增 40 个分析 fixture 测试；全量 discover **782 OK**（skipped=6, expected failures=1）
+- Draft PR #32，CI 9/9 绿
