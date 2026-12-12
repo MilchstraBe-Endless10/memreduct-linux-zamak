@@ -275,3 +275,9 @@
   F 线 PR #31（P2C 车道 CI 登记 + wmctrl 优雅关闭 + hover 纵扫发现，
   CI 10/10 绿）。两 PR 均待批准合并。D2 空闲复测因机器非空闲（load 7+）
   推迟。
+- **#30/#31 已合并**（cac8a37 / 1d690b5），main 合并后 build-and-test 4/4 绿
+  （linux/zam-cache/p2e/p2c 全车道首聚齐）。main = 1d690b5。
+- **第三轮后半（用户纠正：不等空闲时段）**：D2 复测改为方法论问题解决——
+  Agent G（dev/g-load-robust-method）：交织配对 A/B/A/B + 自相对指标
+  （cgroup 内延迟探针/自身 memory.stat）+ PSI 分层协变量 + 受控压力档位
+  （自带压力源，结论对机器忙闲不敏感）+ N≥5 中位数/IQR + 预注册剔除规则。
