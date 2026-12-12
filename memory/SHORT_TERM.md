@@ -165,3 +165,36 @@
   native C 内容不敏感。P2C 设置窗车道同样未在任何 workflow 登记（他人车道，未动）。
 - PR #24 全绿后仍为 Draft；待 C 线真实 Hyprland 复测 + 复审后转 Ready。
 - 检索词：A线 第二轮 PR24 key bridge map 两参 SIGSEGV gdb p2e-keyboard-focus
+
+## 2026-12-12 A 线第二轮：P3A 恢复入口 GUI 接线（dev/a-p3a-recovery-gui，worktree /tmp/mrl-a2-p3a）
+
+- 分支基于 accd575（PR #24 键桥修复），按文件迁移 PR #21 head 513b92a 的
+  preferences_store 恢复事务、9 项测试、ADR-0004 修订节与批准材料
+  （迁移提交 f1c0d17，未携带其 memory/SHORT_TERM.md 快照）。PR #21 的
+  129 ahead/2 behind/mergeable=false 混乱历史由此绕开：新 PR（base=main）
+  替代其内容，#21 合并后可关闭。
+- GUI 接线（src/settings_ui.zm + src/main.zm）：Reset 模态确认按
+  load_status 路由——0/1 走普通 reset；2/3/5/6/7 确认后调
+  mr_preferences_recover（CI_RECOVER_CONFIRMED → CI_PREFERENCES_RECOVERED
+  status/error/stage）；4（未来 schema）第一次确认只打开专门二次确认模态
+  （CI_RECOVER_SECOND_CONFIRMATION，取消不产生任何 I/O），第二次确认才恢复。
+  成功重载偏好刷新画布；失败按状态码+错误类别区分中英文（无备份可恢复/
+  备份校验失败/IO 失败/环境阻止），原文件由存储层保证不动。
+- 测试：settings_ui 内建断言 +5（124/0）；新增 Xvfb 车道
+  p3a-recovery-gui-xvfb.sh（corrupt→status=0+0600 备份、future schema→
+  二次确认先取消后确认、symlink→status=5 原件不动，全部真实键盘注入，
+  本地三场景 PASS）；新增真机车道 p3a-recovery-gui-hyprland.sh。
+- 真机 Hyprland（Wayland）R1/R2 PASS：真实 F2/Tab/Return 经 #24 键桥到达
+  设置窗；恢复成功截图状态行「Original settings backed up; defaults
+  restored.」，拒绝路径 status=5 error=3。安全约束全程遵守：仅聚焦本 PID
+  窗口、逐键前校验焦点、无清理路径标记、配置目录隔离 0700/0600。
+- 环境事实：本机 hyprctl dispatch 被 lua 处理层破坏（dispatch workspace 7
+  也报 lua 语法错误），车道依赖映射自动聚焦 + 关闭 SIGTERM 兜底，已如实
+  写进脚本注释；/tmp tmpfs 曾 100% 满（他人 qq*.log ~2.3G 无权限删、我删了
+  本用户自己的 squashfs-root 与 csm-i19 旧残留 ~370M）导致 zam ENOSPC，
+  改用 ~/mrla2-tmp 作 TMPDIR/ZAMAK_CACHE_DIR。zam 缓存缺陷（改 native C
+  必须 fresh ZAMAK_CACHE_DIR）在本轮再次复现，未修（工具链文件域非本轮所有）。
+- ADR-0004 保持 PROPOSED；批准材料新增「六、第二轮增量」节；默认语言之争
+  （en+light vs zh-CN+light）维持 OPEN，未改代码默认。
+- 检索词：A线 第二轮 P3A 恢复入口 recover 二次确认 future-schema
+  p3a-recovery-gui CI_PREFERENCES_RECOVERED

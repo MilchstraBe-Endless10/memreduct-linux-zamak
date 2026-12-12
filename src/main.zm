@@ -374,6 +374,13 @@ extern fn mr_preferences_set_theme(theme: i64) -> i64
 extern fn mr_preferences_set_always_on_top(always_on_top: i64) -> i64
 extern fn mr_preferences_set_confirm_clear(confirm_clear: i64) -> i64
 extern fn mr_preferences_reset() -> i64
+# ADR-0004 section 3: explicit back-up-and-restore-defaults recovery
+# transaction. Refuses (and never touches) unsafe/unreadable/oversized
+# sources; VALID/ABSENT answer NO_CHANGE because the ordinary reset owns them.
+extern fn mr_preferences_recover() -> i64
+# Diagnostics of the last store transaction, for the recovery feedback text.
+extern fn mr_preferences_last_stage() -> i64
+extern fn mr_preferences_last_error() -> i64
 extern fn mr_gui_window_mode(settings: i64) -> i64
 extern fn mr_gui_prepare_main_close() -> i64
 extern fn mr_gui_take_main_close_request() -> i64
@@ -655,6 +662,7 @@ fn apply_stored_preferences(s: &mut MainWindow, status: i64):
                 s.zh = language == 1
                 s.dark = theme == 1
                 s.preferences_load_status = 1
+                settings_ui.set_load_status(&mut s.settings, 1)
                 mr_gui_set_main_background(if s.dark: 1 else: 0)
                 sync_persisted_window_preferences(s)
                 s.status = preferences_store_feedback(s.zh, status)
@@ -707,6 +715,56 @@ fn reset_preferences(s: &mut MainWindow):
     let result = mr_preferences_reset()
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_RESET status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
+
+# Feedback for the ADR-0004 section 3 recovery entry point. Every message
+# states the store outcome and what happened to the original file; nothing
+# here claims a repair the store did not perform. Error categories mirror
+# mr_preferences_last_error(): 3 unsafe object, 4 permission, 7 I/O,
+# 8 conflict.
+fn recovery_feedback(zh: bool, status: i64, error: i64) -> string:
+    if status == 0: return label(zh, "Original settings backed up; defaults restored.", "已备份原配置并恢复默认值。")
+    if status == 1: return label(zh, "No recovery needed; the current settings file is valid or absent.", "无需恢复；当前设置文件有效或不存在。")
+    if status == 4: return label(zh, "Recovered settings are visible, but crash durability is uncertain.", "恢复已可见，但断电持久性无法确认。")
+    if status == 5:
+        if error == 3 or error == 4: return label(zh, "The settings file cannot be backed up safely (unsafe object or permissions); nothing was changed. Handle it outside the app.", "设置文件无法安全备份（对象不安全或权限不符）；未做任何更改。请在应用外处理。")
+        if error == 7: return label(zh, "The settings file is too large or cannot be read in full; in-app recovery was refused and the original is untouched.", "设置文件过大或无法完整读取；应用内恢复被拒绝，原文件未改动。")
+        if error == 8: return label(zh, "The original file changed during recovery; backup verification failed and nothing was overwritten.", "恢复过程中原文件发生变化；备份校验失败，未覆盖任何内容。")
+        return label(zh, "Recovery was refused; the original file is preserved.", "恢复被拒绝；原文件已保留。")
+    if status == 2: return label(zh, "Recovery failed on I/O before any change; the original file is untouched.", "恢复因 I/O 失败未完成；原文件未改动。")
+    if status == 3: return label(zh, "The configuration environment blocked recovery; nothing was changed.", "配置环境阻止了恢复；未做任何更改。")
+    label(zh, "Recovery could not be completed.", "恢复未能完成。")
+
+# The Reset confirmation's recovery path. The store guarantees the original
+# file stays untouched on every failure; the UI only reports the reason.
+fn recover_preferences(s: &mut MainWindow):
+    let result = mr_preferences_recover()
+    let error = mr_preferences_last_error()
+    let stage = mr_preferences_last_stage()
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCES_RECOVERED status={result} error={error} stage={stage} known={mr_preferences_values_known() != 0}")
+    if result == 1:
+        # VALID or ABSENT: nothing to recover, the ordinary reset owns these
+        # states (mr_preferences_recover documents this split).
+        let reset_result = mr_preferences_reset()
+        if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_RESET status={reset_result} known={mr_preferences_values_known() != 0}")
+        apply_stored_preferences(s, reset_result)
+        return
+    if result == 0:
+        # Recovered defaults are already in the store; reload them into the
+        # window and refresh every canvas from the new values.
+        s.preferences_load_status = 1
+        settings_ui.set_load_status(&mut s.settings, 1)
+        apply_stored_preferences(s, result)
+        s.status = recovery_feedback(s.zh, result, error)
+        if s.settings_open: s.settings.status = s.status
+        if s.test_mode:
+            if s.zh: mr_runtime_emit("CI_LOCALE locale=zh-CN source=IDC_LANGUAGE_123")
+            else: mr_runtime_emit("CI_LOCALE locale=en source=IDC_LANGUAGE_123")
+        return
+    # Failure: the original file is preserved by construction; show why.
+    s.status = recovery_feedback(s.zh, result, error)
+    if s.settings_open: s.settings.status = s.status
+    s.canvas.redraw()
+    if s.settings_open: s.settings_canvas.redraw()
 
 # ===========================================================================
 # F-05 可选自动执行和冷却保护（PRD 第 27 行）
@@ -3192,9 +3250,10 @@ fn sample_for_ui(s: &mut MainWindow) -> memory.Snapshot!string:
         fail "injected non-privileged CI sample failure"
     memory.sample()?
 
-fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool) -> settings_ui.State:
+fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool, load_status: i64) -> settings_ui.State:
     let mut settings = settings_ui.initial(test_mode)
     settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear)
+    settings_ui.set_load_status(&mut settings, load_status)
     settings
 
 fn set_settings_open(s: &mut MainWindow, open: bool):
@@ -3210,7 +3269,7 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
     s.menu = 0
     s.pressed = 0.0
     if open:
-        s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear)
+        s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear, s.preferences_load_status)
         s.settings.status = preferences_load_feedback(s.zh, s.preferences_load_status)
         let widget_preview = mr_runtime_widget_preview_resource()
         if widget_preview != 0:
@@ -4215,6 +4274,7 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
             elif action == 12: reset_preferences(s)
             elif action == 13: persist_always_on_top(s, s.settings.always_on_top)
             elif action == 14: persist_confirm_clear(s, s.settings.confirm_clear)
+            elif action == 15: recover_preferences(s)
             if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target} action={action}")
         s.settings_canvas.redraw()
         s.canvas.redraw()
@@ -4245,6 +4305,8 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         persist_always_on_top(s, s.settings.always_on_top)
     elif action == 14:
         persist_confirm_clear(s, s.settings.confirm_clear)
+    elif action == 15:
+        recover_preferences(s)
     s.settings_canvas.redraw()
     s.canvas.redraw()
 
@@ -4408,7 +4470,7 @@ fn main():
         auto_cooldown_min: initial_auto_cooldown_min,
         auto_tick_ms: -1, auto_last_run_ms: -1,
         auto_last_reason: "disabled", auto_ticks: 0, auto_runs: 0, auto_trace_last: "",
-        settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear),
+        settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, preferences_status),
         pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
         flow_view: 0, flow_step: 0, flow_risk_ok: false,
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,

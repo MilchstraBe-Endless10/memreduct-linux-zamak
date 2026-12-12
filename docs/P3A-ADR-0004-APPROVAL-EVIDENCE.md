@@ -1,7 +1,7 @@
 # P3A / ADR-0004 正式批准材料（条款对照表）
 
-- **日期：**2026-12-11
-- **作者：**Agent B（P3A / ADR-0004 完整收尾），worktree 分支 `dev/b-p3a-adr-closure`（基线 `14a4abb`）。
+- **日期：**2026-12-11（本轮增量见文末「六、第二轮增量（2026-12-12）：恢复入口 GUI 接线」）
+- **作者：**Agent B（P3A / ADR-0004 完整收尾），worktree 分支 `dev/b-p3a-adr-closure`（基线 `14a4abb`）；第二轮增量由 Agent A（恢复入口 GUI 接线）在 `dev/a-p3a-recovery-gui`（基于 PR #24 的 `accd575`）上完成。
 - **目的：**为 ADR-0004 从 PROPOSED 转入正式批准提供逐条对照证据。本文件**不构成批准**；签署权在产品负责人（及 ChatGPT 独立复审）。
 - **证据分级：**[T] = 自动化测试（`python3 -m unittest tests.test_preferences_store`，43/43 PASS）；[R] = 真机证据（2026-12-11 真实 Hyprland 会话，main 构建产物）；[C] = 代码审查定位（文件:行为）。
 - **测试基线：**`tests/test_preferences_store.py` 43/43 PASS；全量 `python3 -m unittest discover -s tests` 672 OK（6 skipped、1 expected failure）；`zam check .` OK；`zam test .` 118/0；`zam build .` OK。Xvfb/XTEST 车道本机 NOT RUN（本机无 Xvfb），由 CI 车道覆盖。
@@ -59,3 +59,17 @@
 - 恢复流程的 rename 后目录 fsync 失败分支与 `store_transaction` 共享故障注入原语，但因备份阶段会先消耗一次性目录 fsync 注入，该分支由代码审查（与已测的正常保存同构逻辑）背书，无独立注入测试。
 - 两实例「同字段按锁顺序」「Reset 串行化」由 flock 串行化 + 锁内重读结构保证，已有双进程测试覆盖不同字段合并；同字段顺序竞争未单独构造确定性测试。
 - 真机证据（load_status=1/6）来自 main 上的既有构建；本轮新增恢复 API 尚未经真机 GUI 验证（入口未接线，见签署点 3）。
+
+## 六、第二轮增量（2026-12-12）：恢复入口 GUI 接线（签署点 3/4 的处置）
+
+- **作者：**Agent A（P3A 集成与恢复入口研发），分支 `dev/a-p3a-recovery-gui`（基线 `accd575`，即 PR #24 键桥修复之上的堆叠分支；本 PR base=main，PR #24 合并后自然对齐）。
+- **与 PR #21 的关系：**本分支按文件迁移了 513b92a（PR #21 head）中 `native/preferences_store.c/.h`、`tests/test_preferences_store.py`、ADR-0004 修订节与本文件的全部内容，落在干净的 #24 基线上。**本 PR 替代 PR #21 的内容**；#21 合并进 main 后即可关闭，无需保留。
+- **接线内容（src/settings_ui.zm、src/main.zm）：**
+  - 设置窗 Reset 模态（资源 701/702，焦点 106）确认为恢复入口：`load_status` 镜像进对话框（`set_load_status`）；ABSENT/VALID（0/1）走普通 `mr_preferences_reset`；CORRUPT/UNREADABLE/UNSAFE_OBJECT/OWNERSHIP_OR_MODE/PATH_UNAVAILABLE（2/3/5/6/7）确认后调用 `mr_preferences_recover`（CI 标记 `CI_RECOVER_CONFIRMED` → `CI_PREFERENCES_RECOVERED status=... error=... stage=...`）。
+  - **未来 schema 专门二次确认：**`load_status=4`（UNSUPPORTED_SCHEMA）时，第一次确认只打开独立的第二次确认模态（`CI_RECOVER_SECOND_CONFIRMATION reason=future-schema`，文案「配置由更新版本创建。仍要恢复默认值？」+「恢复将先备份当前配置，并丢弃此版本无法读取的字段。」）；取消（702/Escape/点外部）不产生任何 I/O（`CI_RECOVER_CANCELLED no_system_change=true`），只有第二次确认才触发恢复。绝不静默覆盖/降级。
+  - **成功后重载：**`status=0` 时重读存储值并刷新全部画布（`apply_stored_preferences` + `CI_LOCALE`），状态行显示「已备份原配置并恢复默认值。/ Original settings backed up; defaults restored.」。
+  - **失败保留原文件：**存储层保证失败不触碰原件；UI 按状态码+错误类别区分中英文原因——无备份可恢复（对象不安全/权限不符，error 3/4）、备份校验失败（error 8 冲突）、IO 失败（error 7 过大/不可读；status=2 FAILED_UNCHANGED）、环境阻止（status=3）。
+- **测试：**`src/settings_ui.zm` 新增 5 项内建断言（reset_note 文案、corrupt→恢复动作、未来 schema 二次确认全流程含键盘/取消、VALID/ABSENT 保持普通重置、不安全状态路由到恢复）；新增 `scripts/ci/p3a-recovery-gui-xvfb.sh`（Xvfb 三场景：corrupt→status=0+0600 备份、future schema→二次确认先取消后确认、symlink→status=5 原件不动，全部键盘注入）与 `scripts/ci/p3a-recovery-gui-hyprland.sh`（真机 Hyprland 车道，同样的安全约束）。
+- **验证：**`zam check` OK；`zam test` 124/0；`python3 -m unittest discover -s tests` 681 OK（6 skipped、1 expected failure）；`zam build` OK（fresh ZAMAK_CACHE_DIR，#24 描述的缓存缺陷仍在，见下）。Xvfb 车道三场景 PASS（真实键盘注入）。真机 Hyprland（Wayland）R1/R2 PASS：真实键盘 F2/Tab/Return 经 PR #24 键桥到达设置窗，恢复成功与拒绝路径均有截图与 `CI_PREFERENCES_RECOVERED` 标记（status=0 error=0 stage=14；status=5 error=3 stage=5）。
+- **签署点更新：**签署点 3（GUI 恢复入口接线）本轮已完成，待复审；签署点 4（二次确认文案）已按上文文案实现，同样待批准。ADR-0004 保持 **PROPOSED**，本文件不构成批准，签署权不变。**产品默认语言/主题之争（en+light vs zh-CN+light）维持 OPEN**：本轮未改变代码默认（en+light），亦未采纳 ADR 建议（zh-CN+light），留待所有者在批准时决定。
+- **本轮已知限制：**`zam build/test` 在复用缓存目录时会链接失败（undefined reference），必须用 fresh `ZAMAK_CACHE_DIR`（与 PR #24 相同的工具链缺陷，本轮未修，属 zam 工具链文件域）；真机 Hyprland 的 `hyprctl dispatch` 在本机被 lua 处理层破坏（连 `dispatch workspace 7` 都报 lua 语法错误），车道因此依赖合成器映射自动聚焦 + 逐键前 PID/标题校验，关闭用 SIGTERM 兜底；未使用任何 root/清理路径。
