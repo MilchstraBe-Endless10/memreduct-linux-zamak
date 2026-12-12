@@ -266,3 +266,7 @@
   保留合并（yaml 验证）；#29 遇 GitHub PR head 缓存卡住（空提交强制同步解决）。
   #25 报告分支 fa90c36（合并记录节）待最后合并。剩余产品事项：ADR-0004
   签署、默认语言、ydotoold 守卫、上游 issue、balance_exec 接线。
+- **#25 已合并（7e2698c）**：DEVELOPMENT-EXECUTION-REPORT.md（两轮全记录+
+  合并记录）进 main。main CI 绿。两轮 Agent Team 全部收尾。
+  剩余产品事项：ADR-0004 签署、默认语言、ydotoold 守卫、上游 Zamak issue、
+  balance_exec 三信号接线、空闲时段 D2 复测、已合并分支删除（6 个，需批准）。
