@@ -95,3 +95,40 @@ jobs:
           path: ${{ runner.temp }}/p2e-x11
           if-no-files-found: error
           retention-days: 14
+
+  p2c-settings:
+    name: P2C settings window under Xvfb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # Register the previously local-only P2C settings lane: keyboard-driven
+      # settings-window interaction against the marker-emitting CI binary
+      # (menus, five pages, locales, themes, close/reopen). The lane closes
+      # the settings window via wmctrl's EWMH close request (same protocol as
+      # the compositor path), which replaces the flaky xdotool kill.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install system tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev pkg-config xvfb openbox wmctrl xdotool x11-utils x11-xserver-utils imagemagick fonts-noto-cjk fonts-dejavu
+      - name: Install pinned Zamak
+        run: npm install -g @veyralux/zamak@0.2.0
+      - name: Build the CI binary (fresh cache; see the zam cache defect note)
+        run: |
+          ZAMAK_CACHE_DIR="$(mktemp -d)" zam build .
+          mkdir -p "$RUNNER_TEMP/p2c-bin"
+          install -m 0755 build/memreduct_zamak-* "$RUNNER_TEMP/p2c-bin/memreduct-zamak-ci-test"
+      - name: Run the P2C settings window lane
+        timeout-minutes: 34
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/p2c-x11
+        run: bash scripts/ci/p2c-settings-xvfb.sh "$RUNNER_TEMP/p2c-bin/memreduct-zamak-ci-test"
+      - name: Upload P2C settings evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2c-settings-xvfb
+          path: ${{ runner.temp }}/p2c-x11
+          if-no-files-found: error
+          retention-days: 14
