@@ -400,3 +400,9 @@ PR #7 的 Xvfb/XTEST + Weston run `40284909745` 两项通过，Windows native ba
 - run_batch 11-30 探测读数补记（此前未入档）：PSI some 13.2%、换入 770 MB/min（当时 node×4 + ChatGPT 各占 0.5–1.4 GB）；放行分支仍是零证据。
 - 需求差距（对照 PRD F-01..F-07，详见 SHORT_TERM 2026-12-08）：回收链（F-02/F-03）已闭环；F-04 持久化底层完备但 GUI 未接线（设置页 50 控件 49 禁用）；F-05 半成品未接线（默认关，符合红线）；F-06 仅结果页只读 zram 数字，无状态页；F-07 无 PKGBUILD/卸载验收；托盘全缺（TRAY-DESIGN.md 仅设计稿）。P4 开工前提：ADR-0004 批准。
 - 环境事件（如实记录）：2026-12-07 15:47 有并发会话（/tmp 痕迹 mr-x11-repro2/3、ui-v3-r2-review）删除本工作树 docs/ROLLBACK_Q16.md（未提交删除，已 git restore 恢复）并清掉 /tmp/zc-q18-review 取证目录；删除者无法归因。zam 随 node@26.8.2 被清而消失，已按 CI 配方重装（@veyralux/zamak@0.2.0，node@26.13.1）。
+
+## 2026-12-12 P3A 恢复入口接线完成（A 线第二轮）
+- F-04 持久化的 GUI 恢复入口已接线：设置窗 Reset 确认现在按 LoadStatus 路由——普通 reset（VALID/ABSENT）或 mr_preferences_recover 恢复事务（损坏/不安全等），未来 schema 有专门二次确认，失败保留原文件并显示中英文原因。ADR-0004 仍 PROPOSED，批准材料（docs/P3A-ADR-0004-APPROVAL-EVIDENCE.md §6）已更新待复审。
+- 交付线：dev/a-p3a-recovery-gui（基于 PR #24 的 accd575）替代 PR #21 的内容；#21 混乱历史（129 ahead/2 behind）由新 Draft PR 绕开，合并后可关闭。
+- 语言默认之争（en+light vs zh-CN+light）维持 OPEN，代码默认未动。
+- 已知：本机 hyprctl dispatch 经 lua 且损坏（环境限制）；zam C 缓存缺陷复现（需 fresh ZAMAK_CACHE_DIR）。
