@@ -107,7 +107,7 @@
 
 - **分支**：`dev/d-reclaim-research` @ `07ae7fe`
 - **内存构成诊断**（实现+单测，非文档）：anon/file/active-inactive 细分/slab 三细分/PageTables/ZRAM 物理占用/磁盘 swap/MemAvailable/PSI some-full/refault/cgroup memory.stat，含"指标不可互换"注释。
-- **真实实验（自建 cgroup + 自建负载，对照组并行，全程可审计命令日志）**：
+- **真实实验（自建 cgroup + 自建负载；control/A/B 在同一脚本中依次运行，非同时并行；全程保留命令日志）**：
   - **内核超收**：请求 256 MiB 回收 → 内核清空整个 file LRU（scope file 487 MiB→≈0）——产品文案必须写"请求上限"而非精确释放量。
   - **留存 ≈ 0**：活跃 working set 的 file cache 30s 内回填殆尽。
   - **refault 成本**：处理组比对照组高 ≈106 MiB——对活 cache 回收是强制 refault，不是释放。
