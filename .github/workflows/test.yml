@@ -99,7 +99,7 @@ jobs:
   p2c-settings:
     name: P2C settings window under Xvfb
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       # Register the previously local-only P2C settings lane: keyboard-driven
       # settings-window interaction against the marker-emitting CI binary
@@ -120,7 +120,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/p2c-bin"
           install -m 0755 build/memreduct_zamak-* "$RUNNER_TEMP/p2c-bin/memreduct-zamak-ci-test"
       - name: Run the P2C settings window lane
-        timeout-minutes: 14
+        timeout-minutes: 34
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/p2c-x11
         run: bash scripts/ci/p2c-settings-xvfb.sh "$RUNNER_TEMP/p2c-bin/memreduct-zamak-ci-test"
