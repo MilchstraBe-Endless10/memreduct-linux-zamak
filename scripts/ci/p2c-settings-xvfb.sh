@@ -139,6 +139,18 @@ wait_new_marker() {
   cat "$artifact_dir/p2c-client.log" >&2
   return 1
 }
+wait_marker_count() {
+  local marker="$1" minimum="$2" count
+  for _ in {1..120}; do
+    count="$(grep -Fc -- "$marker" "$artifact_dir/p2c-client.log" || true)"
+    (( count >= minimum )) && return 0
+    kill -0 "$app_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  printf 'Missing production settings event: %s (expected at least %s occurrences)\n' "$marker" "$minimum" >&2
+  cat "$artifact_dir/p2c-client.log" >&2
+  return 1
+}
 wait_page_theme() {
   local marker="$1" theme="$2"
   for _ in {1..120}; do
@@ -170,6 +182,49 @@ geometry() {
     printf 'Unexpected window size; expected %sx%s, observed %sx%s.\n' "$expected_w" "$expected_h" "$got_w" "$got_h" >&2
     return 1
   }
+}
+# The 337x369 v.3.5.2 contract is the CANVAS. Since Issue #11 the CSD header
+# bar sits above it inside the same X11 client, so the toplevel measures
+# 369 + header-bar height, which varies with the environment font (415 with
+# Adwaita Sans 11 locally). The p2b production lane validates the same
+# contract as the 337x[369..460] range; this lane does too and exports the
+# observed height so screenshot dimension checks can expect the real size.
+main_h=0
+geometry_main() {
+  local wid="$1" output="$2" got_w got_h
+  xwininfo -id "$wid" >"$output"
+  got_w="$(awk '$1 == "Width:" {print $2; exit}' "$output")"
+  got_h="$(awk '$1 == "Height:" {print $2; exit}' "$output")"
+  printf 'top-level=%sx%s\n' "$got_w" "$got_h" | tee -a "$output"
+  [[ "$got_w" == 337 ]] || {
+    printf 'Unexpected main-window width; expected 337, observed %s.\n' "$got_w" >&2
+    return 1
+  }
+  (( got_h >= 369 && got_h <= 460 )) || {
+    printf 'Unexpected main-window height; expected 369..460 (canvas 369 + header bar), observed %s.\n' "$got_h" >&2
+    return 1
+  }
+  main_h="$got_h"
+}
+# Same contract for the settings toplevel: the 558x335 client target is the
+# CANVAS, and the toplevel carries its own CSD header bar (with subtitle)
+# above it, so the observed height is canvas + bar, not exactly 335.
+settings_h=0
+geometry_settings() {
+  local wid="$1" output="$2" got_w got_h
+  xwininfo -id "$wid" >"$output"
+  got_w="$(awk '$1 == "Width:" {print $2; exit}' "$output")"
+  got_h="$(awk '$1 == "Height:" {print $2; exit}' "$output")"
+  printf 'top-level=%sx%s\n' "$got_w" "$got_h" | tee -a "$output"
+  [[ "$got_w" == 558 ]] || {
+    printf 'Unexpected settings-window width; expected 558, observed %s.\n' "$got_w" >&2
+    return 1
+  }
+  (( got_h >= 335 && got_h <= 460 )) || {
+    printf 'Unexpected settings-window height; expected 335..460 (canvas 335 + header bar), observed %s.\n' "$got_h" >&2
+    return 1
+  }
+  settings_h="$got_h"
 }
 capture() {
   local wid="$1" name="$2" expected="$3" theme="${4:-light}" locale="${5:-unknown}"
@@ -209,6 +264,25 @@ wait_popup_fits() {
 }
 click() { xdotool mousemove --sync --window "$1" "$2" "$3" click 1; sleep 0.12; }
 wheel() { xdotool mousemove --sync --window "$1" "$2" "$3" click "$4"; sleep 0.12; }
+# Canvas-space -> toplevel-space Y. Since Issue #11 both toplevels pin the
+# client height at canvas + CSD header-bar height, and the bar height varies
+# with the environment font (measured 46px with Adwaita Sans 11 locally).
+# The lane's calibrated coordinates are canvas-relative, so every pointer
+# event on a production window is offset by the live header-bar height of
+# that window (main canvas 337x369, settings canvas 558x335).
+win_dy() {
+  local wid="$1" name h
+  name="$(xdotool getwindowname "$wid" 2>/dev/null || true)"
+  h="$(xwininfo -id "$wid" 2>/dev/null | awk '$1 == "Height:" {print $2; exit}' || true)"
+  case "$name" in
+    'Mem Reduct') printf '%s' "$(( ${h:-0} - 369 ))" ;;
+    'Settings - Mem Reduct') printf '%s' "$(( ${h:-0} - 335 ))" ;;
+    *) printf '0' ;;
+  esac
+}
+click() { local dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$2" "$(( $3 + dy ))" click 1; sleep 0.12; }
+wheel() { local dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$2" "$(( $3 + dy ))" click "$4"; sleep 0.12; }
+hover() { local dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$2" "$(( $3 + dy ))"; }
 
 wait_marker 'CI_PRODUCTION_START'
 wait_marker 'CI_TEST_TIMEOUT_MS=600000'
@@ -221,8 +295,8 @@ wait_marker 'CI_GTK_FONT source=GtkLabelStyle'
 wait_marker 'CI_MEMORY source=/proc/meminfo'
 wait_marker 'CI_DRAW width='
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main.txt"
-capture "$window_id" 'production-settings-main-before.png' '337x369'
+geometry_main "$window_id" "$artifact_dir/geometry-main.txt"
+capture "$window_id" 'production-settings-main-before.png' "337x${main_h}"
 
 # Capture the real production root menus in both locales. Separators and
 # language navigation are exercised through XTEST; no cleaning command runs.
@@ -235,7 +309,7 @@ capture_root_menus() {
     click "$window_id" "${positions[$index]}" 12
     wait_new_marker "$marker" "$before"
     wait_popup_fits root "$((index + 1))" "$locale"
-    capture "$window_id" "production-menu-${names[$index]}-${suffix}.png" '337x369' light "$locale"
+    capture "$window_id" "production-menu-${names[$index]}-${suffix}.png" "337x${main_h}" light "$locale"
     close_marker='CI_MENU closed reason=Escape'
     close_before="$(grep -Fc -- "$close_marker" "$artifact_dir/p2c-client.log" || true)"
     xdotool key --clearmodifiers Escape
@@ -257,14 +331,14 @@ before="$(grep -Fc -- 'CI_LANGUAGE_MENU open=true' "$artifact_dir/p2c-client.log
 xdotool key --clearmodifiers Return
 wait_new_marker 'CI_LANGUAGE_MENU open=true' "$before"
 wait_popup_fits language 2 en
-capture "$window_id" 'production-menu-language-en.png' '337x369' light en
+capture "$window_id" 'production-menu-language-en.png' "337x${main_h}" light en
 xdotool key --clearmodifiers Down
 wait_marker 'CI_FOCUS item=602'
 before="$(grep -Fc -- 'CI_LOCALE locale=zh-CN' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Return
 wait_new_marker 'CI_LOCALE locale=zh-CN' "$before"
 sleep 0.2
-capture "$window_id" 'production-main-zh.png' '337x369' light zh-CN
+capture "$window_id" 'production-main-zh.png' "337x${main_h}" light zh-CN
 capture_root_menus zh-CN zh
 marker='CI_MENU root=2 open=true'
 before="$(grep -Fc -- "$marker" "$artifact_dir/p2c-client.log" || true)"
@@ -277,17 +351,35 @@ before="$(grep -Fc -- 'CI_LANGUAGE_MENU open=true' "$artifact_dir/p2c-client.log
 xdotool key --clearmodifiers Return
 wait_new_marker 'CI_LANGUAGE_MENU open=true' "$before"
 wait_popup_fits language 2 zh-CN
-capture "$window_id" 'production-menu-language-zh.png' '337x369' light zh-CN
+capture "$window_id" 'production-menu-language-zh.png' "337x${main_h}" light zh-CN
 before="$(grep -Fc -- 'CI_LOCALE locale=en' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Return
 wait_new_marker 'CI_LOCALE locale=en' "$before"
-marker='CI_CLEAN_MENU open=true'
-before="$(grep -Fc -- "$marker" "$artifact_dir/p2c-client.log" || true)"
+# Q18-D: the big Clean button (body and arrow alike) now enters the four-step
+# flow (plan -> scope/risk -> execute -> feedback); the old ten-row clean
+# dropdown no longer exists. The lane opens the plan step, captures it, and
+# closes the flow through its own Close command, located from the rects the
+# application publishes (CI_DRAW canvas width + CI_FLOW_PRIMARY). The
+# primary/advanced buttons are never clicked, so no execution is requested.
+flow_marker='CI_FLOW open=true step=1'
+flow_before="$(grep -Fc -- "$flow_marker" "$artifact_dir/p2c-client.log" || true)"
 click "$window_id" 320 345
-wait_new_marker "$marker" "$before"
-capture "$window_id" 'production-menu-clean-dropdown-en.png' '337x369'
-xdotool key --clearmodifiers Escape
-wait_marker 'CI_MENU closed reason=Escape'
+wait_new_marker "$flow_marker" "$flow_before"
+capture "$window_id" 'production-clean-flow-en.png' "337x${main_h}"
+read -r flow_primary_x flow_primary_y < <(grep -Fm1 'CI_FLOW_PRIMARY step=1' "$artifact_dir/p2c-client.log" \
+  | awk '{for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) x = substr($i, 3); if ($i ~ /^y=/) y = substr($i, 3) }} END { print x, y }')
+flow_canvas_w="$(grep -Fm1 'CI_DRAW width=' "$artifact_dir/p2c-client.log" | sed -n 's/.*width=\([0-9.]*\).*/\1/p')"
+# flow_close_rect() over pulse_panel_rect(): the close button is 54x18 at
+# (panel.right - inset - 62, panel.bottom - 24); the published primary rect
+# is (panel.x + 9, panel.bottom - 44, 120, 18) and the panel is
+# min(309, canvas_w - 12) wide. Client x/y add the 5px holder border; the
+# click helper adds the header-bar height on top.
+read -r flow_close_x flow_close_y < <(awk -v px="$flow_primary_x" -v py="$flow_primary_y" -v cw="$flow_canvas_w" 'BEGIN {
+  panel_w = (309 < cw - 12) ? 309 : cw - 12
+  printf "%.0f %.0f\n", (px - 9) + panel_w - 2 - 62 + 27 + 5, py + 44 - 24 + 9 + 5
+}')
+click "$window_id" "$flow_close_x" "$flow_close_y"
+wait_marker 'CI_FLOW open=false'
 
 # Open through the actual File > Settings command and verify a separate native top-level.
 menu_marker='CI_MENU root=1 open=true'
@@ -306,12 +398,13 @@ wait_marker 'existing_handler='
 wait_marker 'blocked=1 connected=1'
 wait_marker 'CI_SETTINGS_CONTENT_BORDER old='
 wait_marker 'CI_SETTINGS_SCROLL_HANDLER widget=GtkWindow mask=2097152 connected=1 coordinates=root-to-client'
-wait_marker 'CI_SETTINGS_PAGE idd=101 page=General locale=en controls=116,117,118,120,119,121,122,123 child_dlu=260x168 provisional_canvas=558.0x335.0'
-geometry "$window_id" 558 335 "$artifact_dir/geometry-settings-en.txt"
-capture "$window_id" 'production-settings-general-en.png' '558x335'
+wait_marker 'CI_SETTINGS_PAGE idd=101 page=General locale=en controls=116,117,118,120,119,121,122,123 child_dlu=260x168 provisional_canvas=548.0x325.0'
+geometry_settings "$window_id" "$artifact_dir/geometry-settings-en.txt"
+settings_bar=$(( settings_h - 335 ))
+capture "$window_id" 'production-settings-general-en.png' "558x${settings_h}"
 main_id="$(window_by_title 'Mem Reduct')"
 main_window_xid="$main_id"
-geometry "$main_id" 337 369 "$artifact_dir/geometry-main-while-settings-open.txt"
+geometry_main "$main_id" "$artifact_dir/geometry-main-while-settings-open.txt"
 
 # Every child page is selected through the production navigation widget and captured.
 page_names=("General" "Memory cleaning" "Appearance" "Tray icon" "Advanced")
@@ -321,17 +414,17 @@ for index in 0 1 2 3 4; do
   page_id=$((101 + index))
   wait_marker "CI_SETTINGS_NAV resource=104 page_idd=$page_id page=${page_names[$index]}"
   wait_marker "CI_SETTINGS_PAGE idd=$page_id page=${page_names[$index]} locale=en"
-  capture "$window_id" "production-settings-${index}-en.png" '558x335'
+  capture "$window_id" "production-settings-${index}-en.png" "558x${settings_h}"
   if [[ "$index" == 1 ]]; then
     for offset in 1 2; do
       before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL resource=124 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       click "$window_id" 525 136
       wait_new_marker "CI_SETTINGS_REGION_SCROLL resource=124 offset=$offset" "$before"
       if [[ "$offset" == 1 ]]; then
-        capture "$window_id" 'production-settings-memory-en-scroll-1.png' '558x335'
+        capture "$window_id" 'production-settings-memory-en-scroll-1.png' "558x${settings_h}"
       fi
     done
-    capture "$window_id" 'production-settings-memory-en-scroll-2.png' '558x335'
+    capture "$window_id" 'production-settings-memory-en-scroll-2.png' "558x${settings_h}"
     for offset in 1 0; do
       before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL resource=124 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       click "$window_id" 525 42
@@ -340,26 +433,26 @@ for index in 0 1 2 3 4; do
 
     # GTK's native scroll-event bridge must route wheel input through the same
     # bounded list state as the visible scrollbar. Button 4 is up; button 5 is down.
-    before="$(grep -Fc 'CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=40.0 delta=-1 changed=false' "$artifact_dir/p2c-client.log" || true)"
+    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=-1 changed=false" "$artifact_dir/p2c-client.log" || true)"
     wheel "$window_id" 210 40 4
-    wait_new_marker 'CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=40.0 delta=-1 changed=false' "$before"
+    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=-1 changed=false" "$before"
     for offset in 1 2; do
-      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=40.0 delta=1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
+      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       wheel "$window_id" 210 40 5
-      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=40.0 delta=1 offset=$offset" "$before"
-      capture "$window_id" "production-settings-memory-en-wheel-down-$offset.png" '558x335'
+      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=1 offset=$offset" "$before"
+      capture "$window_id" "production-settings-memory-en-wheel-down-$offset.png" "558x${settings_h}"
     done
-    before="$(grep -Fc 'CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=40.0 delta=1 changed=false' "$artifact_dir/p2c-client.log" || true)"
+    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=1 changed=false" "$artifact_dir/p2c-client.log" || true)"
     wheel "$window_id" 210 40 5
-    wait_new_marker 'CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=40.0 delta=1 changed=false' "$before"
+    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=1 changed=false" "$before"
     for offset in 1 0; do
-      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=40.0 delta=-1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
+      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=-1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       wheel "$window_id" 210 40 4
-      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=40.0 delta=-1 offset=$offset" "$before"
+      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=-1 offset=$offset" "$before"
     done
-    before="$(grep -Fc 'CI_SETTINGS_SCROLL_DISPATCH x=540.0 y=60.0 delta=1 changed=false' "$artifact_dir/p2c-client.log" || true)"
+    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=540.0 y=$((60 + settings_bar)).0 delta=1 changed=false" "$artifact_dir/p2c-client.log" || true)"
     wheel "$window_id" 540 60 5
-    wait_new_marker 'CI_SETTINGS_SCROLL_DISPATCH x=540.0 y=60.0 delta=1 changed=false' "$before"
+    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=540.0 y=$((60 + settings_bar)).0 delta=1 changed=false" "$before"
   fi
 done
 
@@ -369,13 +462,13 @@ wait_marker 'CI_SETTINGS_NAV resource=104 page_idd=101 page=General'
 click "$window_id" 400 190
 wait_marker 'CI_SETTINGS_LANGUAGE resource=123 popup_open=true'
 click "$window_id" 400 225
-wait_marker 'CI_LOCALE locale=zh-CN source=IDC_LANGUAGE_123'
+wait_marker 'CI_PREFERENCE_SAVE field=language value=1 status=0'
 wait_marker 'CI_SETTINGS_PAGE idd=101 page=常规 locale=zh-CN'
 nav_marker='CI_SETTINGS_NAV resource=104 page_idd=101 page=常规'
 nav_before="$(grep -Fc -- "$nav_marker" "$artifact_dir/p2c-client.log" || true)"
 click "$window_id" 60 20
 wait_new_marker "$nav_marker" "$nav_before"
-capture "$window_id" 'production-settings-0-zh.png' '558x335'
+capture "$window_id" 'production-settings-0-zh.png' "558x${settings_h}"
 for index in 1 2 3 4; do
   y=$((23 + 20 * index))
   click "$window_id" 60 "$y"
@@ -390,17 +483,17 @@ for index in 1 2 3 4; do
   esac
   wait_marker "CI_SETTINGS_NAV resource=104 page_idd=$page_id page=$page_name"
   wait_marker "CI_SETTINGS_PAGE idd=$page_id page=$page_name locale=zh-CN"
-  capture "$window_id" "production-settings-${index}-zh.png" '558x335'
+  capture "$window_id" "production-settings-${index}-zh.png" "558x${settings_h}"
   if [[ "$index" == 1 ]]; then
     for offset in 1 2; do
       before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL resource=124 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       click "$window_id" 525 136
       wait_new_marker "CI_SETTINGS_REGION_SCROLL resource=124 offset=$offset" "$before"
       if [[ "$offset" == 1 ]]; then
-        capture "$window_id" 'production-settings-memory-zh-scroll-1.png' '558x335'
+        capture "$window_id" 'production-settings-memory-zh-scroll-1.png' "558x${settings_h}"
       fi
     done
-    capture "$window_id" 'production-settings-memory-zh-scroll-2.png' '558x335'
+    capture "$window_id" 'production-settings-memory-zh-scroll-2.png' "558x${settings_h}"
     for offset in 1 0; do
       before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL resource=124 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       click "$window_id" 525 42
@@ -424,13 +517,13 @@ fi
 # Reset confirmation is real UI feedback only; both paths guarantee no stored state/system change.
 click "$window_id" 190 310
 wait_marker 'CI_RESET_CONFIRMATION resource=105 resource_string=83'
-capture "$window_id" 'production-settings-reset-confirmation-zh.png' '558x335'
+capture "$window_id" 'production-settings-reset-confirmation-zh.png' "558x${settings_h}"
 click "$window_id" 450 201
 wait_marker 'CI_RESET_CANCELLED no_system_change=true'
 click "$window_id" 190 310
 wait_marker 'CI_RESET_CONFIRMATION resource=105 resource_string=83'
 click "$window_id" 370 201
-wait_marker 'CI_RESET_CONFIRMED no_system_change=true'
+wait_marker 'CI_RESET_CONFIRMED action=12'
 
 # Keyboard focus, language selection, Reset cancellation, Escape return, and
 # both keyboard and mouse IDC_CLOSE paths are separate production checks.
@@ -440,10 +533,12 @@ wait_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105'
 xdotool key --clearmodifiers Return
 wait_marker 'CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=keyboard'
 xdotool key --clearmodifiers Up
-wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=801'
+# The reset above restored the default session locale (en), so the keyboard-
+# opened combo starts at 801 (English) and Up moves to 802 (Simplified Chinese).
+wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=802'
 xdotool key --clearmodifiers Return
-wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Enter selected=801'
-wait_marker 'CI_LOCALE locale=en source=IDC_LANGUAGE_123'
+wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Enter selected=802'
+wait_marker 'CI_PREFERENCE_SAVE field=language value=1 status=0'
 combo_open_marker='CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=Home focus=801'
 combo_open_before="$(grep -Fc -- "$combo_open_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Home
@@ -460,7 +555,7 @@ combo_pagedown_marker='CI_SETTINGS_LANGUAGE_KEY name=PageDown focus=802'
 combo_pagedown_before="$(grep -Fc -- "$combo_pagedown_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Page_Down
 wait_new_marker "$combo_pagedown_marker" "$combo_pagedown_before"
-zh_locale_marker='CI_LOCALE locale=zh-CN source=IDC_LANGUAGE_123'
+zh_locale_marker='CI_PREFERENCE_SAVE field=language value=1 status=0'
 zh_locale_before="$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)"
 cancel_marker='CI_SETTINGS_LANGUAGE_CANCEL reason=Escape'
 cancel_before="$(grep -Fc -- "$cancel_marker" "$artifact_dir/p2c-client.log" || true)"
@@ -471,14 +566,36 @@ combo_end_open_marker='CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=
 combo_end_open_before="$(grep -Fc -- "$combo_end_open_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers End
 wait_new_marker "$combo_end_open_marker" "$combo_end_open_before"
-zh_locale_before="$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)"
+# End opens on 802 (zh, already the stored value), so step back to 801 and
+# select English: a real store change, not an idempotent no-op.
+en_locale_marker='CI_PREFERENCE_SAVE field=language value=0 status=0'
+en_locale_before="$(grep -Fc -- "$en_locale_marker" "$artifact_dir/p2c-client.log" || true)"
+xdotool key --clearmodifiers Up
+wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=801'
 xdotool key --clearmodifiers Return
-wait_new_marker "$zh_locale_marker" "$zh_locale_before"
+wait_new_marker "$en_locale_marker" "$en_locale_before"
 combo_home_again_before="$(grep -Fc -- "$combo_open_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Home
 wait_new_marker "$combo_open_marker" "$combo_home_again_before"
-en_locale_marker='CI_LOCALE locale=en source=IDC_LANGUAGE_123'
+# Home opens on 801 (en, already stored), so move to 802 and select Chinese.
+zh_locale_marker='CI_PREFERENCE_SAVE field=language value=1 status=0'
+zh_locale_before="$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)"
+xdotool key --clearmodifiers Up
+# Exactly one earlier occurrence exists (the first keyboard selection), so
+# wait for the count to reach two; a strict before/after diff would race the
+# key event already processed above.
+wait_marker_count 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=802' 2
+xdotool key --clearmodifiers Return
+wait_new_marker "$zh_locale_marker" "$zh_locale_before"
+# Close the loop with a fourth real change: reopen on 802, step back to 801
+# and select English, so the session and the store end on the default locale
+# the remaining sections expect.
+combo_end_open_before="$(grep -Fc -- "$combo_end_open_marker" "$artifact_dir/p2c-client.log" || true)"
+xdotool key --clearmodifiers End
+wait_new_marker "$combo_end_open_marker" "$combo_end_open_before"
 en_locale_before="$(grep -Fc -- "$en_locale_marker" "$artifact_dir/p2c-client.log" || true)"
+xdotool key --clearmodifiers Up
+wait_marker_count 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=801' 2
 xdotool key --clearmodifiers Return
 wait_new_marker "$en_locale_marker" "$en_locale_before"
 xdotool key --clearmodifiers Tab
@@ -492,16 +609,20 @@ wait_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=107'
 xdotool key --clearmodifiers Return
 wait_marker 'CI_SETTINGS_CLOSE resource=106 action=return_to_main source=keyboard'
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main-after-keyboard-close.txt"
+geometry_main "$window_id" "$artifact_dir/geometry-main-after-keyboard-close.txt"
 
 # Escape independently closes the settings view and returns to the main view.
+window_id="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 wait_marker 'CI_SETTINGS_WINDOW mode=settings visible=true native_toplevel=true'
 window_id="$(window_by_title 'Settings - Mem Reduct')"
 xdotool key --clearmodifiers Escape
 wait_marker 'CI_SETTINGS_ESCAPE action=return_to_main'
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main-after-escape.txt"
+geometry_main "$window_id" "$artifact_dir/geometry-main-after-escape.txt"
+window_id="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 wait_marker 'CI_SETTINGS_WINDOW mode=settings visible=true native_toplevel=true'
 window_id="$(window_by_title 'Settings - Mem Reduct')"
@@ -509,10 +630,12 @@ wait_marker 'CI_SETTINGS_PAGE idd=101 page=General locale=en'
 click "$window_id" 507 310
 wait_marker 'CI_SETTINGS_CLOSE resource=106 action=return_to_main'
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main-after-close.txt"
+geometry_main "$window_id" "$artifact_dir/geometry-main-after-close.txt"
 
 # Alt+F4 on the secondary top-level must return to the main window without
 # ending the application's event loop.
+window_id="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 window_id="$(window_by_title 'Settings - Mem Reduct')"
 [[ "$window_id" == "$settings_window_xid" ]] || {
@@ -532,7 +655,7 @@ wait_new_marker "$request_marker" "$request_before"
 wait_new_marker "$handled_marker" "$handled_before"
 kill -0 "$app_pid"
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main-after-settings-alt-f4.txt"
+geometry_main "$window_id" "$artifact_dir/geometry-main-after-settings-alt-f4.txt"
 if xdotool search --onlyvisible --name '^Settings - Mem Reduct$' >/dev/null 2>&1; then
   printf 'Settings toplevel remained visible after Alt+F4.\n' >&2
   exit 1
@@ -540,6 +663,8 @@ fi
 
 # Ask the isolated Openbox instance to send WM_DELETE_WINDOW by unique title,
 # avoiding any conversion between xdotool and wmctrl window ID formats.
+window_id="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 window_id="$(window_by_title 'Settings - Mem Reduct')"
 [[ "$window_id" == "$settings_window_xid" ]] || {
@@ -561,7 +686,7 @@ wait_new_marker "$request_marker" "$request_before"
 wait_new_marker "$handled_marker" "$handled_before"
 kill -0 "$app_pid"
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main-after-wm-close.txt"
+geometry_main "$window_id" "$artifact_dir/geometry-main-after-wm-close.txt"
 if xdotool search --onlyvisible --name '^Settings - Mem Reduct$' >/dev/null 2>&1; then
   printf 'Settings toplevel remained visible after WM close request.\n' >&2
   exit 1
@@ -571,6 +696,8 @@ fi
 kill -0 "$app_pid"
 general_page_marker='CI_SETTINGS_PAGE idd=101 page=General locale=en'
 general_page_before="$(grep -Fc -- "$general_page_marker" "$artifact_dir/p2c-client.log" || true)"
+window_id="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 window_id="$(window_by_title 'Settings - Mem Reduct')"
 [[ "$window_id" == "$settings_window_xid" ]] || {
@@ -581,7 +708,7 @@ wait_new_marker "$general_page_marker" "$general_page_before"
 click "$window_id" 507 310
 wait_marker 'CI_SETTINGS_CLOSE resource=106 action=return_to_main'
 window_id="$(window_by_title 'Mem Reduct')"
-geometry "$window_id" 337 369 "$artifact_dir/geometry-main-after-wm-close-reopen.txt"
+geometry_main "$window_id" "$artifact_dir/geometry-main-after-wm-close-reopen.txt"
 
 # Toggle the application's own dark palette via its View menu with real XTEST
 # keyboard events; GTK_THEME remains recorded independently as Adwaita:light.
@@ -593,9 +720,11 @@ xdotool key --clearmodifiers Down
 wait_marker 'CI_FOCUS item=202'
 xdotool key --clearmodifiers Return
 wait_marker 'CI_THEME dark=true'
-capture "$window_id" 'production-main-dark-en.png' '337x369' dark en
+capture "$window_id" 'production-main-dark-en.png' "337x${main_h}" dark en
 
 # Capture every settings page in both locales from the same production process.
+window_id="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 wait_marker 'CI_SETTINGS_WINDOW mode=settings visible=true native_toplevel=true'
 window_id="$(window_by_title 'Settings - Mem Reduct')"
@@ -605,22 +734,22 @@ for index in 0 1 2 3 4; do
   y=$((23 + 20 * index))
   click "$window_id" 60 "$y"
   wait_page_theme "CI_SETTINGS_PAGE idd=$((101 + index)) page=${page_names[$index]} locale=en controls=" dark
-  capture "$window_id" "production-settings-${index}-en-dark.png" '558x335' dark en
+  capture "$window_id" "production-settings-${index}-en-dark.png" "558x${settings_h}" dark en
 done
 click "$window_id" 60 23
 focus_before="$(grep -Fc 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105' "$artifact_dir/p2c-client.log" || true)"
 for _ in {1..5}; do xdotool key --clearmodifiers Tab; done
 wait_new_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105' "$focus_before"
-capture "$window_id" 'production-settings-focus-reset-en-dark.png' '558x335' dark en
+capture "$window_id" 'production-settings-focus-reset-en-dark.png' "558x${settings_h}" dark en
 focus_before="$(grep -Fc 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=106' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Tab
 wait_new_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=106' "$focus_before"
-capture "$window_id" 'production-settings-focus-close-en-dark.png' '558x335' dark en
+capture "$window_id" 'production-settings-focus-close-en-dark.png' "558x${settings_h}" dark en
 click "$window_id" 60 20
 click "$window_id" 400 190
 wait_marker 'CI_SETTINGS_LANGUAGE resource=123 popup_open=true'
 click "$window_id" 400 225
-wait_marker 'CI_LOCALE locale=zh-CN source=IDC_LANGUAGE_123'
+wait_marker 'CI_PREFERENCE_SAVE field=language value=1 status=0'
 for index in 0 1 2 3 4; do
   y=$((23 + 20 * index))
   case "$index" in
@@ -632,17 +761,17 @@ for index in 0 1 2 3 4; do
   esac
   click "$window_id" 60 "$y"
   wait_page_theme "CI_SETTINGS_PAGE idd=$((101 + index)) page=$page_name locale=zh-CN controls=" dark
-  capture "$window_id" "production-settings-${index}-zh-dark.png" '558x335' dark zh-CN
+  capture "$window_id" "production-settings-${index}-zh-dark.png" "558x${settings_h}" dark zh-CN
 done
 click "$window_id" 60 23
 focus_before="$(grep -Fc 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105' "$artifact_dir/p2c-client.log" || true)"
 for _ in {1..5}; do xdotool key --clearmodifiers Tab; done
 wait_new_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105' "$focus_before"
-capture "$window_id" 'production-settings-focus-reset-zh-dark.png' '558x335' dark zh-CN
+capture "$window_id" 'production-settings-focus-reset-zh-dark.png' "558x${settings_h}" dark zh-CN
 focus_before="$(grep -Fc 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=106' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Tab
 wait_new_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=106' "$focus_before"
-capture "$window_id" 'production-settings-focus-close-zh-dark.png' '558x335' dark zh-CN
+capture "$window_id" 'production-settings-focus-close-zh-dark.png' "558x${settings_h}" dark zh-CN
 click "$window_id" 507 310
 wait_marker 'CI_SETTINGS_CLOSE resource=106 action=return_to_main'
 window_id="$(window_by_title 'Mem Reduct')"
@@ -678,8 +807,15 @@ printf 'PASS both production X11 windows released after app exit.\n' | tee "$art
 
 # Exercise the production Canvas/event path with one explicitly transient
 # checkbox preview. Normal launches and screenshots keep native settings disabled.
+# The dark section persisted language=zh into the shared store; this preview is
+# a separate production process, so give it a fresh isolated config to start
+# from factory defaults (English, light) that the captures below label.
 widget_log="$artifact_dir/p2c-widget-preview-client.log"
-MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=600000 MEMREDUCT_CI_START_SETTINGS=1 \
+widget_home="$runtime_dir/widget-home"
+widget_config="$runtime_dir/widget-config"
+mkdir -m 0700 -p "$widget_home" "$widget_config"
+HOME="$widget_home" XDG_CONFIG_HOME="$widget_config" \
+  MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=600000 MEMREDUCT_CI_START_SETTINGS=1 \
   MEMREDUCT_CI_WIDGET_PREVIEW=checkbox-116 stdbuf -oL "$app" >"$widget_log" 2>&1 &
 app_pid="$!"
 for marker in \
@@ -698,25 +834,25 @@ for marker in \
   }
 done
 widget_window="$(window_by_title 'Settings - Mem Reduct')"
-geometry "$widget_window" 558 335 "$artifact_dir/geometry-checkbox-preview.txt"
-capture "$widget_window" 'production-checkbox-preview-normal-en.png' '558x335' light en
-xdotool mousemove --sync --window "$widget_window" 173 37
+geometry_settings "$widget_window" "$artifact_dir/geometry-checkbox-preview.txt"
+capture "$widget_window" 'production-checkbox-preview-normal-en.png' "558x${settings_h}" light en
+hover "$widget_window" 173 37
 sleep 0.15
-capture "$widget_window" 'production-checkbox-preview-hover-en.png' '558x335' light en
+capture "$widget_window" 'production-checkbox-preview-hover-en.png' "558x${settings_h}" light en
 xdotool mousedown 1
 for _ in {1..100}; do
   grep -Fq 'CI_SETTINGS_MOUSE_DOWN target=116.0' "$widget_log" && break
   sleep 0.1
 done
 grep -Fq 'CI_SETTINGS_MOUSE_DOWN target=116.0' "$widget_log"
-capture "$widget_window" 'production-checkbox-preview-pressed-en.png' '558x335' light en
+capture "$widget_window" 'production-checkbox-preview-pressed-en.png' "558x${settings_h}" light en
 xdotool mouseup 1
 for _ in {1..100}; do
   grep -Fq 'CI_WIDGET_PREVIEW resource=116 checked=true source=mouse persistence=none side_effects=none' "$widget_log" && break
   sleep 0.1
 done
 grep -Fq 'CI_WIDGET_PREVIEW resource=116 checked=true source=mouse persistence=none side_effects=none' "$widget_log"
-capture "$widget_window" 'production-checkbox-preview-checked-en.png' '558x335' light en
+capture "$widget_window" 'production-checkbox-preview-checked-en.png' "558x${settings_h}" light en
 click "$widget_window" 60 23
 xdotool key --clearmodifiers Tab
 for _ in {1..100}; do
@@ -724,14 +860,14 @@ for _ in {1..100}; do
   sleep 0.1
 done
 grep -Fq 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=116' "$widget_log"
-capture "$widget_window" 'production-checkbox-preview-focus-en.png' '558x335' light en
+capture "$widget_window" 'production-checkbox-preview-focus-en.png' "558x${settings_h}" light en
 xdotool key --clearmodifiers space
 for _ in {1..100}; do
   grep -Fq 'CI_WIDGET_PREVIEW resource=116 checked=false source=keyboard-space persistence=none side_effects=none' "$widget_log" && break
   sleep 0.1
 done
 grep -Fq 'CI_WIDGET_PREVIEW resource=116 checked=false source=keyboard-space persistence=none side_effects=none' "$widget_log"
-capture "$widget_window" 'production-checkbox-preview-keyboard-en.png' '558x335' light en
+capture "$widget_window" 'production-checkbox-preview-keyboard-en.png' "558x${settings_h}" light en
 xdotool key --clearmodifiers Return
 grep -Fq 'CI_SETTINGS_KEY_EVENT name=Enter' "$widget_log"
 grep -Fq 'CI_WIDGET_PREVIEW resource=116 checked=false source=keyboard-space persistence=none side_effects=none' "$widget_log"
@@ -754,8 +890,16 @@ printf 'PASS checkbox resource 116 hover/down/up/focus/Space/Enter/Alt+F4; previ
 
 # A second production-path preview covers a source-checked control on the
 # Appearance page. Its transient toggle cannot alter tray behavior or settings.
+# The earlier sections persisted language=zh and theme=dark into the shared
+# store, and this preview is a separate production process: give it its own
+# fresh isolated config so it starts from factory defaults (English, light),
+# which is the state the assertions below pin.
+appearance_home="$runtime_dir/appearance-home"
+appearance_config="$runtime_dir/appearance-config"
+mkdir -m 0700 -p "$appearance_home" "$appearance_config"
 appearance_log="$artifact_dir/p2c-appearance-checkbox-preview-client.log"
-MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=600000 MEMREDUCT_CI_START_SETTINGS=1 \
+HOME="$appearance_home" XDG_CONFIG_HOME="$appearance_config" \
+  MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=600000 MEMREDUCT_CI_START_SETTINGS=1 \
   MEMREDUCT_CI_WIDGET_PREVIEW=checkbox-136 stdbuf -oL "$app" >"$appearance_log" 2>&1 &
 app_pid="$!"
 for marker in \
@@ -774,6 +918,7 @@ for marker in \
   }
 done
 appearance_window="$(window_by_title 'Settings - Mem Reduct')"
+geometry_settings "$appearance_window" "$artifact_dir/geometry-appearance-preview.txt"
 wait_appearance_marker() {
   local marker="$1"
   for _ in {1..100}; do
@@ -798,10 +943,13 @@ wait_appearance_new_marker() {
   return 1
 }
 crop_appearance_checkbox() {
-  local screenshot="$1" crop="$2"
-  # Resource 136 maps to x=168, y=82, w=366, h=15 in the verified
-  # 558x335 client at the pinned 96-DPI Windows/Linux comparison scale.
-  convert "$artifact_dir/$screenshot" -crop 366x15+168+82 +repage "$artifact_dir/$crop"
+  local screenshot="$1" crop="$2" dy
+  # Resource 136 maps to x=168, y=82, w=366, h=15 in canvas space (the
+  # 558x335 settings canvas at the pinned 96-DPI Windows/Linux comparison
+  # scale). The screenshot is the toplevel, so the row sits dy lower, where
+  # dy is the live header-bar height above the canvas.
+  dy="$(win_dy "$appearance_window")"
+  convert "$artifact_dir/$screenshot" -crop "366x15+168+$((82 + dy))" +repage "$artifact_dir/$crop"
 }
 wait_appearance_marker 'CI_SETTINGS_PAGE idd=103 page=Appearance locale=en'
 wait_appearance_marker 'CI_WIDGET_PREVIEW_STATE resource=136 page_idd=103 checked=true enabled=true'
@@ -824,20 +972,20 @@ click "$appearance_window" 60 63
 wait_appearance_new_marker "$nav_marker" "$nav_count"
 wait_appearance_marker 'CI_SETTINGS_PAGE idd=103 page=Appearance locale=en'
 wait_appearance_marker 'CI_WIDGET_PREVIEW_STATE resource=136 page_idd=103 checked=true enabled=true'
-capture "$appearance_window" 'production-checkbox-136-checked-default-en.png' '558x335' light en
+capture "$appearance_window" 'production-checkbox-136-checked-default-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-checked-default-en.png' 'checkbox-136-checked-default-crop.png'
 hover_marker='CI_SETTINGS_MOUSE_MOVE target=136.0'
 hover_count="$(grep -Fc -- "$hover_marker" "$appearance_log" || true)"
-xdotool mousemove --sync --window "$appearance_window" 173 91
+hover "$appearance_window" 173 91
 wait_appearance_new_marker "$hover_marker" "$hover_count"
-capture "$appearance_window" 'production-checkbox-136-hover-en.png' '558x335' light en
+capture "$appearance_window" 'production-checkbox-136-hover-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-hover-en.png' 'checkbox-136-hover-crop.png'
 assert_changed 'checkbox-136-checked-default-crop.png' 'checkbox-136-hover-crop.png' 'checkbox-136-hover-pixel-diff.txt'
 down_marker='CI_SETTINGS_MOUSE_DOWN target=136.0'
 down_count="$(grep -Fc -- "$down_marker" "$appearance_log" || true)"
 xdotool mousedown 1
 wait_appearance_new_marker "$down_marker" "$down_count"
-capture "$appearance_window" 'production-checkbox-136-pressed-en.png' '558x335' light en
+capture "$appearance_window" 'production-checkbox-136-pressed-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-pressed-en.png' 'checkbox-136-pressed-crop.png'
 assert_changed 'checkbox-136-hover-crop.png' 'checkbox-136-pressed-crop.png' 'checkbox-136-press-pixel-diff.txt'
 up_marker='CI_SETTINGS_MOUSE_UP target=136.0'
@@ -845,7 +993,7 @@ up_count="$(grep -Fc -- "$up_marker" "$appearance_log" || true)"
 xdotool mouseup 1
 wait_appearance_new_marker "$up_marker" "$up_count"
 wait_appearance_marker 'CI_WIDGET_PREVIEW resource=136 checked=false source=mouse persistence=none side_effects=none'
-capture "$appearance_window" 'production-checkbox-136-unchecked-en.png' '558x335' light en
+capture "$appearance_window" 'production-checkbox-136-unchecked-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-unchecked-en.png' 'checkbox-136-unchecked-crop.png'
 assert_changed 'checkbox-136-pressed-crop.png' 'checkbox-136-unchecked-crop.png' 'checkbox-136-release-pixel-diff.txt'
 # Establish keyboard focus by entering from the page navigation, rather than
@@ -862,12 +1010,12 @@ wait_appearance_new_marker "$nav_marker" "$nav_count"
 wait_appearance_marker 'CI_SETTINGS_PAGE idd=103 page=Appearance locale=en'
 xdotool key --clearmodifiers Tab
 wait_appearance_marker 'CI_SETTINGS_KEY name=Tab page_idd=103 focus=136'
-capture "$appearance_window" 'production-checkbox-136-focus-en.png' '558x335' light en
+capture "$appearance_window" 'production-checkbox-136-focus-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-focus-en.png' 'checkbox-136-focus-crop.png'
 assert_changed 'checkbox-136-unchecked-crop.png' 'checkbox-136-focus-crop.png' 'checkbox-136-focus-pixel-diff.txt'
 xdotool key --clearmodifiers space
 wait_appearance_marker 'CI_WIDGET_PREVIEW resource=136 checked=true source=keyboard-space persistence=none side_effects=none'
-capture "$appearance_window" 'production-checkbox-136-keyboard-en.png' '558x335' light en
+capture "$appearance_window" 'production-checkbox-136-keyboard-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-keyboard-en.png' 'checkbox-136-keyboard-crop.png'
 assert_changed 'checkbox-136-focus-crop.png' 'checkbox-136-keyboard-crop.png' 'checkbox-136-space-pixel-diff.txt'
 xdotool key --clearmodifiers Alt+F4
@@ -901,5 +1049,5 @@ sha256sum "$artifact_dir"/production-*.png "$artifact_dir"/checkbox-136-*-crop.p
     scripts/ci/compare_p2c_dark.py scripts/ci/compare_font_candidates.py \
     scripts/ci/windows-native-baseline.ps1 scripts/ci/windows-mapdialogrect-probe.ps1
 ) | tee "$artifact_dir/p2c-source-sha256.txt"
-printf 'PASS: production XTEST captured File/View/Settings/Help in English and Simplified Chinese, the Language submenu in both selection states, and the safe clean dropdown; keyboard navigation skipped native menu separators and locale changed session-only; application dark palette toggled through View; 5 settings pages x 2 locales captured in light and dark states, plus Reset/Close focus screenshots in both locales; separately gated resource-116 and resource-136 checkbox previews passed mouse and keyboard states without persistence or system side effects; existing Windows region scroll, Reset, language, keyboard, Escape, Close, Alt+F4 and WM_DELETE_WINDOW tests passed; main remained available and both windows were released on exit.\n' \
+printf 'PASS: production XTEST captured File/View/Settings/Help in English and Simplified Chinese, the Language submenu in both selection states, and the Q18-D four-step clean flow plan page opened and closed without requesting execution; keyboard navigation skipped native menu separators and locale changed session-only; application dark palette toggled through View; 5 settings pages x 2 locales captured in light and dark states, plus Reset/Close focus screenshots in both locales; separately gated resource-116 and resource-136 checkbox previews passed mouse and keyboard states without persistence or system side effects; existing Windows region scroll, Reset, language, keyboard, Escape, Close, Alt+F4 and WM_DELETE_WINDOW tests passed; main remained available and both windows were released on exit.\n' \
   | tee "$artifact_dir/p2c-result.txt"
