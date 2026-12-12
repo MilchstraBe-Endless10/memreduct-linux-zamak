@@ -72,6 +72,8 @@ extern unsigned int gtk_container_get_border_width(GtkContainer *container);
 extern void gtk_container_set_border_width(GtkContainer *container, unsigned int border_width);
 extern void gtk_widget_queue_resize(GtkWidget *widget);
 extern unsigned int g_idle_add(int (*callback)(void *data), void *data);
+extern void *g_object_ref(void *object);
+extern void g_object_unref(void *object);
 extern void gtk_window_get_size(GtkWindow *window, int *width, int *height);
 extern int gtk_window_get_decorated(GtkWindow *window);
 extern GtkWidget *gtk_window_get_titlebar(GtkWindow *window);
@@ -95,6 +97,9 @@ extern void gtk_widget_set_margin_end(GtkWidget *widget, int margin);
 extern void gtk_widget_set_margin_top(GtkWidget *widget, int margin);
 extern void gtk_widget_set_margin_bottom(GtkWidget *widget, int margin);
 extern void gtk_window_present(GtkWindow *window);
+extern GtkWidget *gtk_window_get_focus(GtkWindow *window);
+extern int gtk_widget_event(GtkWidget *widget, void *event);
+extern void gtk_widget_grab_focus(GtkWidget *widget);
 void gtk_window_iconify(GtkWindow *window);
 void gtk_window_deiconify(GtkWindow *window);
 void gtk_window_maximize(GtkWindow *window);
@@ -121,10 +126,14 @@ extern unsigned long g_signal_handler_find(
     void *data);
 extern void g_signal_handler_block(void *instance, unsigned long handler_id);
 extern void g_signal_handler_unblock(void *instance, unsigned long handler_id);
+/* The callback is GCallback (void (*)(void)) in GLib's own idiom: any handler
+ * type is converted to it explicitly. GCC's -Wcast-function-type exempts
+ * void (*)(void), and ISO C permits function-pointer-to-function-pointer
+ * conversion, so this stays -pedantic -Werror clean. */
 extern unsigned long g_signal_connect_data(
     GtkWidget *instance,
     const char *detailed_signal,
-    int (*callback)(GtkWidget *widget, void *event, void *data),
+    void (*callback)(void),
     void *data,
     void *destroy_data,
     int connect_flags);
@@ -132,6 +141,42 @@ extern void g_list_free(GList *list);
 extern int gdk_event_get_root_coords(const void *event, double *x_root, double *y_root);
 extern int gdk_event_get_scroll_direction(const void *event, int *direction);
 extern int gdk_event_get_scroll_deltas(const void *event, double *delta_x, double *delta_y);
+extern void *gdk_event_copy(const void *event);
+extern void gdk_event_free(void *event);
+extern void *g_object_get_data(void *object, const char *key);
+extern void g_object_set_data(void *object, const char *key, void *value);
+extern GtkWidget *gtk_widget_get_toplevel(GtkWidget *widget);
+typedef int (*MrGtkKeySnoopFunc)(void *grab_widget, void *event, void *data);
+extern unsigned int gtk_key_snooper_install(MrGtkKeySnoopFunc func, void *data);
+/* NOTE: GTK3 has no gdk_event_set_scancode (that is GTK4-only); libui reads
+ * the struct's hardware_keycode field directly, so rewriting the copy's
+ * hardware_keycode below is sufficient on every GDK3 backend. */
+/* Key-event ABI slice (GTK3 GdkEventKey, gdk/gdkevents.h): int type, pad,
+ * window pointer, send_event byte, pad, time, state, keyval, length, string
+ * pointer, hardware_keycode, key_group, is_modifier bitfield. Only the
+ * fields the bridge reads or rewrites are named; the layout is the stable
+ * GTK3 ABI, the same header-free style as MrGdkGeometry. The state field
+ * between time and keyval is REQUIRED: omitting it shifts every later field
+ * (keyval reads state=0, hardware_keycode reads pointer fragments). */
+typedef struct {
+    int type;
+    GdkWindow *window;
+    signed char send_event;
+    unsigned int time;
+    unsigned int state;
+    unsigned int keyval;
+    int length;
+    char *string;
+    unsigned short hardware_keycode;
+    unsigned short key_group;
+    unsigned int is_modifier;
+} MrGdkEventKey;
+/* gdkkeysyms.h constants (stable since GTK 2): the typewriter keys libui can
+ * only resolve through its scancode table, never through a keyval table. */
+#define MR_GDK_KEY_Return 0xff0d
+#define MR_GDK_KEY_Tab 0xff09
+#define MR_GDK_KEY_ISO_Left_Tab 0xfe20
+#define MR_GDK_KEY_space 0x20
 extern int gdk_window_get_origin(GdkWindow *window, int *x, int *y);
 extern void gtk_widget_get_preferred_width(GtkWidget *widget, int *minimum, int *natural);
 extern void gtk_widget_get_preferred_height(GtkWidget *widget, int *minimum, int *natural);
@@ -163,6 +208,9 @@ static unsigned long settings_scroll_handler_id;
 static int64_t settings_scroll_taken_x;
 static int64_t settings_scroll_taken_y;
 static double settings_scroll_smooth_remainder;
+/* Keyboard focus bridge state (see the block comment above the functions). */
+static int main_key_bridge_installed;
+static int settings_key_bridge_installed;
 
 enum {
     GDK_SCROLL_UP = 0,
@@ -252,7 +300,7 @@ static int install_settings_scroll_handler(GtkWindow *window)
     GtkWidget *widget = (GtkWidget *)window;
     gtk_widget_add_events(widget, GDK_SCROLL_MASK);
     const unsigned long handler_id = g_signal_connect_data(
-        widget, "scroll-event", on_settings_scroll, NULL, NULL, 0);
+        widget, "scroll-event", (void (*)(void))on_settings_scroll, NULL, NULL, 0);
     if (handler_id == 0) {
         return 0;
     }
@@ -264,6 +312,290 @@ static int install_settings_scroll_handler(GtkWindow *window)
         fflush(stderr);
     }
     return 1;
+}
+
+/* ---- Keyboard focus bridge (Return/Tab/Space reach the app's own focus model) ----
+ *
+ * GTK3 delivers key events to the toplevel, whose built-in bindings consume
+ * Return (activate-default), Space (activate-focus) and Tab (move-focus)
+ * whenever nothing else claims them first. Three legs close every hole
+ * without relaxing any application gate:
+ *
+ *   1. on window map, give the canvas (libui areaWidget) the initial
+ *      keyboard focus;
+ *   2. while some other widget (header bar buttons) holds the focus, the
+ *      window-level handler delivers key events to the canvas first, so the
+ *      application's own focus model decides what Return/Tab/Space mean;
+ *   3. when the canvas itself holds the focus (the normal state after leg 1
+ *      on Wayland), the canvas-level handler (canvas_key_fix, connected on
+ *      the areaWidget itself so it runs before libui's class handler)
+ *      rewrites the event copy's hardware_keycode to the X11 convention
+ *      libui expects before delivering it.
+ *
+ * Leg 3 exists because of a real-machine Hyprland/Wayland finding (PR #24,
+ * round 3): with the canvas focused, Return/Tab/Space were dropped entirely
+ * — not by the canvas handler, but INSIDE libui's areaKeyEvent. libui maps
+ * those keys only through uiprivFromScancode(e->hardware_keycode - 8), i.e.
+ * the X11 convention "hardware_keycode = scancode + 8". GDK Wayland sets
+ * hardware_keycode to the raw evdev code instead (gdkdevice-wayland.c:
+ * event->key.hardware_keycode = key, no +8), and under synthetic injection
+ * (wtype's virtual keyboard) the code is arbitrary anyway, so the scancode
+ * lookup failed and areaKeyEvent returned "unhandled". The unhandled event
+ * bubbled up to GtkWindow's binding sets, which consumed it (zero CI_KEY
+ * markers); arrows survived only because libui matches them by keyval.
+ * Xvfb lanes never saw this because on X11 hardware_keycode really is
+ * scancode + 8.
+ *
+ * For the typewriter keys (layout-stable AT scancodes per libui's own
+ * KeyEvent contract) the fix rewrites the copy's hardware_keycode to the
+ * canonical scancode + 8, so libui resolves the SAME uiAreaKeyEvent it gets
+ * on X11 and the application key handler sees identical names. Keys libui
+ * matches by keyval (arrows, Escape, F-keys, KP_Enter) are passed through
+ * untouched. The canvas has no real GtkButton inside it: the clean action is
+ * canvas-drawn and there is no GTK default widget, so no GTK key path can
+ * ever activate cleaning.
+ */
+static GtkWidget *find_canvas_area(GtkWidget *widget)
+{
+    if (widget == NULL) {
+        return NULL;
+    }
+    const char *type = g_type_name_from_instance(widget);
+    if (type != NULL && strcmp(type, "areaWidget") == 0) {
+        return widget;
+    }
+    if (g_type_check_instance_is_a(widget, gtk_container_get_type())) {
+        GList *children = gtk_container_get_children((GtkContainer *)widget);
+        for (GList *child = children; child != NULL; child = child->next) {
+            GtkWidget *hit = find_canvas_area((GtkWidget *)child->data);
+            if (hit != NULL) {
+                g_list_free(children);
+                return hit;
+            }
+        }
+        g_list_free(children);
+    }
+    return NULL;
+}
+
+/* One-shot observability for the Xvfb/real-machine difference: on the first
+ * key event a window sees, report which widget actually holds the GTK focus. */
+static void report_focus_target_once(GtkWindow *window, GtkWidget *area)
+{
+    GtkWidget *focus;
+    const char *kind;
+    const char *title;
+    const char *tag;
+    if (getenv("MEMREDUCT_CI") == NULL) {
+        return;
+    }
+    if (g_object_get_data((void *)window, "mr-key-focus-target-reported") != NULL) {
+        return;
+    }
+    g_object_set_data((void *)window, "mr-key-focus-target-reported", (void *)1);
+    focus = gtk_window_get_focus(window);
+    kind = focus == area ? "area" : (focus == NULL ? "none" : "other");
+    title = gtk_window_get_title(window);
+    tag = (title != NULL && strcmp(title, "Settings - Mem Reduct") == 0) ? "settings" : "main";
+    fprintf(stderr, "CI_KEY_FOCUS_TARGET window=%s widget=%s\n", tag, kind);
+    fflush(stderr);
+    /* In production builds fprintf is an inert macro (gui_window_prod.c), so
+     * kind/tag would be set-but-unused; reference them explicitly. */
+    (void)kind;
+    (void)tag;
+}
+
+static int canvas_key_deliver(GtkWidget *widget, void *event, void *data)
+{
+    GtkWindow *window = (GtkWindow *)widget;
+    GtkWidget *area = (GtkWidget *)data;
+    if (area == NULL) {
+        return 0;
+    }
+    report_focus_target_once(window, area);
+    /* While the canvas itself holds the GTK focus, the normal propagation
+     * path already delivers the event to it; forwarding again would double
+     * every key. */
+    if (gtk_window_get_focus(window) == area) {
+        return 0;
+    }
+    /* Deliver to the canvas first; the canvas-level handler (leg 3) and
+     * libui's own handler then decide what the key means, so the window's
+     * activate-default / move-focus bindings never see it. */
+    return gtk_widget_event(area, event) != 0;
+}
+
+/* Typewriter-keyval to canonical AT scancode (set-1). libui's KeyEvent
+ * contract guarantees these are layout-stable; it resolves them ONLY through
+ * the scancode table (scancodeKeys in common/areaevents.c), never by keyval.
+ * Returns 0 for keys libui matches by keyval instead (arrows, Escape,
+ * F-keys, KP_Enter) — those need no rewrite. */
+static int canvas_typewriter_scancode(unsigned int keyval)
+{
+    switch (keyval) {
+    case MR_GDK_KEY_Return:
+        return 0x1C;
+    case MR_GDK_KEY_Tab:
+    case MR_GDK_KEY_ISO_Left_Tab:
+        return 0x0F;
+    case MR_GDK_KEY_space:
+        return 0x39;
+    default:
+        return 0;
+    }
+}
+
+/* The rewritten copy is delivered through gtk_widget_event; the copy itself
+ * must fall through untouched. GTK event delivery is single-threaded and the
+ * nested delivery finishes inside the guarded region, so one flag is enough. */
+static int canvas_key_fix_active;
+
+/* GTK3 key snooper (runs before ALL normal key dispatch, including the focus
+ * widget's own handlers — that is the only hook that reliably precedes
+ * libui's areaWidget class handler, which libui connects at widget creation
+ * before we can attach anything). For the two application toplevels only,
+ * typewriter keys (Return/Tab/Space) are delivered to the canvas through a
+ * copy whose hardware_keycode is rewritten to the canonical X11 convention
+ * libui's scancode table expects; the original is then swallowed so the
+ * window's activate-default / activate-focus / move-focus bindings can never
+ * act on it. Every other key and every other toplevel passes through
+ * untouched, so real GtkDialog modals keep their native Return behavior. */
+static int canvas_key_snooper_calls;
+static int canvas_key_snooper(void *grab_widget, void *event, void *data)
+{
+    GtkWidget *toplevel;
+    GtkWidget *area;
+    MrGdkEventKey *key = (MrGdkEventKey *)event;
+    MrGdkEventKey *fixed;
+    const char *title;
+    int scancode;
+    (void)data;
+    if (event == NULL || grab_widget == NULL) {
+        return 0;
+    }
+    if (canvas_key_snooper_calls < 20 && getenv("MEMREDUCT_CI") != NULL) {
+        canvas_key_snooper_calls++;
+        fprintf(stderr, "CI_KEY_SNOOPER entry n=%d type=%d keyval=0x%x keycode=0x%x\n",
+                canvas_key_snooper_calls, key->type, key->keyval, key->hardware_keycode);
+        fflush(stderr);
+    }
+    toplevel = (GtkWidget *)gtk_widget_get_toplevel((GtkWidget *)grab_widget);
+    if (toplevel == NULL) {
+        return 0;
+    }
+    title = gtk_window_get_title((GtkWindow *)toplevel);
+    if (title == NULL
+        || (strcmp(title, "Mem Reduct") != 0
+            && strcmp(title, "Settings - Mem Reduct") != 0)) {
+        return 0;
+    }
+    area = find_canvas_area(toplevel);
+    if (area == NULL) {
+        return 0;
+    }
+    scancode = canvas_typewriter_scancode(key->keyval);
+    if (scancode == 0 || canvas_key_fix_active) {
+        return 0;
+    }
+    if (getenv("MEMREDUCT_CI") != NULL) {
+        fprintf(stderr, "CI_KEY_SNOOPER intercept keyval=0x%x keycode=0x%x scancode=0x%x\n",
+                key->keyval, key->hardware_keycode, (unsigned)scancode);
+        fflush(stderr);
+    }
+    fixed = (MrGdkEventKey *)gdk_event_copy(event);
+    fixed->hardware_keycode = (unsigned short)(scancode + 8);
+    canvas_key_fix_active = 1;
+    gtk_widget_event(area, (void *)fixed);
+    canvas_key_fix_active = 0;
+    gdk_event_free((void *)fixed);
+    return 1;
+}
+
+/* Runs after the toplevel finished mapping: give the canvas the initial
+ * keyboard focus. Data is a referenced canvas widget; release it here. */
+static int on_map_grab_idle(void *data)
+{
+    GtkWidget *area = (GtkWidget *)data;
+    gtk_widget_grab_focus(area);
+    g_object_unref(area);
+    return 0;
+}
+
+/* GTK emits the zero-argument "map" signal as handler(window, user_data):
+ * exactly two arguments. The area arrives as user_data. A third declared
+ * parameter reads an undefined register (crashed on the CI runner). */
+static int on_window_map_grab_focus(GtkWidget *widget, void *data)
+{
+    (void)widget;
+    GtkWidget *area = (GtkWidget *)data;
+    if (area != NULL) {
+        /* Best effort: even if this fails, canvas_key_deliver still routes.
+         * The grab must not happen synchronously inside the map emission:
+         * gtk_widget_grab_focus on a toplevel that is still mid-gtk_widget_map
+         * crashed on some gtk 3.24 point releases (observed on the ubuntu-24.04
+         * CI runner), so defer it to an idle callback that runs after show()
+         * returned. Keep a reference in case the window goes away first. */
+        g_object_ref(area);
+        g_idle_add(on_map_grab_idle, area);
+    }
+    return 0;
+}
+
+static int install_key_bridge(GtkWindow *window, const char *tag, int *installed)
+{
+    /* The tag names the toplevel only in CI logs; keep it referenced in the
+     * production build where -Werror rejects unused parameters. */
+    (void)tag;
+    if (window == NULL || installed == NULL || *installed) {
+        return 1;
+    }
+    GtkWidget *area = find_canvas_area(gtk_bin_get_child((GtkBin *)window));
+    if (area == NULL) {
+        if (getenv("MEMREDUCT_CI") != NULL) {
+            fprintf(stderr, "CI_KEY_FOCUS_BRIDGE window=%s installed=0 reason=no-canvas\n", tag);
+            fflush(stderr);
+        }
+        return 0;
+    }
+    /* "map" has no signal arguments: GTK invokes the handler as
+     * handler(window, user_data). The local extern types the callback as the
+     * common (widget, event, data) shape, so the two-argument map handler is
+     * cast here; the actual invocation still carries exactly two arguments. */
+    g_signal_connect_data((GtkWidget *)window, "map",
+                          (void (*)(void))on_window_map_grab_focus, area, NULL, 0);
+    g_signal_connect_data((GtkWidget *)window, "key-press-event", (void (*)(void))canvas_key_deliver, area, NULL, 0);
+    g_signal_connect_data((GtkWidget *)window, "key-release-event", (void (*)(void))canvas_key_deliver, area, NULL, 0);
+    *installed = 1;
+    if (getenv("MEMREDUCT_CI") != NULL) {
+        fprintf(stderr, "CI_KEY_FOCUS_BRIDGE window=%s installed=1 canvas=areaWidget map_grab=1 forward=1 snooper=1\n", tag);
+        fflush(stderr);
+    }
+    return 1;
+}
+
+int64_t mr_gui_install_key_bridge(void)
+{
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *item = windows; item != NULL; item = item->next) {
+        GtkWindow *window = (GtkWindow *)item->data;
+        const char *title = gtk_window_get_title(window);
+        if (title == NULL) {
+            continue;
+        }
+        if (strcmp(title, "Mem Reduct") == 0) {
+            install_key_bridge(window, "main", &main_key_bridge_installed);
+        } else if (strcmp(title, "Settings - Mem Reduct") == 0) {
+            install_key_bridge(window, "settings", &settings_key_bridge_installed);
+        }
+    }
+    g_list_free(windows);
+    /* Leg 3: the key snooper is global — install it once after the toplevel
+     * bridges exist. It only acts on the two application toplevels and only
+     * on Return/Tab/Space; everything else passes through untouched. */
+    if (main_key_bridge_installed || settings_key_bridge_installed) {
+        gtk_key_snooper_install(canvas_key_snooper, NULL);
+    }
+    return (main_key_bridge_installed ? 1 : 0) | (settings_key_bridge_installed ? 2 : 0);
 }
 
 int64_t mr_gui_set_main_background(int64_t dark)
@@ -999,7 +1331,7 @@ static int install_main_delete_handler(GtkWindow *window, unsigned int signal_id
     }
 
     const unsigned long handler_id = g_signal_connect_data(
-        (GtkWidget *)window, "delete-event", on_main_delete, NULL, NULL, 0);
+        (GtkWidget *)window, "delete-event", (void (*)(void))on_main_delete, NULL, NULL, 0);
     if (handler_id == 0) {
         g_signal_handler_unblock(window, existing_close_handler);
         return 0;
@@ -1077,7 +1409,7 @@ static int install_settings_delete_handler(GtkWindow *window, unsigned int signa
     const unsigned long handler_id = g_signal_connect_data(
         (GtkWidget *)window,
         "delete-event",
-        on_settings_delete,
+        (void (*)(void))on_settings_delete,
         NULL,
         NULL,
         0);

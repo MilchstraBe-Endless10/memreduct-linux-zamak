@@ -142,3 +142,26 @@
   2026-12-11 后续：8d82c04 的 CI 7/7 pass；补写了 PR #7 描述
   （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
   12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
+
+## 2026-12-12 Return/Tab/Space 键桥修复 A 线第二轮收尾（dev/a-return-injection-fix → PR #24 Draft）
+
+- 第一轮（b04c718+bdf5569）遗留：P2E 脚本 57 行未提交、.zamcache* 目录、
+  CI 未登记。本轮 17aaabb（P2E 增加头栏按钮点击后的焦点态步骤 + 计数式
+  waiter + 清理路径断言）、b080cbc（gui_window_prod.c -Werror unused tag）、
+  0b074dc（test.yml 登记新 p2e-keyboard-focus job，xvfb+openbox+xdotool+gdb）、
+  412e3e6（map 抓焦点延后到空闲回调）、a8ab037（map 处理器改回 GTK 实际的
+  两参签名——真正根因：零参信号 handler 只收 (widget, user_data)，三参声明
+  使 area 读到未定义寄存器，Arch 上侥幸、CI gtk 3.24.41 上 SIGSEGV）。
+- g_signal_connect_data 回调参数改 GCallback（void(*)(void)）惯用显式转换，
+  -Werror -Wcast-function-type -pedantic 全过。
+- CI 诊断手段：P2E 车道 MEMREDUCT_P2E_GDB=1 模式（gdb --batch 回溯进 artifact），
+  两轮回溯先纠"map 期间 grab 会崩"的误判、再锁定两参签名根因。同根因把
+  p2b 两条生产 GUI 车道也压死了，a8ab037 后全绿（含 Weston 19m10s pass）。
+- 本机验证：zam check/test(118)/build OK、python 672 OK、P2E 车道本地 PASS
+  （本机其实有 Xvfb+openbox，brief 说没有——直接本地闭环了 CI 才暴露的问题）。
+- 工具链待报：zam 0.2.0 的 C 对象缓存不追踪 #include 传递变更（改
+  gui_window.c 而 gui_window_ci.c 未变时命中修复前陈旧对象，链接报
+  undefined reference；fresh ZAMAK_CACHE_DIR 可绕过）；输出名哈希对
+  native C 内容不敏感。P2C 设置窗车道同样未在任何 workflow 登记（他人车道，未动）。
+- PR #24 全绿后仍为 Draft；待 C 线真实 Hyprland 复测 + 复审后转 Ready。
+- 检索词：A线 第二轮 PR24 key bridge map 两参 SIGSEGV gdb p2e-keyboard-focus

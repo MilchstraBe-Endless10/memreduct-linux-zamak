@@ -381,6 +381,10 @@ extern fn mr_gui_take_settings_close_request() -> i64
 extern fn mr_gui_settings_window_exists() -> i64
 extern fn mr_gui_settings_close_handler_connected() -> i64
 extern fn mr_gui_lock_window_sizes(main_width: i64, main_height: i64, settings_width: i64, settings_height: i64) -> i64
+# Keyboard focus bridge: give the canvas the initial GTK keyboard focus and
+# forward Return/Tab/Space to the canvas while another widget (header bar
+# buttons) holds the focus, so the app's own focus model always sees them.
+extern fn mr_gui_install_key_bridge() -> i64
 extern fn mr_gui_set_main_background(dark: i64) -> i64
 extern fn mr_gui_set_always_on_top(on: i64) -> i64
 extern fn mr_gui_set_compat_font() -> i64
@@ -4314,6 +4318,7 @@ fn main():
     let font_policy = mr_gui_set_compat_font()
     let font_family = font_policy_name(font_policy)
     let fixed_size_policy = mr_gui_lock_window_sizes(width, height, settings_width, settings_height)
+    let key_bridge_installed = mr_gui_install_key_bridge()
     let main_background_ready = mr_gui_set_main_background(if initial_dark: 1 else: 0)
     # Keep-above is a window-manager property, so it is applied at startup from
     # the stored preference and immediately on every toggle.
@@ -4330,6 +4335,7 @@ fn main():
         mr_runtime_emit(f"CI_TEST_TIMEOUT_MS={test_timeout}")
         mr_runtime_emit(f"CI_CAPTURE_SCHEDULED={capture_scheduled}")
         mr_runtime_emit(f"CI_WINDOW_SIZE_POLICY fixed={fixed_size_policy}")
+        mr_runtime_emit(f"CI_KEY_FOCUS_BRIDGE_APP installed={key_bridge_installed}")
         mr_runtime_emit(f"CI_FONT_POLICY result={font_policy} family={font_family} size_pt=8")
         mr_runtime_emit(f"CI_MAIN_BACKGROUND initialized={main_background_ready}")
         mr_runtime_emit(f"CI_KEEP_ABOVE enabled={initial_top_value} applied={main_keep_above != 0} source=preferences")
