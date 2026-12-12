@@ -1,0 +1,56 @@
+name: input-integrity
+
+on:
+  push:
+    paths:
+      - 'scripts/ci/input-integrity-*'
+      - 'scripts/ci/uinput-probe.c'
+      - 'tests/test_input_integrity_tools.py'
+      - '.github/workflows/input-integrity.yml'
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+jobs:
+  xvfb-input-integrity:
+    # CI-runnable half of the input integrity test (Xvfb + XTEST transport).
+    # The real-Hyprland wtype lane is real-machine only and is NOT claimed
+    # here; its reports are labelled backend=hyprland-wtype and this job's
+    # reports backend=xvfb-xtxt so the two can never be conflated.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install system tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential libgtk-3-dev pkg-config xvfb openbox xdotool x11-utils
+      - name: Shell syntax
+        run: for f in scripts/ci/input-integrity-lib.sh scripts/ci/input-integrity-hyprland.sh scripts/ci/input-integrity-xvfb.sh; do bash -n "$f"; done
+      - name: Toolchain unit tests (engine self-test included)
+        run: python3 -m unittest tests.test_input_integrity_tools -v
+      - name: Install pinned Zamak
+        run: npm install -g @veyralux/zamak@0.2.0
+      - name: Zamak static check
+        run: zam check .
+      - name: Build app with fresh cache
+        run: |
+          export ZAMAK_CACHE_DIR="$(mktemp -d)"
+          zam build .
+      - name: Run Xvfb input integrity lane
+        run: |
+          app="$(find build -maxdepth 1 -type f -executable -name 'memreduct*' | head -1)"
+          test -x "$app"
+          scripts/ci/input-integrity-xvfb.sh "$app"
+      - name: Upload integrity report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: input-integrity-xvfb-report
+          path: artifacts/input-integrity-xvfb/
