@@ -249,3 +249,13 @@
   2026-12-11 后续：8d82c04 的 CI 7/7 pass；补写了 PR #7 描述
   （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
   12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
+
+## 2026-12-12 合并进度（用户逐项授权）
+
+- **#24 已合并**（bef1b09）：键桥修复进 main，合并后 main CI 2/2 绿
+  （linux + p2e-keyboard-focus 首跑即绿）。
+- **#27 已合并**（88ba74c）：P3A 恢复事务+Reset 接线+schema 二次确认进
+  main；main CI 2/2 绿。#21 已被 #27 取代（关闭待下轮批准）。
+- main = 88ba74c。剩余 Draft：#26/#28/#29（修复复审）、#25（报告最后合并）。
+- 待决：关闭 #21；ADR-0004 签署；默认语言；ydotoold 守卫；上游 issue；
+  balance_exec 三信号接线；#26/#28/#29 复审后按序合并。
