@@ -171,6 +171,21 @@ static void snapshot_scope(int scope_fd, int64_t *current, int64_t *anon,
     (void)read_scope_stat(scope_fd, "file", file);
 }
 
+/* D2 refault sampling for the scope, in bytes: workingset_refault_file when
+ * the kernel exposes it, falling back to the pgrefault series. Both are page
+ * counts in cgroup v2 memory.stat — the same convention balance_reclaim.c's
+ * adaptive run uses. -1 when neither exists, which the caller must present
+ * as "refault unmonitored", never as "no refault". */
+static int64_t scope_refault_bytes(int scope_fd)
+{
+    int64_t pages = -1;
+    if (read_scope_stat(scope_fd, "workingset_refault_file", &pages) == 0)
+        return pages * 4096;
+    if (read_scope_stat(scope_fd, "pgrefault", &pages) == 0)
+        return pages * 4096;
+    return -1;
+}
+
 static int reclaim_batch(int scope_fd, uint64_t bytes, uint32_t *saved_errno)
 {
     *saved_errno = 0;
@@ -198,31 +213,12 @@ static int reclaim_batch(int scope_fd, uint64_t bytes, uint32_t *saved_errno)
     return 0;
 }
 
+/* The machine's PSI some-rate, shared with balance_reclaim.c so both layers
+ * of the execution chain read the same source and a test fixture can override
+ * it once for both. */
 static uint32_t read_psi_some_centi(void)
 {
-    int fd = open("/proc/pressure/memory", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    char text[256];
-    ssize_t got = read(fd, text, sizeof(text) - 1);
-    (void)close(fd);
-    if (got <= 0) return 0;
-    text[got] = '\0';
-    const char *avg = strstr(text, "avg10=");
-    if (avg == NULL) return 0;
-    avg += 6;
-    uint32_t whole = 0, frac = 0;
-    while (*avg >= '0' && *avg <= '9') { whole = whole * 10u + (uint32_t)(*avg - '0'); avg++; }
-    if (*avg == '.') {
-        avg++;
-        int digits = 0;
-        while (*avg >= '0' && *avg <= '9' && digits < 2) {
-            frac = frac * 10u + (uint32_t)(*avg - '0');
-            avg++;
-            digits++;
-        }
-        while (digits < 2) { frac *= 10u; digits++; }
-    }
-    return whole * 100u + frac;
+    return mr_bal_psi_some_centi();
 }
 
 /* ---- honest-measurement readers (Q17 follow-up) -------------------------
@@ -399,6 +395,9 @@ int64_t mr_bal_exec_run_on_fd(int fd, const struct mr_bal_run_config *config,
     out->psi_after_centi = -1;
     out->psi_peak_centi = -1;
     out->settle_ms = 0;
+    out->guard_refault_delta_bytes = -1;
+    out->guard_refault_total_bytes = -1;
+    out->guard_yield_centi = -1;
     if (fd < 0 || config->budget_bytes == 0) return -1;
 
     /* Snapshot BEFORE the first probe, so nothing a probe does can hide in the
@@ -480,6 +479,9 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
     out->psi_after_centi = -1;
     out->psi_peak_centi = -1;
     out->settle_ms = 0;
+    out->guard_refault_delta_bytes = -1;
+    out->guard_refault_total_bytes = -1;
+    out->guard_yield_centi = -1;
     if (scope_fd < 0 || config->budget_bytes == 0 || config->batch_bytes == 0 ||
         config->batch_bytes > config->budget_bytes || config->max_batches == 0) {
         return 0;
@@ -543,6 +545,7 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
          * overstate it. Only the scope's own counters are evidence. */
         int64_t file_before = -1;
         int64_t current_before = -1;
+        int64_t refault_before = scope_refault_bytes(scope_fd);
         (void)read_scope_stat(scope_fd, "file", &file_before);
         (void)read_scope_number(scope_fd, "memory.current", &current_before);
 
@@ -551,6 +554,7 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
 
         int64_t file_after = -1;
         int64_t current_after = -1;
+        int64_t refault_after = scope_refault_bytes(scope_fd);
         (void)read_scope_stat(scope_fd, "file", &file_after);
         (void)read_scope_number(scope_fd, "memory.current", &current_after);
 
@@ -558,14 +562,37 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
         if (current_before >= 0 && current_after >= 0 && current_after < current_before)
             took = (uint64_t)(current_before - current_after);
 
+        /* ---- D2 guard transcript: what this batch cost and moved ----
+         * Refault: a page reclaimed and faulted straight back is direct
+         * evidence the batch cost the user something. Unmonitored stays -1. */
+        int64_t refault_delta = -1;
+        if (refault_before >= 0 && refault_after >= 0)
+            refault_delta = refault_after > refault_before
+                                ? refault_after - refault_before : 0;
+        if (refault_delta >= 0) {
+            out->guard_refault_delta_bytes = refault_delta;
+            out->guard_refault_total_bytes =
+                out->guard_refault_total_bytes < 0
+                    ? refault_delta : out->guard_refault_total_bytes + refault_delta;
+        }
+        /* Yield: what the batch moved as a share of what it requested. Only
+         * meaningful for a batch the kernel answered; a rejected one is
+         * already a stop downstream. */
+        int64_t yield_centi = -1;
+        if (call_ok && size > 0)
+            yield_centi = (int64_t)((took < size ? took : size) * 10000ull / size);
+        if (yield_centi >= 0) out->guard_yield_centi = yield_centi;
+
         /* Sample the transient right after each write. Recorded, never
          * reported as the result: on this host an idle control run that writes
          * nothing produces peaks of the same size (see the header note on
          * peak_gain_bytes). */
+        uint32_t psi_now = 0;
         {
             int64_t a = mr_exec_meminfo_bytes("MemAvailable");
             if (a > avail_peak) avail_peak = a;
-            int64_t pu = (int64_t)read_psi_some_centi();
+            psi_now = read_psi_some_centi();
+            int64_t pu = (int64_t)psi_now;
             if (pu > psi_peak) psi_peak = pu;
         }
 
@@ -578,6 +605,31 @@ int mr_bal_exec_run(int scope_fd, const struct mr_bal_exec_config *config,
             remaining -= took < size ? took : size;
             if (remaining == 0) {
                 stop_reason = MR_BAL_EXEC_STOP_BUDGET_MET;
+                break;
+            }
+            /* ---- D2 three-signal review of the completed batch ----
+             * Precedence mirrors the adaptive review in balance_reclaim.c /
+             * mr_pol_adaptive_review(): pressure first, then refault, then
+             * yield. Every one of these is a STOP; none ever widens the run.
+             * The kernel-answer handling below (EAGAIN, other errnos) keeps
+             * its existing semantics untouched, as do the scope/ownership
+             * gates above — the guard only ends a run sooner, never starts
+             * one, never enlarges a request. */
+            if (config->psi_stop_centi > 0 && psi_now >= config->psi_stop_centi) {
+                stopped = 1;
+                stop_reason = MR_BAL_EXEC_STOP_STALL;
+                break;
+            }
+            if (config->refault_limit_bytes > 0 && refault_delta >= 0 &&
+                (uint64_t)refault_delta > config->refault_limit_bytes) {
+                stopped = 1;
+                stop_reason = MR_BAL_EXEC_STOP_REFAULT;
+                break;
+            }
+            if (config->min_yield_centi > 0 && yield_centi >= 0 &&
+                (uint64_t)yield_centi < (uint64_t)config->min_yield_centi) {
+                stopped = 1;
+                stop_reason = MR_BAL_EXEC_STOP_LOW_YIELD;
                 break;
             }
             continue;
@@ -672,6 +724,8 @@ const char *mr_bal_exec_stop_name(int64_t stop)
     case MR_BAL_EXEC_STOP_STALL: return "stall";
     case MR_BAL_EXEC_STOP_ERROR: return "error";
     case MR_BAL_EXEC_STOP_BUDGET_MET: return "budget_met";
+    case MR_BAL_EXEC_STOP_REFAULT: return "refault";
+    case MR_BAL_EXEC_STOP_LOW_YIELD: return "low_yield";
     default: return "invalid";
     }
 }

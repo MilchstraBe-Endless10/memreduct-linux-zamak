@@ -45,8 +45,20 @@ enum mr_bal_exec_stop {
     MR_BAL_EXEC_STOP_NO_COLD_PAGES = 1,
     MR_BAL_EXEC_STOP_STALL = 2,
     MR_BAL_EXEC_STOP_ERROR = 3,
-    MR_BAL_EXEC_STOP_BUDGET_MET = 4
+    MR_BAL_EXEC_STOP_BUDGET_MET = 4,
+    /* D2 three-signal guard, appended (the GUI maps stops by name, never by
+     * number). These fire AFTER a batch: the machine's answer to the work we
+     * just did, not a prediction about the next write. */
+    MR_BAL_EXEC_STOP_REFAULT = 5,
+    MR_BAL_EXEC_STOP_LOW_YIELD = 6
 };
+
+/* D2-validated guard defaults (docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md
+ * section 2). The bridge installs these when it builds the config; 0 in a
+ * caller-built config keeps a signal off. In the header because the bridge
+ * and the executor are separate translation units. */
+#define MR_BAL_EXEC_REFAULT_LIMIT_BYTES (32ull * 1024ull * 1024ull)
+#define MR_BAL_EXEC_MIN_YIELD_CENTI 2000u
 
 struct mr_bal_exec_config {
     uint64_t budget_bytes;
@@ -62,6 +74,24 @@ struct mr_bal_exec_config {
      * is the ADR-0009 number: the gain from a reclaim collapses within a
      * minute, so anything shorter is still inside the spike. */
     int64_t settle_ms;
+    /* ---- D2 three-signal guard (appended; callers that memset(0) keep the
+     * pre-guard behaviour exactly, because 0 disables a signal rather than
+     * arming it) ----
+     *
+     * Parameters validated by the D2 A/B experiments
+     * (docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md section 2): ① PSI some
+     * absolute ceiling 10% = 1000 centi (already carried by psi_stop_centi,
+     * checked after every batch as well as before), ② per-batch
+     * workingset_refault/pgrefault delta over 32 MiB means the pages we just
+     * dropped are coming straight back, ③ a batch that moved less than 20%
+     * of what it requested has no marginal benefit — continuing would only
+     * generate EAGAINs and pressure.
+     *
+     * 0 disables a signal; a disabled signal is a documented gap, never a
+     * passed check. Neither value changes what this layer is ALLOWED to
+     * reclaim: the scope/ownership/caps gates are untouched. */
+    uint64_t refault_limit_bytes;
+    uint32_t min_yield_centi;
 };
 
 struct mr_bal_exec_result {
@@ -115,6 +145,19 @@ struct mr_bal_exec_result {
     int64_t psi_after_centi;
     int64_t psi_peak_centi;
     int64_t settle_ms;
+    /* ---- D2 guard transcript (appended; what the guard SAW, separate from
+     * what it DECIDED — the stop_reason above names the decision) ----
+     * Unmeasured is -1, never 0, like every other field here. */
+    /* workingset_refault/pgrefault delta of the most recent batch, in bytes.
+     * -1 when the kernel does not expose a refault counter for the scope
+     * (refault unmonitored, never "no refault"). */
+    int64_t guard_refault_delta_bytes;
+    /* Sum of the per-batch refault deltas over the whole run, or -1 when
+     * unmonitored. */
+    int64_t guard_refault_total_bytes;
+    /* What the most recent batch moved, as a share of what it requested, in
+     * hundredths of a percent. -1 when no batch completed to measure. */
+    int64_t guard_yield_centi;
 };
 
 /* Open one app scope directory read-only. Returns a directory fd, or -1 with

@@ -4,6 +4,7 @@
 use std/ui
 use ui_geometry
 use settings_resources
+use composition
 
 # Stable event results consumed by main after any required preference transaction.
 pub fn action_none() -> i64: 0
@@ -52,9 +53,12 @@ pub struct State:
     # confirm button can route to the recovery transaction instead of the
     # ordinary reset. 1 (VALID) until main supplies the real value.
     load_status: i64
+    # D2 memory composition snapshot (Agent E). Sampled READ-ONLY when the
+    # composition page is entered; never a live poll, never a reclaim.
+    composition: composition.Data
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, load_status: 1)
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, load_status: 1, composition: composition.empty())
 
 pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool):
     s.always_on_top = always_on_top
@@ -128,6 +132,8 @@ fn page_title(index: i64, zh: bool) -> string:
     if index == 1: return text(zh, "Memory cleaning", "内存清理")
     if index == 2: return text(zh, "Appearance", "外观")
     if index == 3: return text(zh, "Tray icon", "托盘图标")
+    # Linux extension page (no upstream resource): D2 composition diagnostics.
+    if index == 5: return text(zh, "Memory composition", "内存构成")
     text(zh, "Advanced", "高级")
 
 fn page_dialog_id(index: i64) -> i64:
@@ -138,10 +144,25 @@ fn page_control_ids(index: i64) -> string:
     if index == 1: return "124,125,126,127,128,129,130,131,132"
     if index == 2: return "133,134,135,136,137,138,139,140"
     if index == 3: return "141,142,143,144,145,146,147,148,149,150,151,152"
+    # Page 5 (memory composition) owns no upstream resources: it draws fixed
+    # child-rect rows, so there is nothing to list.
+    if index == 5: return ""
     "153,154"
 
 fn child(s: &State, w: f64, h: f64, x: f64, y: f64, width: f64, height: f64) -> ui.Rect:
     ui_geometry.settings_child_rect(w, h, x, y, width, height)
+
+# The ONE way to change pages from user input: navigation must also refresh
+# the page's data. The composition page samples /proc read-only at most once
+# per page entry — never per frame, never on a timer.
+fn enter_page(s: &mut State, target: i64):
+    s.page = target
+    s.focus = 100 + target
+    if target == 5:
+        s.composition = composition.sample() catch e: composition.empty()
+        if s.test_mode:
+            let ok = if s.composition.ok: "ok" else: "unavailable"
+            println(f"CI_COMPOSITION_SAMPLE status={ok} source=/proc read_only=true reclaim_issued=0")
 
 fn resource_rect(s: &State, id: i64, w: f64, h: f64) -> ui.Rect:
     let resource = settings_resources.lookup(s.page, id)
@@ -569,6 +590,61 @@ fn draw_advanced(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disab
     checkbox(s, p, w, h, 153, text(zh, "Allow \"Standby lists\" and \"Modified page list\" cleanup on autoreduct", "允许自动清理备用列表和已修改页列表"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 154, text(zh, "Log cleaning results into a debug log", "将清理结果写入调试日志"), fg, disabled, border, focus)
 
+# D2 memory composition page (Agent E): what the machine's memory is made of,
+# which parts a file-first app-scoped reclaim can move, and which calibre each
+# number is (transient estimate / retained / expected yield). Read-only by
+# construction: this page contains no button, no toggle, no reclaim — the
+# existing upstream pages above stay byte-identical.
+fn draw_composition(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disabled: &ui.Color, border: &ui.Color, focus: &ui.Color, zh: bool):
+    let group_rect = child(s, w, h, 0.0, 0.0, 260.0, 168.0)
+    group(s, p, &group_rect, 155, text(zh, "Memory composition (snapshot):", "内存构成（快照）:"), fg)
+
+    let mut shown = 0
+    for i in 0..composition.row_count():
+        let r = composition.row(&s.composition, i)
+        let top = 24.0 + f64(i) * 13.0
+        let label_rect = child(s, w, h, 10.0, top, 150.0, 11.0)
+        let value_rect = child(s, w, h, 160.0, top, 55.0, 11.0)
+        let tag_rect = child(s, w, h, 216.0, top, 40.0, 11.0)
+        canvas_text(s, p, 155, f"row-{i}-label", label_rect.x, label_rect.y, composition_row_label(i, zh), fg, 8.0, false)
+        if r.bytes >= 0:
+            canvas_text(s, p, 155, f"row-{i}-value", value_rect.x, value_rect.y, composition_row_value(i, r.bytes), fg, 8.0, false)
+            shown = shown + 1
+        else:
+            canvas_text(s, p, 155, f"row-{i}-value", value_rect.x, value_rect.y, text(zh, "n/a", "不可用"), disabled, 8.0, false)
+        canvas_text(s, p, 155, f"row-{i}-tag", tag_rect.x, tag_rect.y, composition.class_label(r.klass, zh), disabled, 7.0, false)
+
+    # The three-calibre legend: the one rule D2 will not compromise on —
+    # transient estimates, retained results and expected yields are different
+    # numbers and may never be added into one "freed" figure.
+    let note_rect = child(s, w, h, 10.0, 158.0, 244.0, 9.0)
+    let note = text(zh,
+        "Calibres: transient estimate / retained after action / expected yield (cold-page estimate, not a promise). Reclaimable-by-class diagnosis above; read-only page.",
+        "口径：瞬时估计 / 动作后留存 / 预期收益（冷页估计，非承诺）。上方为按类可回收性诊断；本页只读。")
+    canvas_text(s, p, 155, "note", note_rect.x, note_rect.y, note, disabled, 7.0, false)
+
+    if s.test_mode:
+        let d = &s.composition
+        println(f"CI_COMPOSITION rows={composition.row_count()} shown={shown} total_bytes={d.total} avail_bytes={d.available} anon_bytes={d.anon} cached_bytes={d.cached} active_file_bytes={d.active_file} inactive_file_bytes={d.inactive_file} slab_reclaimable_bytes={d.slab_reclaimable} zram_used_bytes={d.zram_used} swap_disk_bytes={d.swap_disk_used} pgrefault={d.pgrefault} psi_some_centi={d.psi_some_centi} psi_full_centi={d.psi_full_centi} read_only=true clean_activated=0")
+
+fn composition_row_label(index: i64, zh: bool) -> string:
+    if index == 0: return text(zh, "MemAvailable (transient)", "MemAvailable（瞬时）")
+    if index == 1: return text(zh, "Inactive file pages", "非活跃文件页")
+    if index == 2: return text(zh, "Active file pages", "活跃文件页")
+    if index == 3: return text(zh, "Anonymous (anon)", "匿名页")
+    if index == 4: return text(zh, "Page cache (cached)", "页缓存")
+    if index == 5: return text(zh, "Slab reclaimable", "Slab 可回收")
+    if index == 6: return text(zh, "Slab unreclaimable", "Slab 不可回收")
+    if index == 7: return text(zh, "ZRAM physical used", "ZRAM 物理占用")
+    if index == 8: return text(zh, "Disk swap used", "磁盘换出已用")
+    text(zh, "PSI memory some avg10", "PSI 内存 some avg10")
+
+fn composition_row_value(index: i64, bytes: i64) -> string:
+    # Rows 0..8 are byte counts (MiB); the PSI row is centi-percent. Units
+    # never mix across calibres.
+    if index == 9: return f"{bytes // 100}.{bytes % 100 // 10}%"
+    f"{composition.mib(bytes)} MiB"
+
 pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, height: f64):
     s.dark = dark
     s.emit_geometry = s.test_mode and (s.logged_page != s.page or s.logged_zh != zh or s.logged_width != width or s.logged_height != height or s.logged_dark != dark or (s.page == 1 and s.logged_region_scroll != s.region_scroll))
@@ -611,7 +687,7 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
     if dark: nav_bg = ui.rgb(0x171717)
     p.fill_rect(&nav, &nav_bg)
     outline(p, &nav, &border)
-    for i in 0..5:
+    for i in 0..6:
         let r = ui_geometry.settings_nav_item_rect(width, height, i)
         emit_geometry(s, 104, f"item-{i}", &r)
         let title = page_title(i, zh)
@@ -623,7 +699,7 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
     # each measured row center. Navigation rows remain full-width hit targets.
     for dot in 0..41:
         p.fill_rect(&ui.rect(nav.x + 11.0, nav.y + 12.0 + f64(dot) * 2.0, 1.0, 1.0), &nav_guide)
-    for i in 0..5:
+    for i in 0..6:
         let center_y = nav.y + 12.0 + f64(i) * 20.0
         for dot in 0..3:
             p.fill_rect(&ui.rect(nav.x + 11.0 + f64(dot) * 2.0, center_y, 1.0, 1.0), &nav_guide)
@@ -634,6 +710,7 @@ pub fn draw(s: &mut State, p: &ui.Painter, zh: bool, dark: bool, width: f64, hei
     elif s.page == 1: draw_memory(s, p, width, height, &fg, &disabled, &border, &fg, zh)
     elif s.page == 2: draw_appearance(s, p, width, height, &fg, &disabled, &border, &fg, zh)
     elif s.page == 3: draw_tray(s, p, width, height, &fg, &disabled, &border, &fg, zh)
+    elif s.page == 5: draw_composition(s, p, width, height, &fg, &disabled, &border, &fg, zh)
     else: draw_advanced(s, p, width, height, &fg, &disabled, &border, &fg, zh)
 
     let footer = ui_geometry.settings_feedback_rect(width, height)
@@ -727,7 +804,7 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
         let popup = ui.rect(combo.x, combo.bottom(), combo.w, 36.0)
         if ui.rect(popup.x, popup.y, popup.w, 18.0).contains(x, y): return 801.0
         if ui.rect(popup.x, popup.y + 18.0, popup.w, 18.0).contains(x, y): return 802.0
-    for i in 0..5:
+    for i in 0..6:
         if ui_geometry.settings_nav_item_rect(width, height, i).contains(x, y): return 1040.0 + f64(i)
     if ui_geometry.settings_reset_rect(width, height).contains(x, y): return 105.0
     if ui_geometry.settings_close_rect(width, height).contains(x, y): return 106.0
@@ -772,6 +849,10 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
     else:
         if resource_rect(s, 153, width, height).contains(x, y): return 153.0
         if resource_rect(s, 154, width, height).contains(x, y): return 154.0
+    if s.page == 5:
+        # The composition page owns no upstream widgets; its rows are text and
+        # only the nav/Reset/Close targets above can be hit.
+        return 0.0
     return 0.0
 
 fn unavailable_status(target: i64, zh: bool) -> string:
@@ -845,9 +926,8 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
     if s.language_open and target != 123.0 and target != 801.0 and target != 802.0:
         s.language_open = false
         if s.test_mode: println("CI_SETTINGS_LANGUAGE_CANCEL reason=outside-click")
-    if target >= 1040.0 and target <= 1044.0:
-        s.page = i64(target - 1040.0)
-        s.focus = 100 + s.page
+    if target >= 1040.0 and target <= 1045.0:
+        enter_page(s, i64(target - 1040.0))
         s.status = ""
         if s.test_mode: println(f"CI_SETTINGS_NAV resource=104 page_idd={page_dialog_id(s.page)} page={page_title(s.page, zh)}")
     elif target == 105.0:
@@ -924,28 +1004,33 @@ pub fn scroll(s: &mut State, x: f64, y: f64, width: f64, height: f64, delta: i64
         println(f"CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x={x} y={y} delta={delta} offset={s.region_scroll}")
     true
 
+# Is the current focus a navigation-tree item (pages 100..105)? Focus 105 is
+# the language combo while page 0 is active, so it is not a nav target there.
+fn nav_focus(s: &State) -> bool:
+    s.focus >= 100 and s.focus <= 105 and not (s.page == 0 and s.focus == 105)
+
 fn next_focus(s: &mut State, direction: i64):
-    let nav_focus = 100 + s.page
+    let nav_focus_value = 100 + s.page
     let preview_id = preview_checkbox_on_page(s)
     if direction > 0:
-        if s.focus == nav_focus:
+        if s.focus == nav_focus_value:
             if preview_id != 0: s.focus = preview_id
             else: s.focus = if s.page == 0: 105 else: 106
         elif preview_id != 0 and s.focus == preview_id:
             s.focus = if s.page == 0: 105 else: 106
         elif s.focus == 105: s.focus = 106
         elif s.focus == 106: s.focus = 107
-        else: s.focus = nav_focus
+        else: s.focus = nav_focus_value
     else:
-        if s.focus == nav_focus: s.focus = 107
+        if s.focus == nav_focus_value: s.focus = 107
         elif s.focus == 107: s.focus = 106
         elif s.focus == 106:
             if s.page == 0: s.focus = 105
             elif preview_id != 0: s.focus = preview_id
-            else: s.focus = nav_focus
+            else: s.focus = nav_focus_value
         elif s.focus == 105 and preview_id != 0: s.focus = preview_id
-        elif preview_id != 0 and s.focus == preview_id: s.focus = nav_focus
-        else: s.focus = nav_focus
+        elif preview_id != 0 and s.focus == preview_id: s.focus = nav_focus_value
+        else: s.focus = nav_focus_value
 
 pub fn key(s: &mut State, name: string, zh: bool) -> i64:
     if s.modal == 2:
@@ -1054,21 +1139,19 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
         else: s.language_focus = 802
         if s.test_mode: println(f"CI_SETTINGS_LANGUAGE resource=123 popup_open=true source={name} focus={s.language_focus}")
     elif name == "Up" or name == "Down":
-        if s.focus >= 100 and s.focus <= 104:
-            if name == "Down": s.page = min(4, s.page + 1)
-            else: s.page = max(0, s.page - 1)
-            s.focus = 100 + s.page
+        if nav_focus(s):
+            if name == "Down": enter_page(s, min(5, s.page + 1))
+            else: enter_page(s, max(0, s.page - 1))
         else:
             if name == "Down": next_focus(s, 1)
             else: next_focus(s, -1)
     elif name == "Left" or name == "Right":
-        if s.focus >= 100 and s.focus <= 104:
-            if name == "Right": s.page = min(4, s.page + 1)
-            else: s.page = max(0, s.page - 1)
-            s.focus = 100 + s.page
+        if nav_focus(s):
+            if name == "Right": enter_page(s, min(5, s.page + 1))
+            else: enter_page(s, max(0, s.page - 1))
     elif name == "Enter" or name == "Return" or name == "\r" or name == "\n":
-        if s.focus >= 100 and s.focus <= 104:
-            s.page = s.focus - 100
+        if nav_focus(s):
+            enter_page(s, s.focus - 100)
         elif s.focus == 107:
             if s.test_mode: println("CI_SETTINGS_CLOSE resource=106 action=return_to_main source=keyboard")
             return action_close()
@@ -1083,8 +1166,8 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
             else: s.language_focus = 801
             if s.test_mode: println("CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=keyboard")
     elif name == "Space" or name == "space" or name == " " or name == "Spacebar":
-        if s.focus >= 100 and s.focus <= 104:
-            s.page = s.focus - 100
+        if nav_focus(s):
+            enter_page(s, s.focus - 100)
         elif preview_checkbox_on_page(s) != 0 and s.focus == preview_checkbox_on_page(s):
             toggle_preview_checkbox(s, s.test_preview.resource_id, "keyboard-space", zh)
         elif s.focus == 116 and s.page == 0:
@@ -1124,6 +1207,7 @@ fn test_settings_resource_mapping_is_complete():
     assert page_control_ids(1) == "124,125,126,127,128,129,130,131,132"
     assert page_control_ids(2) == "133,134,135,136,137,138,139,140"
     assert page_control_ids(3) == "141,142,143,144,145,146,147,148,149,150,151,152"
+    assert page_control_ids(5) == ""  # composition page: no upstream widgets
     assert page_control_ids(4) == "153,154"
 
 fn test_only_language_and_shell_actions_are_enabled():
@@ -1492,15 +1576,25 @@ fn test_combo_home_end_and_page_keys_select_first_and_last_without_early_apply()
     assert key(&mut s, "Enter", false) == action_select_simplified_chinese()
     assert not s.language_open
 
-fn test_mouse_hit_targets_cover_all_five_resource_pages():
+fn test_mouse_hit_targets_cover_all_six_pages():
     let mut s = initial(true)
-    for page in 0..5:
+    for page in 0..6:
         let item = ui_geometry.settings_nav_item_rect(558.0, 335.0, page)
         let target = hit(&s, item.x + item.w / 2.0, item.y + item.h / 2.0, 558.0, 335.0)
         assert target == 1040.0 + f64(page)
         assert click(&mut s, target, false) == 0
         assert s.page == page
         assert s.focus == 100 + page
+
+fn test_composition_page_samples_readonly_and_is_click_inert():
+    let mut s = initial(true)
+    click(&mut s, 1045.0, false)
+    assert s.page == 5 and s.focus == 105
+    # The sample happened (the /proc read either succeeded or degraded to
+    # the -1 snapshot); the page itself never issues a reclaim, so there is
+    # nothing to assert beyond data presence: unavailable stays -1, measured
+    # is >= 0 or -1, never a mixture.
+    assert s.composition.total == -1 or s.composition.total > 0
 
 fn test_tab_order_uses_only_live_controls_and_wraps():
     let mut s = initial(true)

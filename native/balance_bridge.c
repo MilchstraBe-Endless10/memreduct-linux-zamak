@@ -550,6 +550,17 @@ int64_t mr_bal_bridge_run(int64_t index, uint64_t budget_bytes,
     config.max_batches = max_batches == 0 ? 16u : max_batches;
     config.psi_stop_centi = psi_stop_centi;
     config.expected_uid = (uint32_t)getuid();
+    /* D2 three-signal guard, with the parameters the D2 A/B experiments
+     * validated (docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md section 2): a
+     * per-batch workingset_refault/pgrefault delta over 32 MiB stops the run
+     * (the pages we dropped are coming straight back), and a batch that moved
+     * under 20% of its request has no marginal benefit. The PSI ceiling is
+     * already carried by psi_stop_centi and is now also reviewed after every
+     * batch inside the executor. These stop the run SOONER; they never widen
+     * what the run may reclaim — the scope, ownership and caps gates above are
+     * untouched. */
+    config.refault_limit_bytes = MR_BAL_EXEC_REFAULT_LIMIT_BYTES;
+    config.min_yield_centi = MR_BAL_EXEC_MIN_YIELD_CENTI;
     /* Always take the steady-state reading. ADR-0009 measured the gain from a
      * reclaim collapsing within a minute, so reporting only the transient
      * would hand the GUI a number the user cannot spend. 30 s is the same
