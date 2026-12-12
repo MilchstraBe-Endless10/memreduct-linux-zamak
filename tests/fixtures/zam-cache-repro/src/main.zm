@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Entry point for the zam cache repro fixture. It calls two native helpers and
+# writes their results to fd 2 through mr_repro_emit, so a test can observe
+# WHICH b.c implementation ended up linked into the binary.
+extern fn mr_repro_f() -> i64
+extern fn mr_repro_c() -> i64
+extern fn mr_repro_emit(v: i64) -> i64
+fn main():
+    mr_repro_emit(mr_repro_f())
+    mr_repro_emit(mr_repro_c())
