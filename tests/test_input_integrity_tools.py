@@ -80,13 +80,20 @@ class EngineSelfTestTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("selftest PASS", result.stdout)
 
-    def _load_selftest_report(self, artifact_dir):
+    def _load_selftest_report(self, artifact_dir, lane):
+        """Generate the self-test report in place instead of relying on a
+        checked-in generated file: CI checkouts never contain artifacts/."""
         report = REPO / "artifacts" / artifact_dir / "selftest-report.json"
+        if not report.exists():
+            env = dict(os.environ)
+            env["ARTIFACT_DIR"] = str(REPO / "artifacts" / artifact_dir)
+            result = run([str(lane), "--self-test"], env=env, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(report.exists(), f"missing {report}")
         return json.loads(report.read_text()), report
 
     def test_selftest_report_json_contract(self):
-        data, path = self._load_selftest_report("input-integrity-hyprland")
+        data, path = self._load_selftest_report("input-integrity-hyprland", HYPR_LANE)
         self.assertEqual(data["totals"]["sent"], 6)
         self.assertEqual(data["totals"]["lost"], 1)
         self.assertEqual(data["totals"]["arrived_after_resend"], 1)
@@ -97,9 +104,9 @@ class EngineSelfTestTests(unittest.TestCase):
         self.assertIn("loss_rate", data["totals"])
 
     def test_selftest_report_backend_is_labelled_not_real_hyprland(self):
-        data, _ = self._load_selftest_report("input-integrity-hyprland")
+        data, _ = self._load_selftest_report("input-integrity-hyprland", HYPR_LANE)
         self.assertEqual(data["backend"], "selftest")
-        data_x, _ = self._load_selftest_report("input-integrity-xvfb")
+        data_x, _ = self._load_selftest_report("input-integrity-xvfb", XVFB_LANE)
         self.assertEqual(data_x["backend"], "selftest")
 
 
