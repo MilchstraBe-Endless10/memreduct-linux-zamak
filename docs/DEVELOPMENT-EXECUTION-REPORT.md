@@ -153,3 +153,27 @@
 5. balance_exec.c 三信号守卫 GUI 执行链接线
 6. 空闲时段 D2 复测 + 真实桌面应用延迟探针授权
 7. 本报告 PR（#25）自身合并
+
+---
+
+# 第三轮（2026-12-12）：执行链接线与车道补全
+
+## E 线（PR #30）：执行链三信号守卫 + 构成诊断面板
+
+- **分支**：`dev/e-executor-guard` @ `71fff06`（agent 在途工作由 coordinator 完成 133/0 测试与构建验证后收尾）
+- **交付**：balance_exec 执行链接入 D2 三信号守卫（PSI some/full 阈值、refault 增量上限 32 MiB、批次产出率下限 20%——D2 实测参数），触发即以命名原因停止（STOP_REFAULT/STOP_LOW_YIELD，GUI 按名映射）；**授权语义零改动**（scope/clean 门禁原样）。构成诊断面板（src/composition.zm + settings_ui 集成）：anon/file/active-inactive/slab 细分/ZRAM/swap/MemAvailable/PSI + 可回收性诊断，瞬时/留存/收益三口径分开。
+- **验证**：zam test 133/0、全量 discover OK、CI 9/9 绿（含 p2e 与 zam-cache 车道）。
+
+## F 线（PR #31）：P2C 设置窗车道 CI 登记
+
+- **分支**：`dev/f-p2c-lane` @ `cbc216a`
+- **交付**：`p2c-settings-xvfb.sh`（此前从未入 CI）登记为 `p2c-settings` job；设置窗关闭从 xdotool kill 改为 wmctrl EWMH `_NET_CLOSE_WINDOW`（与合成器同协议，对症 10s 关闭 flake）；checkbox-136 hover 位置改为**有界纵扫发现**（字体/CSD 头栏几何在 CI 与本地不同，固定坐标会脱靶）。
+- **调试轮**：①依赖检查出的 selftest 报告缺失→测试就地生成；②14 分钟软渲染超时→放宽至 34/40。
+- **验证**：CI 10/10 绿（含新 p2c 车道）。本地车道 NOT RUN（本机无 wmctrl 且无 root 安装授权）。
+
+## 状态
+
+| PR | CI | 待批准 |
+|---|---|---|
+| #30 执行链守卫+构成面板 | 9/9 绿 | 转 Ready/合并 |
+| #31 P2C 车道登记 | 10/10 绿 | 转 Ready/合并 |
