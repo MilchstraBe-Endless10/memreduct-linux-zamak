@@ -207,3 +207,10 @@
 
 - 新增 40 个分析 fixture 测试；全量 discover **782 OK**（skipped=6, expected failures=1）
 - Draft PR #32，CI 9/9 绿
+
+## 第四轮收官
+
+- **#32 已合并**（`c36aabf`），main = `c36aabf`，合并后 build-and-test 4/4 绿。
+- 非空闲环境测量方法论进入仓库主干：后续一切回收实验以交织配对/自相对
+  指标/受控压力档位为默认方法；B 守卫接线时改用 cgroup 局部 PSI 或绝对
+  阈值（机制层待办，见 docs/D2-LOADROBUST-RETEST.md §5）。
