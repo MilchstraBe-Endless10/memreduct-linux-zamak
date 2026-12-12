@@ -2,6 +2,33 @@
 
 当前阶段的短期工作记录。
 
+## 2026-12-12 第二轮 Agent Team（PRs #26–#29 全绿，#25 报告已更新）
+
+- **D 线（PR #26，最重要产品交付）**：内存构成诊断模块（指标不可互换注释
+  +单测）+ 真实 A/B 实验（自建 cgroup+自建负载+对照组）：内核超收（请求
+  256 MiB → 清空整个 file LRU 487 MiB）、留存≈0（30s 回填）、refault 成本
+  +106 MiB、前台延迟中性。策略结论：File-first 主路径（8 批 vs 27 批）+
+  PSI/refault/产出率三信号守卫；GUI 仅对 inactive_file 高占比 scope 提供
+  冷缓存回收；瞬时/留存/收益三分开报。全量 708 OK。
+- **A 线（PR #27）**：#21 清洁重建（堆叠于 #24 accd575）；恢复事务+Reset
+  模态接线+失败保留原文件+分类原因文案+未来 schema 专门二次确认
+  （CI_RECOVER_SECOND_CONFIRMED）；Xvfb+Hyprland 两测试脚本；ADR 保持
+  PROPOSED；默认语言保持 OPEN。
+- **B 线（PR #29，f14f994）**：ydotool 层级归因修正——client→daemon→
+  uinput→kernel evdev 全通，失效在合成器层：用户自己的
+  virt-input-guard.lua 禁用 ydotoold 虚拟设备（DECISION_REQUIRED）；
+  wtype Tab 丢失是通道特异性（wtype 0/8 vs XTEST 6/6）。完整性工具链
+  （对账引擎+resend≤1）+真机/Xvfb 双车道+12 测试。coordinator 修复
+  selftest 测试依赖未提交 artifact 问题（f14f994）；Weston apt 403 flake
+  重跑转绿。
+- **C 线（PR #28）**：zam 0.2.0 缓存键=仅顶层 .c 内容哈希坐实（最小复现
+  +静默陈旧/链接失败/输出名不敏感三现象）；绕过 scripts/zam-build.sh
+  （cc -MM 闭包指纹）；上游报告文本备好（提交需批准）；新增
+  zam-cache-regression CI job；全量 675 OK。
+- **待决清单**：合并顺序 #24→#27→#26→#28→#29→#25（全部需批准）；
+  ADR-0004 签署；默认语言；ydotoold 守卫放行；上游 issue 提交；
+  balance_exec 三信号接线；空闲时段 D 复测；真实桌面延迟探针授权。
+
 ## 2026-12-12 Agent Team 四线研发执行（PRs #21–#25 全部 Draft）
 
 - **A 线（PR #24，9/9 CI 绿，真机验收）**：Return/Tab/Space 键注入根因修复。
