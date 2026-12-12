@@ -259,3 +259,10 @@
 - main = 88ba74c。剩余 Draft：#26/#28/#29（修复复审）、#25（报告最后合并）。
 - 待决：关闭 #21；ADR-0004 签署；默认语言；ydotoold 守卫；上游 issue；
   balance_exec 三信号接线；#26/#28/#29 复审后按序合并。
+- **第二轮合并完成（2026-12-12）**：#21 关闭（被 #27 取代）；#26（ab0ca9a）、
+  #28（67d2167）、#29（73d592c）经修复复审后全部合并；main 合并后
+  build-and-test 3/3（linux/zam-cache-regression/p2e）+ input-integrity 全绿。
+  main 终态 73d592c。复审要点：#26 危险原语扫描零命中；#28 test.yml 双车道
+  保留合并（yaml 验证）；#29 遇 GitHub PR head 缓存卡住（空提交强制同步解决）。
+  #25 报告分支 fa90c36（合并记录节）待最后合并。剩余产品事项：ADR-0004
+  签署、默认语言、ydotoold 守卫、上游 issue、balance_exec 接线。
