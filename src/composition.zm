@@ -1,0 +1,318 @@
+# D2 memory composition diagnostics for the GUI (read-only).
+#
+# The GUI counterpart of scripts/mem_composition.py: it shows what the machine's
+# memory is MADE of and which parts a swappiness=0 file-first, app-scoped
+# memory.reclaim can and cannot move — instead of one meaningless "freed GB"
+# number. Every parser here is a pure function of text, mirroring the Python
+# module's parsers so the two can be diffed; only sample() touches the live
+# system, and it only ever opens files O_RDONLY.
+#
+# ---- the three calibres the panel must never blur (D2) --------------------
+#
+#   瞬时 / transient   an estimate that moves on its own (MemAvailable).
+#   留存 / retained    what is left after an action (a run's settled gain —
+#                      shown by the balanced-clean result, not here).
+#   预期收益 / expected what a run may plausibly take (inactive file pages —
+#                      an estimate of coldness, never a promise).
+#
+# A composition snapshot is context, not a result: it contains no "freed"
+# number, and no field of it may be presented as one.
+use std/fs
+use std/string
+
+# Reclaimability classes, matching scripts/mem_composition.py's scales.
+pub fn class_safe() -> i64: 0        # safe_file_first
+pub fn class_partial() -> i64: 1     # partial_risk
+pub fn class_cost() -> i64: 2        # cost_not_benefit
+pub fn class_not() -> i64: 3         # not_reclaimable
+
+pub struct Data:
+    # All byte fields are -1 when the source is unreadable: "not measured"
+    # is a real answer and must never be merged into 0.
+    total: i64
+    available: i64
+    anon: i64
+    cached: i64
+    active_file: i64
+    inactive_file: i64
+    slab_reclaimable: i64
+    slab_unreclaimable: i64
+    pagetables: i64
+    # /proc/vmstat pgrefault, cumulative page count (not bytes), -1 unknown.
+    pgrefault: i64
+    # PSI memory some/full avg10, hundredths of a percent, -1 unknown.
+    psi_some_centi: i64
+    psi_full_centi: i64
+    # zram0 mm_stat mem_used_total, bytes: physical RAM spent holding
+    # compressed swap. A cost accounting, never a release.
+    zram_used: i64
+    # /proc/swaps rows of type partition/file, Used summed (bytes).
+    swap_disk_used: i64
+    # 1 when /proc/meminfo itself was readable; the panel needs this to
+    # decide whether it can show anything at all.
+    ok: bool
+
+pub fn empty() -> Data:
+    Data(total: -1, available: -1, anon: -1, cached: -1,
+         active_file: -1, inactive_file: -1,
+         slab_reclaimable: -1, slab_unreclaimable: -1, pagetables: -1,
+         pgrefault: -1, psi_some_centi: -1, psi_full_centi: -1,
+         zram_used: -1, swap_disk_used: -1, ok: false)
+
+fn optional_kib(text: &string, key: &string) -> i64:
+    # /proc/meminfo field in bytes; -1 when absent or malformed. Missing is
+    # different from zero, so optional fields do NOT default to 0.
+    for line in text.lines():
+        let parts = line.split(":")
+        if len(parts) < 2: continue
+        if parts[0] != key: continue
+        let fields = parts[1].words()
+        if len(fields) < 2: return -1
+        if fields[1] != "kB": return -1
+        let value = string.parse_i64(fields[0]) catch e: return -1
+        if value < 0: return -1
+        return value * 1024
+    -1
+
+fn optional_kib_any(text: &string, key: &string) -> i64:
+    # Split-listing fields have TWO spellings across kernels/tools: the real
+    # /proc/meminfo form "Active(file)" and the documentation form
+    # "Active_file" (scripts/mem_composition.py's accepted list). Accept both;
+    # never guess which one a future kernel picked.
+    let open_at = key.find("_")
+    if open_at < 0: return optional_kib(text, key)
+    let head = key.slice(0, open_at)
+    let tail = key.slice(open_at + 1, len(key))
+    let paren = head + "(" + tail + ")"
+    let direct = optional_kib(text, key)
+    if direct >= 0: return direct
+    optional_kib(text, paren)
+
+fn vmstat_pages(text: &string, key: &string) -> i64:
+    # /proc/vmstat counter, pages; -1 when absent.
+    for line in text.lines():
+        let fields = line.words()
+        if len(fields) < 2: continue
+        if fields[0] != key: continue
+        let value = string.parse_i64(fields[1]) catch e: return -1
+        if value < 0: return -1
+        return value
+    -1
+
+fn vmstat_pages_any(text: &string, primary: &string, fallback: &string) -> i64:
+    # Refault evidence has two names: per-cgroup-series "pgrefault" and the
+    # machine-wide "workingset_refault". Some kernels ship one, some the
+    # other, some neither — absent is -1, never zero.
+    let direct = vmstat_pages(text, primary)
+    if direct >= 0: return direct
+    vmstat_pages(text, fallback)
+
+fn psi_centi(text: &string, row: &string) -> i64:
+    # One line ("some"/"full") of /proc/pressure/memory, avg10 in centi-percent.
+    for line in text.lines():
+        let parts = line.words()
+        if len(parts) < 2: continue
+        if parts[0] != row: continue
+        for field in parts:
+            let kv = field.split("=")
+            if len(kv) != 2: continue
+            if kv[0] != "avg10": continue
+            let halves = kv[1].split(".")
+            if len(halves) != 2: return -1
+            let whole = string.parse_i64(halves[0]) catch e: return -1
+            let mut frac = halves[1]
+            if len(frac) == 0: return -1
+            if len(frac) == 1: frac = frac + "0"
+            if len(frac) > 2: frac = f"{frac[0]}{frac[1]}"
+            let digits = string.parse_i64(frac) catch e: return -1
+            if whole < 0: return -1
+            return whole * 100 + digits
+    -1
+
+fn mm_stat_used(text: &string) -> i64:
+    # zram mm_stat column 3 (mem_used_total), bytes; -1 when absent.
+    let fields = text.words()
+    if len(fields) < 3: return -1
+    string.parse_i64(fields[2]) catch e: return -1
+
+fn swaps_disk_used(text: &string) -> i64:
+    # /proc/swaps: header line, then "path type size used priority".
+    # Only partition/file rows count, and zram devices are EXCLUDED: their
+    # pages are already accounted from mm_stat (zram_used), and adding both
+    # would double-count the same compressed pages.
+    let mut total = 0
+    let mut first = true
+    for line in text.lines():
+        if first:
+            first = false
+            continue
+        let fields = line.words()
+        if len(fields) < 5: continue
+        if fields[1] != "partition" and fields[1] != "file": continue
+        if fields[0].starts_with("/dev/zram"): continue
+        let used = string.parse_i64(fields[3]) catch e: continue
+        if used > 0: total = total + used * 1024
+    total
+
+pub fn parse(meminfo: &string, vmstat: &string, pressure: &string,
+             mm_stat: &string, swaps: &string) -> Data:
+    let mut data = empty()
+    data.total = optional_kib(meminfo, "MemTotal")
+    data.available = optional_kib(meminfo, "MemAvailable")
+    data.anon = optional_kib(meminfo, "AnonPages")
+    data.cached = optional_kib(meminfo, "Cached")
+    data.active_file = optional_kib_any(meminfo, "Active_file")
+    data.inactive_file = optional_kib_any(meminfo, "Inactive_file")
+    data.slab_reclaimable = optional_kib(meminfo, "SReclaimable")
+    data.slab_unreclaimable = optional_kib(meminfo, "SUnreclaim")
+    data.pagetables = optional_kib(meminfo, "PageTables")
+    data.pgrefault = vmstat_pages_any(vmstat, "pgrefault", "workingset_refault")
+    data.psi_some_centi = psi_centi(pressure, "some")
+    data.psi_full_centi = psi_centi(pressure, "full")
+    data.zram_used = mm_stat_used(mm_stat)
+    data.swap_disk_used = swaps_disk_used(swaps)
+    data.ok = data.total > 0 and data.available >= 0
+    data
+
+# The live snapshot, read-only. Failure of individual sources degrades that
+# field to -1; only a dead meminfo fails the snapshot, because the panel
+# cannot render composition without it.
+pub fn sample() -> Data!string:
+    let meminfo = fs.read("/proc/meminfo")?
+    let vmstat = fs.read("/proc/vmstat") catch e: ""
+    let pressure = fs.read("/proc/pressure/memory") catch e: ""
+    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    let swaps = fs.read("/proc/swaps") catch e: ""
+    parse(&meminfo, &vmstat, &pressure, &mm_stat, &swaps)
+
+# ---- panel rows -----------------------------------------------------------
+#
+# A fixed row table addressed by index, so the GUI and the CI marker can never
+# disagree about what is on screen. Row order is stable; appending is allowed,
+# reordering is not.
+
+pub fn row_count() -> i64: 10
+
+pub struct Row:
+    key: string
+    bytes: i64          # -1 = source unavailable
+    klass: i64          # class_safe / class_partial / class_cost / class_not
+
+pub fn row(data: &Data, index: i64) -> Row:
+    if index == 0: return Row(key: "mem_available", bytes: data.available,
+        klass: class_not())
+    if index == 1: return Row(key: "inactive_file", bytes: data.inactive_file,
+        klass: class_safe())
+    if index == 2: return Row(key: "active_file", bytes: data.active_file,
+        klass: class_partial())
+    if index == 3: return Row(key: "anon", bytes: data.anon,
+        klass: class_cost())
+    if index == 4: return Row(key: "cached", bytes: data.cached,
+        klass: class_partial())
+    if index == 5: return Row(key: "slab_reclaimable", bytes: data.slab_reclaimable,
+        klass: class_not())
+    if index == 6: return Row(key: "slab_unreclaimable", bytes: data.slab_unreclaimable,
+        klass: class_not())
+    if index == 7: return Row(key: "zram_used", bytes: data.zram_used,
+        klass: class_cost())
+    if index == 8: return Row(key: "swap_disk_used", bytes: data.swap_disk_used,
+        klass: class_cost())
+    Row(key: "psi_some_centi", bytes: data.psi_some_centi, klass: class_not())
+
+# One-line "why" per row class, shown on the panel next to the number.
+pub fn class_label(klass: i64, zh: bool) -> string:
+    if klass == class_safe(): return if zh: "可安全回收" else: "safe to reclaim"
+    if klass == class_partial(): return if zh: "有 refault 风险" else: "refault risk"
+    if klass == class_cost(): return if zh: "仅为成本" else: "cost, not benefit"
+    if zh: "不可回收" else: "not reclaimable"
+
+# Stable per-row reason text (the D2 diagnosis reasons, shortened for the
+# panel). The full text lives in scripts/mem_composition.py.
+pub fn row_reason(index: i64, zh: bool) -> string:
+    if index == 0: return if zh: "内核对可用内存的估计（瞬时口径，会自行变动，不是页堆）" else: "kernel estimate (transient calibre; drifts on its own)"
+    if index == 1: return if zh: "冷页的最佳可用估计，file-first 回收的主目标" else: "best cold-page estimate; file-first reclaim's target"
+    if index == 2: return if zh: "可能正在使用；回收可能强制 refault" else: "likely in use; reclaim may force refaults"
+    if index == 3: return if zh: "swappiness=0 按设计不碰；只能换出（zram/swap）" else: "untouched by swappiness=0; only swap-out moves it"
+    if index == 4: return if zh: "整机页缓存（上下文）；本产品只按应用 scope 回收" else: "machine-wide cache (context); this product reclaims per app scope"
+    if index == 5: return if zh: "回收需全局 drop_caches，本产品拒绝" else: "needs global drop_caches, which this product refuses"
+    if index == 6: return if zh: "内核对象内存；无用户态安全回收手段" else: "kernel memory; no safe userspace reclaim"
+    if index == 7: return if zh: "物理内存中被压缩占用的换出页（成本口径）" else: "physical RAM holding compressed swap (cost calibre)"
+    if index == 8: return if zh: "磁盘换出页；读回即用户可感的 I/O" else: "pages on disk swap; reading back costs I/O"
+    if zh: "压力信号（体验口径），不是内存量" else: "pressure signal (experience calibre), not a memory amount"
+
+pub fn mib(bytes: i64) -> i64:
+    if bytes < 0: return -1
+    bytes // (1024 * 1024)
+
+# ---- tests (zam test .) ---------------------------------------------------
+
+fn test_parse_meminfo_fields() -> !string:
+    let line1 = "MemTotal:      16384000 kB\n"
+    let line2 = "MemAvailable:  8192000 kB\n"
+    let line3 = "AnonPages:     4194304 kB\n"
+    let line4 = "Cached:        2097152 kB\n"
+    let line5 = "Active_file:    524288 kB\n"
+    let line6 = "Inactive_file: 1048576 kB\n"
+    let line7 = "SReclaimable:   262144 kB\n"
+    let line8 = "SUnreclaim:     131072 kB\n"
+    let line9 = "PageTables:      65536 kB\n"
+    let meminfo = line1 + line2 + line3 + line4 + line5 + line6 + line7 + line8 + line9
+    let data = parse(&meminfo, "", "", "", "")
+    assert data.ok
+    assert data.total == 16384000 * 1024
+    assert data.available == 8192000 * 1024
+    assert data.anon == 4194304 * 1024
+    assert data.inactive_file == 1048576 * 1024
+    assert data.slab_unreclaimable == 131072 * 1024
+    assert data.pagetables == 65536 * 1024
+    # Sources that were not provided degrade to -1, never 0.
+    assert data.pgrefault == -1
+    assert data.psi_some_centi == -1
+    assert data.zram_used == -1
+    assert data.swap_disk_used == 0
+
+fn test_missing_optional_fields_are_minus_one() -> !string:
+    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "")
+    assert data.ok
+    assert data.anon == -1
+    assert data.active_file == -1
+
+fn test_bad_unit_is_not_measured() -> !string:
+    let data = parse("MemTotal: 16 MB\nMemAvailable: 8 kB\n", "", "", "", "")
+    assert not data.ok
+    assert data.total == -1
+
+fn test_pressure_parses_some_and_full() -> !string:
+    let line1 = "some avg10=5.72 avg60=3.14 avg300=1.00 total=123456789\n"
+    let line2 = "full avg10=0.50 avg60=0.25 avg300=0.10 total=12345\n"
+    let pressure = line1 + line2
+    assert psi_centi(&pressure, "some") == 572
+    assert psi_centi(&pressure, "full") == 50
+
+fn test_vmstat_pages() -> !string:
+    let vmstat = "pgfault 100\npgrefault 4321\npgactivate 10\n"
+    assert vmstat_pages(&vmstat, "pgrefault") == 4321
+    assert vmstat_pages(&vmstat, "pgmajfault") == -1
+
+fn test_mm_stat_and_swaps() -> !string:
+    assert mm_stat_used("  98304  61440  48664  65536  0  0  0\n") == 48664
+    let header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+    let zram_row = "/dev/zram0                       partition\t8388608\t\t48664\t\t  100\n"
+    let file_row = "/swapfile                        file\t\t2097152\t\t10240\t\t  -2\n"
+    let swaps = header + zram_row + file_row
+    assert swaps_disk_used(&swaps) == 10240 * 1024
+
+fn test_rows_are_stable_and_classified() -> !string:
+    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "")
+    assert row_count() == 10
+    assert row(&data, 0).key == "mem_available"
+    assert row(&data, 1).klass == class_safe()
+    assert row(&data, 2).klass == class_partial()
+    assert row(&data, 3).klass == class_cost()
+    assert row(&data, 5).klass == class_not()
+    assert row(&data, 9).key == "psi_some_centi"
+
+fn test_mib_is_bytes_based_and_honest_about_minus_one():
+    assert mib(-1) == -1
+    assert mib(0) == 0
+    assert mib(3 * 1024 * 1024) == 3

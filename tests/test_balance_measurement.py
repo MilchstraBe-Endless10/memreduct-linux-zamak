@@ -57,6 +57,9 @@ class ExecConfig(ctypes.Structure):
         ("psi_stop_centi", ctypes.c_uint32),
         ("expected_uid", ctypes.c_uint32),
         ("settle_ms", ctypes.c_int64),
+        # D2 three-signal guard (appended; 0 disables a signal).
+        ("refault_limit_bytes", ctypes.c_uint64),
+        ("min_yield_centi", ctypes.c_uint32),
     ]
 
 
@@ -89,6 +92,10 @@ class ExecResult(ctypes.Structure):
         ("psi_after_centi", ctypes.c_int64),
         ("psi_peak_centi", ctypes.c_int64),
         ("settle_ms", ctypes.c_int64),
+        # D2 guard transcript (appended).
+        ("guard_refault_delta_bytes", ctypes.c_int64),
+        ("guard_refault_total_bytes", ctypes.c_int64),
+        ("guard_yield_centi", ctypes.c_int64),
     ]
 
 

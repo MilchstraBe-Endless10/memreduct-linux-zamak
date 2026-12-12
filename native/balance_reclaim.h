@@ -229,4 +229,12 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
 typedef uint32_t (*mr_bal_psi_reader)(void);
 void mr_bal_test_set_psi_reader(mr_bal_psi_reader reader);
 
+/* The machine's PSI memory some-rate (avg10), in hundredths of a percent.
+ * One exported source for both backends: balance_exec.c's between-batch guard
+ * and this file's adaptive run must read pressure the same way, or a test
+ * fixture could show one layer a calm machine and the other a busy one.
+ * Returns 0 when /proc/pressure/memory is unreadable — "no pressure
+ * observed", the same honest degradation the readers already had. */
+uint32_t mr_bal_psi_some_centi(void);
+
 #endif /* MEMREDUCT_BALANCE_RECLAIM_H */
