@@ -129,3 +129,27 @@
 **建议合并顺序**：#24 → #27（含 #21 内容，合并后关 #21）→ #26 → #28 → #29 → #25（报告最后）。全部合并需用户批准。
 
 **跨轮累计待决**：① ADR-0004 签署；② 默认语言 en+light vs zh-CN+light；③ ydotoold 守卫放行；④ 上游 Zamak issue 提交；⑤ balance_exec 三信号守卫接线；⑥ 空闲时段 D 线复测；⑦ 真实桌面应用延迟探针授权。
+
+---
+
+# 合并记录（2026-12-12，用户逐项授权）
+
+| PR | 内容 | 合并提交 | main CI |
+|---|---|---|---|
+| #24 | Return/Tab/Space 键桥修复 | `bef1b09` | 2/2 绿 |
+| #27 | P3A 恢复入口（#21 的干净重建替代者） | `88ba74c` | 2/2 绿 |
+| #26 | D2 清理核心（构成诊断+自适应策略+真实 A/B 实验） | `ab0ca9a` | 绿 |
+| #28 | zam 缓存绕过 + zam-cache-regression 车道 | `67d2167` | 3/3 绿 |
+| #29 | 输入完整性工具链 + 层级归因 | `73d592c` | 3/3 绿 + input-integrity 绿 |
+| #21 | 已被 #27 取代 | CLOSED | — |
+
+**main 终态**：`73d592c`，合并后 build-and-test（linux / zam-cache-regression / p2e-keyboard-focus）与 input-integrity 全部 success。
+
+**仍 OPEN 的产品事项**：
+1. ADR-0004 签署（批准材料 docs/P3A-ADR-0004-APPROVAL-EVIDENCE.md 已在 main）
+2. 默认语言 en+light vs zh-CN+light
+3. ydotoold virt-input-guard.lua 守卫放行与否
+4. 上游 Zamak issue 公开提交（docs/UPSTREAM-ZAMAK-CACHE-ISSUE.md 已在 main）
+5. balance_exec.c 三信号守卫 GUI 执行链接线
+6. 空闲时段 D2 复测 + 真实桌面应用延迟探针授权
+7. 本报告 PR（#25）自身合并
