@@ -44,7 +44,11 @@ enum mr_bal_stop {
     MR_BAL_STOP_NO_COLD_PAGES = 1,
     MR_BAL_STOP_STALL_RISING = 2,
     MR_BAL_STOP_UNSUPPORTED = 3,
-    MR_BAL_STOP_ERROR = 4
+    MR_BAL_STOP_ERROR = 4,
+    /* D2 strategy B (pressure-adaptive). New values appended only: the
+     * planner and GUI map these by name, never by number. */
+    MR_BAL_STOP_REFAULT = 5,
+    MR_BAL_STOP_LOW_YIELD = 6
 };
 
 enum mr_bal_run_status {
@@ -189,5 +193,40 @@ const char *mr_bal_write_class(void);
 const char *mr_bal_stop_name(int64_t stop);
 const char *mr_bal_caps_name(int64_t caps);
 const char *mr_bal_run_status_name(int64_t status);
+
+/* ---- D2 strategy B: pressure-adaptive run ----------------------------
+ *
+ * Same kernel seam, same hard rules as mr_bal_reclaim_run() (probe first,
+ * swappiness=0 on every write, no retry after a stop, EAGAIN is "ask not
+ * met", never a partial success) but the batch schedule and the between-
+ * batch review differ:
+ *
+ *   - batches start small and shrink under pressure; they never grow;
+ *   - each batch is judged on what it MOVED (the scoped file-charge delta)
+ *     and what it COST (workingset_refault_file delta), not on the byte
+ *     count the kernel accepted;
+ *   - three stop signals: PSI some-rate ceiling, refault delta over the
+ *     limit, and a per-step yield floor (moved/requested).
+ */
+struct mr_bal_adaptive_config {
+    uint64_t budget_bytes;        /* total request budget, not a promise */
+    uint64_t batch_start_bytes;   /* first batch size */
+    uint64_t batch_min_bytes;     /* shrink floor; batches never grow */
+    uint32_t max_batches;
+    uint32_t psi_stop_centi;      /* absolute PSI some ceiling (1/100 %) */
+    uint32_t psi_rise_centi;      /* rise over round start: shrink batch */
+    uint64_t refault_limit_bytes; /* per-step workingset_refault delta cap */
+    uint32_t min_yield_centi;     /* moved/requested floor (1/100 %) */
+};
+
+int mr_bal_reclaim_run_adaptive(int scope_fd,
+                                const struct mr_bal_adaptive_config *config,
+                                struct mr_bal_run_result *out);
+
+/* Replaceable PSI reader for tests. NULL restores the real /proc read. The
+ * real reader stays the production default; only the test harness replaces
+ * it, and only in the harness process. */
+typedef uint32_t (*mr_bal_psi_reader)(void);
+void mr_bal_test_set_psi_reader(mr_bal_psi_reader reader);
 
 #endif /* MEMREDUCT_BALANCE_RECLAIM_H */
