@@ -991,7 +991,7 @@ for sweep_y in 85 88 91 94 97 100 103 106; do
   sleep 0.3
 done
 (( hover_hit )) || { printf 'no hover hit for resource=136 in the sweep\n' >&2; cat "$appearance_log" >&2; exit 1; }
-wait_appearance_new_marker "$hover_marker" "$hover_count"
+# The sweep's hit IS the hover arrival; no separate wait for another marker.
 capture "$appearance_window" 'production-checkbox-136-hover-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-hover-en.png' 'checkbox-136-hover-crop.png'
 assert_changed 'checkbox-136-checked-default-crop.png' 'checkbox-136-hover-crop.png' 'checkbox-136-hover-pixel-diff.txt'
