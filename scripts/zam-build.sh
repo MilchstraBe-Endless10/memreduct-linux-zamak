@@ -218,7 +218,7 @@ else
             printf 'inc-args=%s\n' "${norm_args[*]}"
             printf 'cc=%s %s %s\n' "$(command -v cc)" "$(cc --version | head -1)" "$(cc -dumpmachine 2>/dev/null)"
             printf 'zam-toml=%s\n' "$(sha256sum zam.toml | cut -d' ' -f1)"
-        } | tee /tmp/fp-input.txt | sha256sum | cut -d' ' -f1
+        } | sha256sum | cut -d' ' -f1
     )"
     fingerprint="$fingerprint_input"
 fi
@@ -329,7 +329,15 @@ tmp_state="$state_file.tmp.$$"
 } >"$tmp_state"
 mv -f "$tmp_state" "$state_file"   # atomic update
 
-# Success: drop the quarantined copies and prune stale logs of old caches.
+# Success: drop the quarantined copies and prune superseded outputs (a
+# .zm-only change produces a new link key; the old binary is then obsolete —
+# the state file names the one true current output). Never touch helpers.
+current_bin="$(cd "$build_dir" && realpath --relative-to="$build_dir" "$rel" 2>/dev/null || basename "$rel")"
+for stale_out in "$build_dir/${project_name}-"*; do
+    [[ -e "$stale_out" ]] || continue
+    [[ "$(basename "$stale_out")" == "$(basename "$current_bin")" ]] && continue
+    rm -f "$stale_out"
+done
 rm -f "$build_dir/${project_name}-"*.prev
 rm -f "$build_dir/.zam-scan-err"
 
