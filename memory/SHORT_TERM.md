@@ -171,3 +171,9 @@
   （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
   12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
 
+- **第五轮（2026-12-13）Issue #33 D2-B 局部 PSI**：A（C 后端
+  dev/d2b-cgroup-local-psi）+ B（策略核 dev/d2b-policy-tests）并行开工，
+  契约由 coordinator 统一定义（新 stop 名 global_psi_absolute /
+  local_psi_unavailable；psi_rise 改读 scope memory.pressure some avg10；
+  缺失 fail-closed 零写入；事件遥测 16 槽）。C（合成 cgroup smoke）集成后
+  派发。本轮允许完成开发/推送/Draft PR，禁止合并 main。
