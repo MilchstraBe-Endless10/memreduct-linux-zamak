@@ -250,3 +250,43 @@
   + d2b-local-psi 车道在 PR 上验证过；D2-B 局部 PSI 守卫进入主干。
 - 默认方法链补全：整机 PSI 绝对硬停止（10%）+ 目标 cgroup 局部 PSI 只缩批
   + fail-closed 不可读拒绝 + PSI 决策日志逐条可审计。
+
+---
+
+# 第六轮（2026-12-13）：Zamak 0.2.0 构建缓存彻底修复
+
+**PR #35（Draft，待批准合并）**，分支 `dev/c-zam-cache-fix`，基线 main `4438ec9`。
+
+## 根因（源码级证实）
+
+Agent C 定位上游公开源码（github.com/VeyraLux/Zamak，Rust，MIT/Apache-2.0，v0.2.0=e1fdd3eb），**逐字节复现缓存键算法**：对象键 = 顶层 .c 内容哈希（传递 #include 不入键、路径经 -ffile-prefix-map 归一化不入键）；链接缓存键 = 对象键列表（**不含对象内容**）。0.2.1–0.2.3 连续改键行为，0.2.3 修并发竞态但**缓存缺陷实测仍在**。→ 项目级门是正确层级；fork 备选（基线 0.2.3），升级回归点已记录。
+
+## 构建器重写（coordinator，scripts/zam-build.sh）
+
+- **每次必跑 zam build**（指纹只做失效判定，绝不跳过 .zm 构建——旧版最大问题）
+- 依赖扫描用 zam 真实有效参数（strace：每源目录 -I + vendor libui -I + gtk+-3.0 pkg-config；manifest 无 defines 字段）
+- 指纹 = sources + 传递 include **内容**哈希 + 归一化 inc-args + cc 身份 + zam 版本 + 全 zam.toml（旧版只哈希路径列表——内容盲，本轮最关键修复）
+- 状态：原子 rename、成功且验证（存在/可执行/sha256）才落账、失败恢复隔离旧产物、flock 串行化
+- **选择性失效**：keymap（成功构建时从 OBJECT 行采样的 key→源映射）删我方 .obj + 全部 .exe；vendor 对象存活省 ~22s；.zmo 内容键天然有效
+- 无 [native] 的纯 .zm 项目（canvas_probe）同样可构建
+
+## 入口统一（Agent A，12 文件）
+
+build-arch / build-production-{gui,crossproc,clean} / build-canvas-probe / p3a×2 / p2e / test.yml / input-integrity.yml / PR 模板。仓库内原始 zam build 仅存于 builder 与复现夹具。gate 语义零改动（nm/反汇编断言过）。
+
+## 回归测试（Agent B，13 项）
+
+8 必过场景 + 并发冒烟 + 上游缺陷对照，全绿。复现夹具未动。关键场景实证：b.c f→3 → 失效 4 文件 → 新二进制运行输出 "3 2"。
+
+## 验证
+
+- 全量 discover **842 OK**；zam check OK；bash -n 全过；verify_project.py PASS
+- 生产 profile：default（tip 复跑 rc=0）、crossproc 7m22s、clean 7m45s、canvas-probe 12/12
+- 耗时：冷 ~29–49s / 热 ~17s / C 修改 ~21s（vendor 存活）/ 头文件 ~23s / .zm ~17s（native 零 MISS）
+- **CI 10/10 绿**（PR #35 全车道含 d2b-local-psi）
+- 红线：未 root、未装系统文件、未动生产 gate 语义、未真实回收
+
+## 未决
+
+- 上游 issue 公开提交待用户批准（C 建议附 0.2.3 未修复证据）
+- fork 自维护编译器：暂缓，条件触发（~2 个 minor 无响应）
