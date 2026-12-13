@@ -388,13 +388,17 @@ class PureLoopConsistencyTest(unittest.TestCase):
                      % (512 * MIB))
         open(os.path.join(scope, "memory.reclaim"), "w").close()
         specs = ";".join("accept:%d:%d" % spec for spec in scenario["specs"])
+        # Harness argv: scope, specs, GLOBAL list, budget, batch-start,
+        # batch-min, max-batches, psi-stop, psi-rise, refault-pages,
+        # LOCAL list (Agent A's 11th parameter — appended last).
         proc = subprocess.run(
             [self.harness, scope, specs,
              ",".join(str(v) for v in scenario["global"]),
-             ",".join(str(v) for v in scenario["local"]),
              str(scenario["budget"]), str(scenario["batch_start"]),
              str(scenario["batch_min"]), str(scenario["max_batches"]),
-             "1000", "300", str((32 * MIB) // PAGE)],
+             "1000", "300", str((32 * MIB) // PAGE),
+             ",".join("none" if v < 0 else str(v)
+                      for v in scenario["local"])],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return dict(line.partition("=")[::2]
@@ -410,13 +414,15 @@ class PureLoopConsistencyTest(unittest.TestCase):
                                    STOP_LOW_YIELD, STOP_LOCAL_UNAVAILABLE)),
                          None)
                     if verdicts is not None else None)
-                if first_stop is None and verdicts is not None:
-                    # A verdict sequence with no stop can still end in a
-                    # loop-side refusal (none in this table today); assert
-                    # the scenario declares its expectation explicitly.
-                    first_stop = None
-                expected_stop = (LOOP_STOP_NAME[first_stop]
-                                 if first_stop is not None else "none")
+                if first_stop is None:
+                    # Two cases: a verdict sequence with no stop, or a
+                    # scenario the pure layer cannot replay at all (the
+                    # executor refuses before any batch, so there is no
+                    # review to replay). Both declare their expected loop
+                    # stop explicitly in the scenario table.
+                    expected_stop = scenario["loop"].get("stop", "none")
+                else:
+                    expected_stop = LOOP_STOP_NAME[first_stop]
                 out = self.run_harness(scenario)
                 self.assertEqual(out["stop"], expected_stop,
                                  "%s: stop reason join" % scenario["name"])

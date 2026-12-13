@@ -6,7 +6,7 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
 ## 1. 根因归因
 
 **结论（待验证数字回填）：D2 R4 轮次 `accepted=0` 的直接原因是全局绝对 PSI 线在写前触发
-（新停止名 `global_pressure`），不是 `psi_rise`（轮内抬升）触发。**
+（新停止名 `global_psi_absolute`），不是 `psi_rise`（轮内抬升）触发。**
 
 - 归因依据：契约拆分了两个可分开审计的停止信号（`MR_BAL_STOP_GLOBAL_PRESSURE` =
   `/proc/pressure/memory some avg10 ≥ psi_stop_centi`，写前检查；`psi_rise_centi` 只用于
@@ -15,7 +15,14 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
 - 新遥测（`PSI_TELEMETRY_JSON` 行的 `psi_log` 数组，每项含
   `source/value/threshold/batch/decision`）可以直接指出：停止时刻最后一条
   `pre_write_check` 记录的 `source=global`、`value ≥ threshold(psi_stop)`。
-- 【占位：R4 轮次的 psi_log 实录回填——需在 Agent A 实现合入后重跑 d2_interleaved_experiment 取证】
+- **R4 轮次 psi_log 实录（已回填，coordinator 用最终 runner 重跑
+  `d2_interleaved_experiment --rounds 2 --levels high`，2026-12-13）**：
+  两轮均 `stop=global_psi_absolute, attempted=0, accepted=0`；psi_log 逐条——
+  round 0：`local 761/-1 round_start_baseline` → `global 4579/1000 pre_write_check batch=0`；
+  round 1：`local 787/-1 …` → `global 4850/1000 …`（环境 PSI 48.5%/47.0%）。
+  **证明**：B 臂零产出由整机绝对线写前触发；局部基线可读（761/787，非 0 非 -1），
+  局部守卫既未触发也未挡道。归因与 Issue #33 复核补充完全一致。原始数据
+  `artifacts/d2b-attribution-final/`（本机产物，按仓库惯例不入库）。
 
 ## 2. 实现摘要（本 worktree 已交付）
 
@@ -25,7 +32,7 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
   local_psi_available, psi_log[{source,value,threshold,batch,decision}]}`。
   strategy b 的 10 参数 argv（8 个自适应参数）保持不变；可读 key=value 输出不变。
 - `scripts/d2_interleaved_experiment.py`：runner 解析兼容新遥测行（`psi_telemetry` 键）
-  与新停止名 `global_pressure` / `local_psi_unavailable`（归为 guard 停止数据，非机械故障、
+  与新停止名 `global_psi_absolute` / `local_psi_unavailable`（归为 guard 停止数据，非机械故障、
   不新增拒绝规则）；原始 `stop` 字符串与 PSI 采样原样保留；A/B 臂调度逻辑未动。
 - `scripts/d2b_local_psi_smoke.py`（新增）：合成 fixture 模式 + 真实委托子树模式
   （systemd-run `--user --scope -p Delegate=yes` 优先，直接在 app.slice 下自建
@@ -62,6 +69,23 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
   遥测 `global_psi_last_centi=-1, local_psi_round_start_centi=-1`（unknown 严格 -1，未伪装 0），零次写入。
 - `local_psi_unavailable` 于 d2_interleaved_experiment.py 三压力水平完整重跑：未执行（留待下一轮实验脚本接入）。
 
+## 3.1 集成轮补充（coordinator，2026-12-13）
+
+- Agent A 最终契约合入（`fd8a69a`/`44777db`/`2877a4b`：`global_psi_absolute`
+  改名、reader 0/-1 约定及其调用点真值判断修复、harness 第 11 参数、18 例
+  执行器套件），Agent B 决策核合入（`eb49cd5`）。
+- **集成修正（B 侧测试，coordinator 修）**：①`review()` helper 此前静默忽略
+  `local_avail` kw（测不到 fail-closed 路径）→ 落到 -1 哨兵；②
+  `local_unavailable outranks refault` 断言与契约优先级相反 → 更正为
+  refault 优先（两者都是停止，下一个写入都被拒绝，只是归因名不同）；
+  ③跨层测试 harness 调用参数顺序修正（local 列表在第 11 位）、`-1` 渲染为
+  harness 失败令牌 `none`、`pure_reviews: False` 场景从场景表取期望 stop。
+- **全量回归（集成 tip）**：`python3 -m unittest discover -s tests` →
+  **832 tests OK**（skipped=6, expected failures=1，与基线一致）；守卫专项
+  66 项（harness 18 + policy 17 + adaptive 28 + cross 3）全绿；严格编译
+  零警告；`zam check .` OK；`zam test .` NOT RUN（`mr_gui_install_key_bridge`
+  链接失败，基线 c36aabf 逐字复现，非本轮引入）。
+
 
 ## 4. 合成 cgroup smoke 结果（占位与已测）
 
@@ -75,15 +99,22 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
   - runner exit=0，stop_reason=`low_yield`（合成 fixture file 不动 → yield 线触发，
     证明停止路径输出格式），`psi_telemetry` 捕获成功，9 个键齐全，psi_log 数组渲染正确。
   - 全局采样 3 次（`/proc/pressure/memory` some avg10 带时间戳）+ 局部合成采样入证据 JSON。
-- 【占位：真实委托子树模式在 Agent A 实现合入后的重跑结果（本次真实模式已跑通管线：
-  自建 `d2b-smoke-*` 委托子树 + 空 leaf，runner 收 EAGAIN → `no_cold_pages`，
-  局部 `memory.pressure` 真实读到 0.0，全局 1.74% some；但 PSI 值经 stub，仅格式）】
-- 【占位：`local_psi_unavailable` 路径的实测（缺 memory.pressure 的 cgroup）】
+- **真实委托子树模式（已回填，coordinator 用集成后分支 `4367fe9` 重跑）**：
+  `d2b_local_psi_smoke.py`（无 --fixture-dir）在本机 app.slice 委托子树自建
+  `d2b-smoke-*` + leaf（+memory delegated），runner 以 `cc -O2 -Wall -Wextra
+  -Werror -pedantic` 从真实现编译（无 stub）；真实 `memory.pressure` 读到
+  局部 0.0 基线、全局 0.79% some，空 leaf 写入收 EAGAIN → `stop=no_cold_pages`，
+  `PSI_TELEMETRY_JSON` 9 键齐全（rc=0）。
+- **`local_psi_unavailable` 真机路径说明（诚实边界）**：cgroup v2 在 memory
+  控制器可见的目录上 `memory.pressure` 总是存在（本机新建非委托目录同样有），
+  真机无法制造"文件缺失"；该路径的验收由单测与 harness fixture 覆盖
+  （缺文件/权限/畸形/缺 some 行共 6 种 fail-closed 场景，全部零写入），
+  真机等价情形（EACCES 不可读）在可读性检查处同源。
 
 ## 5. 真实桌面应用验收
 
 **未执行。** 本任务边界明确禁止操作真实桌面应用的 cgroup；真实应用 scope 的
-`global_pressure` / `local_psi_unavailable` 行为验收留给获得用户授权的集成轮。
+`global_psi_absolute` / `local_psi_unavailable` 行为验收留给获得用户授权的集成轮。
 
 ## 6. 未解决问题
 
@@ -93,7 +124,7 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
    未设专门拒绝规则——它按 guard 停止数据保留。是否应该升级为 R 级拒绝（该轮局部
    PSI 保护不生效，B 臂数据可比性下降），留给集成轮决定。
 3. 合成 fixture 的 `low_yield` 停止是 fixture file 不动的必然结果；若要合成验证
-   `global_pressure` / `local_psi_unavailable` 停止名本身，需要 Agent B 的
+   `global_psi_absolute` / `local_psi_unavailable` 停止名本身，需要 Agent B 的
    harness 接缝（`mr_bal_test_set_psi_reader` / `mr_bal_test_set_local_psi_reader`）
    而不是本 smoke。
 4. 遥测行对 strategy A 也输出（字段为 -1/0、psi_log 为 A 运行的全局基线记录）；

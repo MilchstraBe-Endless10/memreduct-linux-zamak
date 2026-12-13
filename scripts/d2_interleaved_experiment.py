@@ -96,7 +96,7 @@ REJECTION_RULES = (
 # answering 'nothing more to reclaim' or a guard firing, which are DATA,
 # not defects). From mr_bal_run_status_name/mr_bal_stop_name in
 # native/balance_reclaim.c.
-# D2-B (issue #33) adds two more guard stop names, 'global_pressure' and
+# D2-B (issue #33) adds two more guard stop names, 'global_psi_absolute' and
 # 'local_psi_unavailable'. Both are stop signals, NOT machinery failures:
 # the guard refused before (or between) writes, exactly like 'stall_rising',
 # so they stay in the record as data and are not rejection rules. The raw
@@ -599,7 +599,7 @@ def parse_runner_output(text):
     (D2-B, issue #33) is captured as parsed JSON under 'psi_telemetry'. A
     malformed line is recorded verbatim under 'psi_telemetry_parse_error'
     instead of silently disappearing. The kv 'stop=' value (the raw stop
-    reason string, e.g. 'global_pressure'/'local_psi_unavailable') is kept
+    reason string, e.g. 'global_psi_absolute'/'local_psi_unavailable') is kept
     unchanged; the telemetry dict carries the same name again plus the PSI
     decision log samples. A/B arm scheduling is untouched."""
     out = {}

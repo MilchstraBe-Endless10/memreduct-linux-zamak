@@ -109,8 +109,12 @@ class AdaptivePolicyTest(unittest.TestCase):
             batch_min_bytes=kw.get("batch_min", 1 * MIB),
             # Issue #33: local PSI defaults to a valid, flat reading so that
             # tests not concerned with the guard keep the old continue path.
-            psi_local_round_start_centi=kw.get("local_start", 300),
-            psi_local_now_centi=kw.get("local_now", 300),
+            # local_avail=0 means the cgroup reading is missing: both local
+            # fields go to -1 (the contract's unknown sentinel).
+            psi_local_round_start_centi=kw.get(
+                "local_start", -1 if not kw.get("local_avail", 1) else 300),
+            psi_local_now_centi=kw.get(
+                "local_now", -1 if not kw.get("local_avail", 1) else 300),
         )
         out = ctypes.c_uint64(0)
         verdict = self.lib.mr_pol_adaptive_review(
@@ -262,13 +266,14 @@ class AdaptivePolicyTest(unittest.TestCase):
         self.assertEqual(ADAPT["stop_local_unavailable"], verdict)
         self.assertEqual(nxt, 0)
 
-    def test_unavailable_local_outranks_refault_and_low_yield(self):
-        # Precedence: the invisible guard is worse than a visible bad step.
-        # Even with refault AND low-yield both over their limits, the local
-        # unavailability verdict wins (it sits above both in the order).
+    def test_refault_outranks_local_unavailable(self):
+        # Contract precedence (issue #33): global absolute > refault >
+        # low-yield > local-unavailable. Every verdict here is a stop, so
+        # the next write is refused either way; when refault also fires the
+        # more severe, more irreversible reason names the stop.
         verdict, _ = self.review(local_avail=0, refault=999 * MIB,
                                  moved=0, requested=8 * MIB)
-        self.assertEqual(ADAPT["stop_local_unavailable"], verdict)
+        self.assertEqual(ADAPT["stop_refault"], verdict)
 
     def test_unavailable_local_without_rise_guard_is_not_fail_closed(self):
         # psi_rise == 0: the rise guard is not armed, so an unreadable local
@@ -340,12 +345,18 @@ class AdaptiveRunTest(unittest.TestCase):
 
     def run_scenario(self, specs, psi, budget=32 * MIB, batch_start=8 * MIB,
             batch_min=1 * MIB, max_batches=8, psi_stop=1000, psi_rise=300,
-            refault_pages=(32 * MIB) // PAGE):
-        proc = subprocess.run(
-            [self.harness, self.scope, specs, psi, str(budget),
-             str(batch_start), str(batch_min), str(max_batches),
-             str(psi_stop), str(psi_rise), str(refault_pages)],
-            capture_output=True, text=True)
+            refault_pages=(32 * MIB) // PAGE,
+            local_psi=None, scope=None):
+        # Issue #33: the harness takes an 11th <local-psi-list> parameter.
+        # Default: a flat, calm cgroup-local reading so scenarios that do
+        # not exercise the local guard keep their pre-issue-33 meaning.
+        if local_psi is None:
+            local_psi = ",".join(["300"] * (psi.count(",") + 2))
+        argv = [self.harness, scope or self.scope, specs, psi, str(budget),
+                str(batch_start), str(batch_min), str(max_batches),
+                str(psi_stop), str(psi_rise), str(refault_pages),
+                local_psi]
+        proc = subprocess.run(argv, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = {}
         for line in proc.stdout.splitlines():
@@ -373,8 +384,8 @@ class AdaptiveRunTest(unittest.TestCase):
                                 "300,300,1000,1000")
         self.assertEqual(out["status"], "partial")
         # Issue #33: the adaptive run's global absolute stop is now named
-        # global_pressure (attributable apart from the cgroup-local guard).
-        self.assertEqual(out["stop"], "global_pressure")
+        # global_psi_absolute (attributable apart from the cgroup-local guard).
+        self.assertEqual(out["stop"], "global_psi_absolute")
         self.assertEqual(out["accepted_batches"], "1")
 
     def test_round_start_at_ceiling_means_zero_writes(self):
@@ -383,7 +394,7 @@ class AdaptiveRunTest(unittest.TestCase):
         # names the pressure stop, distinct from the per-step stops below.
         out = self.run_scenario("accept:2048:0", "1000,1000")
         self.assertEqual(out["status"], "stopped")
-        self.assertEqual(out["stop"], "global_pressure")
+        self.assertEqual(out["stop"], "global_psi_absolute")
         self.assertEqual(out["accepted"], "0")
         self.assertEqual(out["attempted"], "0")
         self.assertEqual(out["batch_calls"], "0")
@@ -403,12 +414,15 @@ class AdaptiveRunTest(unittest.TestCase):
         self.assertEqual(out["accepted_batches"], "1")
 
     def test_rising_pressure_shrinks_the_batch(self):
-        # psi rises +3pp after batch 1: batch 2 must be half of batch 1.
-        # budget 12 MiB: batch 1 = 8 MiB (moved 2048 pages), psi post = 600
-        # (rise 3pp) -> batch 2 = 4 MiB (moved 1024 pages), then budget done.
+        # Issue #33: the rise that shrinks the next batch is the TARGET
+        # CGROUP's own memory.pressure rise, not the machine-wide one.
+        # local rises +3pp after batch 1: batch 2 must be half of batch 1.
+        # budget 12 MiB: batch 1 = 8 MiB (moved 2048 pages), local post =
+        # 600 (rise 3pp) -> batch 2 = 4 MiB (moved 1024 pages), budget done.
         out = self.run_scenario("accept:2048:0;accept:1024:0",
-                                "300,300,600,600,600,600", budget=12 * MIB,
-                                max_batches=4)
+                                "300,300,300,300,300,300",
+                                budget=12 * MIB, max_batches=4,
+                                local_psi="300,300,600,600,600,600")
         self.assertEqual(out["status"], "ok")
         self.assertEqual(out["accepted"], str(12 * MIB))  # 8 MiB + 4 MiB
         self.assertEqual(out["batch_calls"], "2")
@@ -424,7 +438,7 @@ class AdaptiveRunTest(unittest.TestCase):
         bare = tempfile.mkdtemp(prefix="scope-bare-", dir=self.tmp)
         proc = subprocess.run(
             [self.harness, bare, "accept:0:0", "300", str(8 * MIB),
-             str(8 * MIB), str(1 * MIB), "4", "1000", "300", "0"],
+             str(8 * MIB), str(1 * MIB), "4", "1000", "300", "0", "300"],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = dict(line.partition("=")[::2] for line in
