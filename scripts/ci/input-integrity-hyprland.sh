@@ -175,7 +175,7 @@ main() {
     if [[ -z "$app" ]]; then
         app="$(find "$root/build" -maxdepth 1 -type f -executable -name 'memreduct*' 2>/dev/null | head -1 || true)"
     fi
-    [[ -x "$app" ]] || { printf 'App binary missing: build first (zam build . with fresh ZAMAK_CACHE_DIR) or pass a path\n' >&2; exit 2; }
+    [[ -x "$app" ]] || { printf 'App binary missing: build first (bash scripts/zam-build.sh .) or pass a path\n' >&2; exit 2; }
 
     YDOTOOL_PROBE_JSON="null"
     if [[ -n "${PROBE_YDOTOOL:-}" ]]; then
