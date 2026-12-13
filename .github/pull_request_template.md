@@ -14,7 +14,7 @@ Closes #
 | python3 -m unittest discover -s tests -v | | |
 | zam check . | | |
 | zam test . | | |
-| zam build . | | |
+| bash scripts/zam-build.sh . | | |
 | Arch/Hyprland GUI smoke | | |
 
 ## Baseline/HEAD/remote SHA

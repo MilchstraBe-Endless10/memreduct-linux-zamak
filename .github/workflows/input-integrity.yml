@@ -39,10 +39,8 @@ jobs:
         run: npm install -g @veyralux/zamak@0.2.0
       - name: Zamak static check
         run: zam check .
-      - name: Build app with fresh cache
-        run: |
-          export ZAMAK_CACHE_DIR="$(mktemp -d)"
-          zam build .
+      - name: Build app (unified cache-correct build gate)
+        run: bash scripts/zam-build.sh .
       - name: Run Xvfb input integrity lane
         run: |
           app="$(find build -maxdepth 1 -type f -executable -name 'memreduct*' | head -1)"
