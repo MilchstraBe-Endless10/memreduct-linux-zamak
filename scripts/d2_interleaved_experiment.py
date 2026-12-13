@@ -96,6 +96,11 @@ REJECTION_RULES = (
 # answering 'nothing more to reclaim' or a guard firing, which are DATA,
 # not defects). From mr_bal_run_status_name/mr_bal_stop_name in
 # native/balance_reclaim.c.
+# D2-B (issue #33) adds two more guard stop names, 'global_pressure' and
+# 'local_psi_unavailable'. Both are stop signals, NOT machinery failures:
+# the guard refused before (or between) writes, exactly like 'stall_rising',
+# so they stay in the record as data and are not rejection rules. The raw
+# stop_reason string is always kept verbatim in the round record.
 MACHINERY_FAIL_STATUSES = ("unsupported", "no_scope", "bad_request", "invalid")
 LEGIT_RUN_STATUSES = ("ok", "partial", "stopped")
 
@@ -586,9 +591,26 @@ def analyze_latprobe(path, round_windows):
     return out
 
 
+PSI_TELEMETRY_PREFIX = "PSI_TELEMETRY_JSON "
+
+
 def parse_runner_output(text):
+    """Parse the runner's key=value lines; the fixed-prefix telemetry line
+    (D2-B, issue #33) is captured as parsed JSON under 'psi_telemetry'. A
+    malformed line is recorded verbatim under 'psi_telemetry_parse_error'
+    instead of silently disappearing. The kv 'stop=' value (the raw stop
+    reason string, e.g. 'global_pressure'/'local_psi_unavailable') is kept
+    unchanged; the telemetry dict carries the same name again plus the PSI
+    decision log samples. A/B arm scheduling is untouched."""
     out = {}
     for line in text.splitlines():
+        if line.startswith(PSI_TELEMETRY_PREFIX):
+            payload = line[len(PSI_TELEMETRY_PREFIX):]
+            try:
+                out["psi_telemetry"] = json.loads(payload)
+            except json.JSONDecodeError:
+                out["psi_telemetry_parse_error"] = payload[:500]
+            continue
         key, _, value = line.partition("=")
         out[key] = value
     return out
