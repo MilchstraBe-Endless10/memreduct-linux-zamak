@@ -1,3 +1,24 @@
+## R5 / D2-B 局部 PSI 守卫 — Agent B 决策核与测试（dev/d2b-policy-tests，a1bd3790）
+
+- Issue #33：`mr_pol_adaptive_review` 优先级改为 a 整机绝对停止
+  STOP_PRESSURE（仅 psi_now>=psi_stop）> b refault > c low-yield >
+  d STOP_LOCAL_UNAVAILABLE（新枚举 5，守卫启用但局部采样 -1 时
+  fail-closed，不当 0、不用整机差值替代）> e 局部上升缩批（半批、
+  batch_min 下限）> f CONTINUE；整机相对波动不再缩批任何批次。
+- `struct mr_pol_adaptive_step` 末尾追加 `psi_local_round_start_centi` /
+  `psi_local_now_centi`（-1=不可用）；`mr_pol_adapt_name` 新增
+  "stop_local_unavailable"。
+- 新增 tests/test_d2_local_psi_policy.py 17 项全绿；
+  tests/test_d2_adaptive_policy.py 更新为 #33 语义（19 项全绿，含
+  PENDING-INTEGRATION 注记：run 级用例暂留 pre-#33 执行器行为）；
+  tests/test_d2_local_psi_cross.py 就绪（纯层场景表已跑，harness 驱动类
+  PENDING-INTEGRATION 待 A 的 11 参 harness 合入）。
+- 回归：test_balance_plan+test_balance_pulse 56 项 OK；zam check OK。
+  zam test/build 在干净基线 c36aabf 即失败
+  （mr_gui_install_key_bridge 链接错误，预存在、与本改动无关）。
+- 分支已推送 origin/dev/d2b-policy-tests（a1bd3790c1fe746d4ddf2eb02893d2
+  2318a86a47），不建 PR，由 coordinator 统一集成。
+
 # SHORT_TERM
 
 当前阶段的短期工作记录。
@@ -171,3 +192,9 @@
   （此前 100+ commit 无 body，不满足可审查性），含 PASS/NOT PASS 边界、
   12 项简中 DECISION_REQUIRED 与复审重点；PR 仍 Draft，合并需用户批准。
 
+- **第五轮（2026-12-13）Issue #33 D2-B 局部 PSI**：A（C 后端
+  dev/d2b-cgroup-local-psi）+ B（策略核 dev/d2b-policy-tests）并行开工，
+  契约由 coordinator 统一定义（新 stop 名 global_psi_absolute /
+  local_psi_unavailable；psi_rise 改读 scope memory.pressure some avg10；
+  缺失 fail-closed 零写入；事件遥测 16 槽）。C（合成 cgroup smoke）集成后
+  派发。本轮允许完成开发/推送/Draft PR，禁止合并 main。

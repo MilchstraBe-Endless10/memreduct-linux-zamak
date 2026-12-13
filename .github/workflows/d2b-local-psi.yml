@@ -1,0 +1,90 @@
+# D2-B local-PSI regression lane (issue #33).
+#
+# What this lane owns:
+#   - the adaptive policy core compiles clean (strict flags)
+#   - the full python suite for the pure decision core + the C harness FFI
+#     (test_d2_adaptive_policy.py drives the real d2_adaptive_harness binary)
+#   - the runner telemetry line parses (synthetic fixture smoke, clearly
+#     labelled synthetic in the evidence JSON)
+#
+# What this lane deliberately does NOT do:
+#   - no real-desktop acceptance: a synthetic cgroup cannot prove user
+#     benefit, and the lane must never report one
+#   - no touching of any real application's cgroup: the smoke runs in a
+#     throwaway fixture directory
+name: d2b-local-psi
+
+on:
+  push:
+    branches: ['dev/d2b-cgroup-local-psi', 'dev/d2b-a-cbackend', 'dev/d2b-b-policy-tests', 'dev/d2b-c-experiments']
+  pull_request:
+    branches: ['main']
+    paths:
+      - 'native/balance_reclaim.c'
+      - 'native/balance_reclaim.h'
+      - 'native/balance_policy.c'
+      - 'native/balance_policy.h'
+      - 'tests/d2_adaptive_harness.c'
+      - 'tests/d2_strategy_runner.c'
+      - 'tests/test_d2_adaptive_policy.py'
+      - 'scripts/d2_interleaved_experiment.py'
+      - 'scripts/d2b_local_psi_smoke.py'
+
+jobs:
+  d2b-local-psi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y build-essential python3
+
+      - name: Strict compile of the adaptive backend and policy core
+        run: |
+          gcc -c native/balance_reclaim.c -o /tmp/balance_reclaim.o \
+              -I. -Wall -Wextra -Werror -pedantic -std=c11
+          gcc -c native/balance_policy.c -o /tmp/balance_policy.o \
+              -I. -Wall -Wextra -Werror -pedantic -std=c11
+
+      - name: Build the D2 adaptive harness and strategy runner
+        run: |
+          gcc tests/d2_adaptive_harness.c native/balance_reclaim.c \
+              -o /tmp/d2_adaptive_harness -I. -Inative -Wall -Wextra -Werror
+          gcc tests/d2_strategy_runner.c native/balance_reclaim.c native/balance_policy.c \
+              -o /tmp/d2_strategy_runner -I. -Inative -Wall -Wextra -Werror
+
+      - name: Python regression — pure policy core + C harness FFI
+        run: python3 tests/test_d2_adaptive_policy.py
+
+      - name: Runner telemetry line parses in the interleaved experiment reader
+        run: python3 -m unittest tests.test_d2_interleaved_analysis -v
+
+      - name: Synthetic fixture smoke (clearly labelled synthetic)
+        run: |
+          mkdir -p /tmp/d2b-fixture
+          printf 'some avg10=2.50 avg60=1.00 avg300=0.50 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+              > /tmp/d2b-fixture/memory.pressure
+          printf 'file 524288\nanon 0\n' > /tmp/d2b-fixture/memory.stat
+          : > /tmp/d2b-fixture/memory.reclaim
+          python3 scripts/d2b_local_psi_smoke.py --fixture-dir /tmp/d2b-fixture \
+              --runner /tmp/d2_strategy_runner --out /tmp/d2b-evidence.json
+          python3 - <<'EOF'
+          import json
+          evidence = json.load(open('/tmp/d2b-evidence.json'))
+          assert evidence.get('synthetic') is True, evidence
+          assert evidence.get('global_samples'), evidence
+          runner = evidence.get('runner') or {}
+          assert runner.get('psi_telemetry'), runner
+          stop = runner.get('stop_reason_raw')
+          assert stop, runner
+          print('synthetic smoke evidence OK:', stop)
+          EOF
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d2b-local-psi-evidence
+          path: /tmp/d2b-evidence.json
+          if-no-files-found: warn
