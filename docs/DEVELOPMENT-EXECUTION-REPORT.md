@@ -243,3 +243,10 @@
 - 新 CI 车道 `d2b-local-psi` 首跑绿；**PR #34 CI 11/11 全绿**。
 - 真实桌面应用验收：未执行（Issue #33 不要求，不做真实回收）。
 - 集成修正记录（B 测试三处缺陷：helper 忽略 local_avail、优先级断言与契约相反、跨层调用参数顺序）见 docs/D2B_LOCAL_PSI_REPORT.md §3.1。
+
+## 第五轮收官
+
+- **#34 已合并**（`4438ec9`），main = `4438ec9`，合并后 build-and-test 4/4 绿
+  + d2b-local-psi 车道在 PR 上验证过；D2-B 局部 PSI 守卫进入主干。
+- 默认方法链补全：整机 PSI 绝对硬停止（10%）+ 目标 cgroup 局部 PSI 只缩批
+  + fail-closed 不可读拒绝 + PSI 决策日志逐条可审计。
