@@ -242,13 +242,35 @@ const char *mr_pol_verdict_name(int64_t verdict);
  * The verdict precedence mirrors the Q14/Q18-B one: the cheapest, most
  * irreversible reason wins, and no verdict anywhere here ever enlarges a
  * batch. Pressure only ever shrinks or stops.
+ *
+ * Issue #33 (D2 local-PSI guard) splits the two pressure jobs that used to
+ * share one signal:
+ *   - the WHOLE-MACHINE PSI reading (psi_round_start/psi_now) now feeds only
+ *     the absolute ceiling: above psi_stop the round ends, no matter what.
+ *     Whole-machine relative drift (R4 measured 19-81% ambient PSI swings on
+ *     an idle host) no longer shrinks a batch — the machine's background
+ *     stall is not evidence that OUR step was too big.
+ *   - the TARGET-cgroup local PSI (memory.pressure some avg10 of the scope
+ *     we are reclaiming) feeds the relative guard: a local rise past
+ *     psi_rise halves the next batch. Missing local readings fail CLOSED:
+ *     a guard we cannot see is a guard that must not be bypassed, so the
+ *     round stops with a named reason instead of trusting the machine-wide
+ *     substitute.
  */
 enum mr_pol_adapt {
     MR_POL_ADAPT_CONTINUE = 0,     /* keep the current batch size */
     MR_POL_ADAPT_SHRINK = 1,       /* continue, next batch half the size */
     MR_POL_ADAPT_STOP_REFAULT = 2, /* pages came straight back: stop */
-    MR_POL_ADAPT_STOP_PRESSURE = 3,/* machine objecting: stop */
-    MR_POL_ADAPT_STOP_LOW_YIELD = 4/* step cost not worth it: stop */
+    /* Issue #33: the name keeps its historical spelling, but the meaning is
+     * now exactly "whole-machine absolute stop" — this verdict is decided
+     * ONLY by psi_now vs psi_stop, never by a relative rise on either
+     * signal. */
+    MR_POL_ADAPT_STOP_PRESSURE = 3,/* whole-machine absolute ceiling: stop */
+    MR_POL_ADAPT_STOP_LOW_YIELD = 4,/* step cost not worth it: stop */
+    /* Issue #33: the local rise guard is armed but the local PSI reading is
+     * missing (-1). Fail closed: the next batch is not issued, and the
+     * whole-machine delta is NOT accepted as a substitute. */
+    MR_POL_ADAPT_STOP_LOCAL_UNAVAILABLE = 5
 };
 
 struct mr_pol_adaptive_step {
@@ -271,6 +293,14 @@ struct mr_pol_adaptive_step {
      * does not exist in this review. */
     uint64_t batch_current_bytes;
     uint64_t batch_min_bytes;
+    /* Issue #33: target-cgroup local PSI (memory.pressure some avg10 of the
+     * reclaimed scope), in hundredths of a percent, sampled at round start
+     * and after the latest batch. -1 = the reading is unavailable; with the
+     * rise guard armed that is a stop, never a zero and never a whole-machine
+     * substitution. Appended at the end so the existing field order is
+     * stable for every existing consumer. */
+    int32_t psi_local_round_start_centi;
+    int32_t psi_local_now_centi;
 };
 
 /* Review one completed batch. next_batch_bytes receives the size the next
