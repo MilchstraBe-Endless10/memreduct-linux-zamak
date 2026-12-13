@@ -214,3 +214,32 @@
 - 非空闲环境测量方法论进入仓库主干：后续一切回收实验以交织配对/自相对
   指标/受控压力档位为默认方法；B 守卫接线时改用 cgroup 局部 PSI 或绝对
   阈值（机制层待办，见 docs/D2-LOADROBUST-RETEST.md §5）。
+
+---
+
+# 第五轮（2026-12-13）：Issue #33 D2-B 局部 PSI 守卫
+
+## 组织与交付
+
+- **PR #34（Draft，待批准合并）**，分支 `dev/d2b-cgroup-local-psi` @ `424ef5f`（基线 main `c36aabf`）。
+- Agent A（C 后端：局部 PSI reader、global/local 停止分离、16 槽 PSI 决策日志、fail-closed 零写入）+ Agent B（纯决策核 + 测试）+ Agent C（smoke 工具 + 证据），coordinator 单写者集成。
+- **本轮发现并处理的事故**：中途一批"集成"提交把 16 个 `.agent-teams/` 本机档案（1953 行，含用户名/本机路径）带进公开仓库——hygiene 测试当场抓住；已从分支移除并加入 `.gitignore`（`74062a8`、`424ef5f`），未进 main，PR 净 diff 无泄漏。另：agents 未用指定 /tmp worktree 而是直接在主工作树工作，导致一次我的记忆提交误落交付分支（已移回 feat 分支）。
+
+## 归因修正（Issue #33 核心）
+
+最终 runner 重跑取证（环境 PSI 47–49%）：2 轮均 `stop=global_psi_absolute, attempted=0`，psi_log 实录 `local 761/787 基线（真实可读，非 0 非 -1）` + `global 4579/4850 ≥ 1000 写前触发`——**R4 的 B 臂零产出由整机绝对线写前触发，不是 psi_rise**。局部守卫可用时正常武装、不挡道。
+
+## 行为变更
+
+- psi_rise 改读目标 cgroup `memory.pressure` some avg10；只缩批不扩大。
+- 局部 PSI 启用但不可读/畸形/缺 some 行 → `local_psi_unavailable`，在任何写入（含零字节探测）前拒绝整轮；缺失严格 -1 哨兵，绝不冒充 0。
+- 四种停止原因可区分：global_psi_absolute / local_psi_unavailable / refault / low_yield；遥测记录来源、采样值、阈值、批次序号。
+- 整机 10% 硬停止线未放宽；swappiness=0、capability/scope 检查、EAGAIN 不重试、批次只减不增等红线全部不变。
+
+## 验证
+
+- 全量 discover **832 OK**（skipped=6, expected failures=1 与基线一致）；守卫专项 66 项全绿；严格编译 -Werror -pedantic 零警告；`zam check` OK；`zam test` NOT RUN（基线 c36aabf 同样失败，非本轮引入；GitHub CI 为权威门）。
+- 真实委托子树 smoke：真实现编译（无 stub）、局部 memory.pressure 实读、EAGAIN→no_cold_pages、遥测 9 键齐全。
+- 新 CI 车道 `d2b-local-psi` 首跑绿；**PR #34 CI 11/11 全绿**。
+- 真实桌面应用验收：未执行（Issue #33 不要求，不做真实回收）。
+- 集成修正记录（B 测试三处缺陷：helper 忽略 local_avail、优先级断言与契约相反、跨层调用参数顺序）见 docs/D2B_LOCAL_PSI_REPORT.md §3.1。
