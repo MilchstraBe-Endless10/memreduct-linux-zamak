@@ -126,7 +126,9 @@ cache_base="${ZAMAK_CACHE_DIR:-$build_dir/.zam-cache}"
 # plus the GTK3 pkg-config cflags. The manifest has no defines/flags field.
 declare -a inc_args=()
 declare -a inc_dirs_seen=()
-source_dirs="$(printf '%s\n' "${native_sources[@]}" | xargs -n1 dirname | sort -u)"
+native_sources_empty=false
+[[ ${#native_sources[@]} -eq 0 ]] && native_sources_empty=true
+source_dirs="$(if $native_sources_empty; then echo ""; else printf '%s\n' "${native_sources[@]}" | xargs -n1 dirname | sort -u; fi)"
 for d in $source_dirs; do
     inc_args+=("-I" "$project_dir/$d")
     inc_dirs_seen+=("$d")
