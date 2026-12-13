@@ -290,3 +290,13 @@ build-arch / build-production-{gui,crossproc,clean} / build-canvas-probe / p3a×
 
 - 上游 issue 公开提交待用户批准（C 建议附 0.2.3 未修复证据）
 - fork 自维护编译器：暂缓，条件触发（~2 个 minor 无响应）
+
+## 第六轮收官
+
+- **#35 已合并**（`99c3ccf`），main = `99c3ccf`，合并后 build-and-test 4/4 绿 +
+  input-integrity success。缓存正确、增量正常、各生产 profile 可验证的构建系统
+  进入主干。
+- 上游事项按产品负责人指示**全部终止**：不向上游提交任何内容；上游源码研究
+  （docs/D2B-ZAMAK-TOOLCHAIN.md）仅作为内部技术档案保留。
+- 遗留 PR 处置：#22 关闭（P2d 验收结论已记录，车道脚本未审查、保留分支待
+  复活）；#23 关闭（记忆记录已被后续提交取代）。当前无 open PR。
