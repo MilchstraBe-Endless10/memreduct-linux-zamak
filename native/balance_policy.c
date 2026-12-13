@@ -623,20 +623,33 @@ int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
     if (next_batch_bytes != NULL) *next_batch_bytes = 0;
     if (step == NULL) return MR_POL_ADAPT_STOP_PRESSURE;
 
-    /* 1. Absolute pressure ceiling. The Q18-B lesson in its sharpest form:
-     * past this line our writes are part of the problem, and no yield number
-     * can buy permission to continue. */
+    /* 1. Global absolute pressure ceiling. The Q18-B lesson in its sharpest
+     * form: past this line our writes are part of the problem, and no yield
+     * number can buy permission to continue. This is the FIRST priority and
+     * its threshold is never relaxed by anything below (issue #33): a busy
+     * machine is a stop, full stop. */
     if (step->psi_stop_centi > 0 && step->psi_now_centi >= step->psi_stop_centi)
         return MR_POL_ADAPT_STOP_PRESSURE;
 
-    /* 2. Refault inside the step. These are pages the user touched again
+    /* 2. Fail closed on the cgroup-local rise guard (D2-B, issue #33). When
+     * psi_rise is armed but the target cgroup's own memory.pressure cannot
+     * be read, the guard cannot do its job — and a missing reading must
+     * never be folded into "0, all calm": that is exactly the fold the
+     * issue forbids. The round ends with the reason named. Note the guard
+     * is only armed when psi_rise_centi > 0; with the guard off, an
+     * unreadable local reading changes nothing. This outranks refault and
+     * low yield: an invisible guard is worse than a visible bad step. */
+    if (step->psi_rise_centi > 0 && step->local_psi_available == 0)
+        return MR_POL_ADAPT_STOP_LOCAL_UNAVAILABLE;
+
+    /* 3. Refault inside the step. These are pages the user touched again
      * within one batch window -- direct evidence the step took working set,
      * and more irreversible the longer it continues. */
     if (step->refault_limit_bytes > 0 &&
         step->refault_delta_bytes > step->refault_limit_bytes)
         return MR_POL_ADAPT_STOP_REFAULT;
 
-    /* 3. Low yield. Only judged on real batches: a zero-byte request has no
+    /* 4. Low yield. Only judged on real batches: a zero-byte request has no
      * yield to disappoint anyone with. Measured on this host (Q14 line B,
      * live control runs) whole-machine readings drift on their own, so the
      * ratio uses the scoped file delta, not a global counter. */
@@ -645,13 +658,23 @@ int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
                          step->batch_requested_bytes) < step->min_yield_centi)
         return MR_POL_ADAPT_STOP_LOW_YIELD;
 
-    /* 4. Rising pressure shrinks the next batch. Shrinking is the only
-     * adaptive direction this review permits; a rise is not yet an objection
-     * (that is the ceiling above) but it is a warning the loop must obey
-     * before the next write, not after it. */
+    /* 5. Rising LOCAL pressure shrinks the next batch (D2-B, issue #33).
+     * The rise is judged on the target cgroup's own memory.pressure some
+     * avg10 against that cgroup's round-start baseline — NOT on the
+     * machine-wide reading. Whole-machine PSI moves for reasons that have
+     * nothing to do with the target scope (another tenant compiling, a
+     * browser waking up), and shrinking the batch because of it punishes
+     * our scope for someone else's load. Shrinking is the only adaptive
+     * direction this review permits; a rise is not yet an objection (that
+     * is the ceiling above) but it is a warning the loop must obey before
+     * the next write, not after it. The global psi_now/psi_round_start pair
+     * no longer participates in this decision: it only carries the absolute
+     * ceiling in step 1. */
     uint64_t next = step->batch_current_bytes;
-    if (step->psi_rise_centi > 0 && step->psi_now_centi > step->psi_round_start_centi &&
-        step->psi_now_centi - step->psi_round_start_centi >= step->psi_rise_centi) {
+    if (step->psi_rise_centi > 0 &&
+        step->local_psi_now_centi > step->local_psi_round_start_centi &&
+        step->local_psi_now_centi - step->local_psi_round_start_centi >=
+            step->psi_rise_centi) {
         next = step->batch_current_bytes / 2ull;
         if (next < step->batch_min_bytes) next = step->batch_min_bytes;
         if (next_batch_bytes != NULL) *next_batch_bytes = next;
@@ -670,6 +693,8 @@ const char *mr_pol_adapt_name(int64_t verdict)
     case MR_POL_ADAPT_STOP_REFAULT: return "stop_refault";
     case MR_POL_ADAPT_STOP_PRESSURE: return "stop_pressure";
     case MR_POL_ADAPT_STOP_LOW_YIELD: return "stop_low_yield";
+    case MR_POL_ADAPT_STOP_LOCAL_UNAVAILABLE:
+        return "stop_local_unavailable";
     default: return "invalid";
     }
 }
