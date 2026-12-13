@@ -4,6 +4,9 @@ Two layers are tested, exactly as shipped:
 
 1. mr_pol_adaptive_review (balance_policy.c) — the pure per-batch decision,
    driven via ctypes with measured values handed in. No cgroup involved.
+   Issue #33: the relative rise guard now reads the TARGET-cgroup local PSI
+   (psi_local_*_centi, -1 = unavailable) and the whole-machine reading feeds
+   only the absolute ceiling; global drift no longer shrinks a batch.
 2. mr_bal_reclaim_run_adaptive (balance_reclaim.c) — the real loop, driven
    through the C harness (tests/d2_adaptive_harness.c) with a fake cgroup, a
    scripted PSI reader and a fake kernel that updates the fixture
@@ -12,6 +15,12 @@ Two layers are tested, exactly as shipped:
 A cross-consistency test asserts both layers give the same verdict on the
 same inputs (the loop cannot import the pure function; the two files are
 reviewed separately by design, so the test is the join).
+
+Issue #33 integration note: the loop in this worktree is still the pre-#33
+executor (it shrinks on the whole-machine rise and has no local PSI seam),
+so the run-level tests below keep exercising that shipped behaviour until
+Agent A's executor lands; the pure-layer tests already assert the #33
+semantics.
 """
 
 import ctypes
@@ -29,7 +38,7 @@ PAGE = 4096
 
 ADAPT = {
     "continue": 0, "shrink": 1, "stop_refault": 2, "stop_pressure": 3,
-    "stop_low_yield": 4,
+    "stop_low_yield": 4, "stop_local_unavailable": 5,
 }
 STATUS = {"ok": 0, "partial": 1, "stopped": 2, "unsupported": 3,
           "no_scope": 4, "bad_request": 5}
@@ -50,6 +59,9 @@ class AdaptiveStep(ctypes.Structure):
         ("min_yield_centi", ctypes.c_uint32),
         ("batch_current_bytes", ctypes.c_uint64),
         ("batch_min_bytes", ctypes.c_uint64),
+        # Issue #33: target-cgroup local PSI, -1 = unavailable.
+        ("psi_local_round_start_centi", ctypes.c_int32),
+        ("psi_local_now_centi", ctypes.c_int32),
     ]
 
 
@@ -90,6 +102,10 @@ class AdaptivePolicyTest(unittest.TestCase):
             min_yield_centi=kw.get("min_yield", 2000),
             batch_current_bytes=kw.get("batch", 8 * MIB),
             batch_min_bytes=kw.get("batch_min", 1 * MIB),
+            # Issue #33: local PSI defaults to a valid, flat reading so that
+            # tests not concerned with the guard keep the old continue path.
+            psi_local_round_start_centi=kw.get("local_start", 300),
+            psi_local_now_centi=kw.get("local_now", 300),
         )
         out = ctypes.c_uint64(0)
         verdict = self.lib.mr_pol_adaptive_review(
@@ -118,13 +134,48 @@ class AdaptivePolicyTest(unittest.TestCase):
         verdict, _ = self.review(moved=1 * MIB, requested=8 * MIB)  # 12.5% < 20%
         self.assertEqual(ADAPT["stop_low_yield"], verdict)
 
-    def test_rising_pressure_shrinks_and_floors(self):
-        verdict, nxt = self.review(psi_now=600, batch=8 * MIB)  # +3pp rise
+    def test_local_rise_shrinks_and_floors(self):
+        # Issue #33: the rise guard reads the LOCAL (target cgroup) PSI.
+        # Local +3pp with a flat whole-machine reading still shrinks.
+        verdict, nxt = self.review(local_now=600, batch=8 * MIB)  # +3pp local
         self.assertEqual(ADAPT["shrink"], verdict)
         self.assertEqual(nxt, 4 * MIB)
-        verdict, nxt = self.review(psi_now=600, batch=1 * MIB, batch_min=1 * MIB)
+        verdict, nxt = self.review(local_now=600, batch=1 * MIB,
+                                   batch_min=1 * MIB)
         self.assertEqual(ADAPT["shrink"], verdict)
         self.assertEqual(nxt, 1 * MIB, "shrink floors at batch_min")
+
+    def test_local_unavailable_fails_closed(self):
+        # Issue #33: guard armed + missing local reading is a named stop.
+        # Not continue, not a zero treatment, and never the whole-machine
+        # delta standing in for the missing local signal.
+        for local_start, local_now in ((-1, 400), (300, -1), (-1, -1)):
+            verdict, nxt = self.review(local_start=local_start,
+                                       local_now=local_now)
+            self.assertEqual(ADAPT["stop_local_unavailable"], verdict,
+                             "local=(%d,%d) must fail closed"
+                             % (local_start, local_now))
+            self.assertEqual(nxt, 0)
+
+    def test_global_fluctuation_does_not_shrink(self):
+        # Issue #33 core regression: the whole-machine reading may swing
+        # wildly between round start and now (ambient PSI, other cgroups);
+        # with a stable local reading that drift must NOT shrink or stop.
+        verdict, nxt = self.review(psi_start=100, psi_now=400,
+                                   local_start=300, local_now=310)
+        self.assertEqual(ADAPT["continue"], verdict)
+        self.assertEqual(nxt, 8 * MIB, "global drift leaves the batch alone")
+
+    def test_rise_guard_disabled_with_rise_zero(self):
+        # rise=0 disarms the guard entirely: a large local rise neither
+        # shrinks nor stops, and a missing local reading is tolerated too.
+        verdict, nxt = self.review(psi_rise=0, local_start=300,
+                                   local_now=2000)
+        self.assertEqual(ADAPT["continue"], verdict)
+        self.assertEqual(nxt, 8 * MIB)
+        verdict, nxt = self.review(psi_rise=0, local_start=-1, local_now=-1)
+        self.assertEqual(ADAPT["continue"], verdict)
+        self.assertEqual(nxt, 8 * MIB)
 
     def test_batches_never_grow(self):
         verdict, nxt = self.review(moved=8 * MIB, requested=8 * MIB,
@@ -132,17 +183,30 @@ class AdaptivePolicyTest(unittest.TestCase):
         self.assertEqual(ADAPT["continue"], verdict)
         self.assertEqual(nxt, 4 * MIB)
 
-    def test_precedence_pressure_then_refault_then_yield(self):
+    def test_precedence_pressure_refault_yield_local_unavailable(self):
+        # a > b > c > d > e (Issue #33 precedence):
+        # a. whole-machine absolute ceiling beats everything, including a
+        # simultaneous local-unavailable condition.
         self.assertEqual(
             ADAPT["stop_pressure"],
             self.review(psi_now=1000, refault=999 * MIB, moved=0,
-                        requested=8 * MIB)[0])
+                        requested=8 * MIB, local_start=-1, local_now=-1)[0])
+        # b. refault over limit beats low yield and the local guard.
         self.assertEqual(
             ADAPT["stop_refault"],
             self.review(refault=999 * MIB, moved=0, requested=8 * MIB)[0])
+        # c. low yield beats the local guard.
         self.assertEqual(
             ADAPT["stop_low_yield"],
-            self.review(moved=0, requested=8 * MIB)[0])
+            self.review(moved=0, requested=8 * MIB, local_start=-1)[0])
+        # d. local unavailable beats shrink.
+        self.assertEqual(
+            ADAPT["stop_local_unavailable"],
+            self.review(local_start=-1, local_now=2000)[0])
+        # e. local rise shrinks when nothing above fires.
+        self.assertEqual(
+            ADAPT["shrink"],
+            self.review(local_now=2000)[0])
 
     def test_stable_names(self):
         for name, value in ADAPT.items():
@@ -287,22 +351,38 @@ class CrossConsistencyTest(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_pure_review_table_matches_loop_semantics(self):
-        """Enumerated cases: (psi_now, refault_pages, moved, requested)
+        """Enumerated cases:
+        (psi_now, local_start, local_now, refault_pages, moved, requested)
         -> expected verdict. Each row is also the semantics the loop in
-        balance_reclaim.c implements; keep the rows in sync with it."""
+        balance_reclaim.c implements; keep the rows in sync with it.
+
+        Issue #33: the relative-rise rows are now LOCAL-PSI rows. This
+        worktree's executor is still the pre-#33 loop (it shrinks on the
+        whole-machine rise and has no local PSI seam), so those rows assert
+        the pure policy's #33 semantics; PENDING-INTEGRATION: Agent A's
+        executor (dev/d2b-cgroup-local-psi) must be re-joined here once it
+        lands, restoring loop/policy agreement on the rise rows."""
         cases = [
             # calm: continue
-            (300, 0, 8 * MIB, 8 * MIB, ADAPT["continue"]),
+            (300, 300, 300, 0, 8 * MIB, 8 * MIB, ADAPT["continue"]),
             # ceiling: stop
-            (1000, 0, 8 * MIB, 8 * MIB, ADAPT["stop_pressure"]),
+            (1000, 300, 300, 0, 8 * MIB, 8 * MIB, ADAPT["stop_pressure"]),
             # refault over: stop
-            (300, 1024, 8 * MIB, 8 * MIB, ADAPT["stop_refault"]),
+            (300, 300, 300, 1024, 8 * MIB, 8 * MIB, ADAPT["stop_refault"]),
             # zero move: low yield
-            (300, 0, 0, 8 * MIB, ADAPT["stop_low_yield"]),
-            # rise without ceiling breach: shrink
-            (600, 0, 8 * MIB, 8 * MIB, ADAPT["shrink"]),
+            (300, 300, 300, 0, 0, 8 * MIB, ADAPT["stop_low_yield"]),
+            # local rise without ceiling breach: shrink (Issue #33)
+            (300, 300, 600, 0, 8 * MIB, 8 * MIB, ADAPT["shrink"]),
+            # whole-machine drift with a flat local reading: continue
+            # (Issue #33 core regression; the pre-#33 loop disagrees here
+            # until A's executor lands)
+            (600, 300, 300, 0, 8 * MIB, 8 * MIB, ADAPT["continue"]),
+            # guard armed + local missing: fail closed
+            (300, -1, -1, 0, 8 * MIB, 8 * MIB,
+             ADAPT["stop_local_unavailable"]),
         ]
-        for psi_now, refault_pages, moved, requested, expected in cases:
+        for (psi_now, local_start, local_now, refault_pages, moved,
+             requested, expected) in cases:
             step = AdaptiveStep(
                 psi_round_start_centi=300, psi_now_centi=psi_now,
                 psi_stop_centi=1000, psi_rise_centi=300,
@@ -310,13 +390,16 @@ class CrossConsistencyTest(unittest.TestCase):
                 refault_limit_bytes=256 * PAGE,
                 file_moved_bytes=moved, batch_requested_bytes=requested,
                 min_yield_centi=2000, batch_current_bytes=8 * MIB,
-                batch_min_bytes=1 * MIB)
+                batch_min_bytes=1 * MIB,
+                psi_local_round_start_centi=local_start,
+                psi_local_now_centi=local_now)
             out = ctypes.c_uint64(0)
             verdict = self.lib.mr_pol_adaptive_review(
                 ctypes.byref(step), ctypes.byref(out))
-            self.assertEqual(verdict, expected,
-                             "mismatch at psi=%d refault=%d moved=%d"
-                             % (psi_now, refault_pages, moved))
+            self.assertEqual(
+                verdict, expected,
+                "mismatch at psi=%d local=(%d,%d) refault=%d moved=%d"
+                % (psi_now, local_start, local_now, refault_pages, moved))
 
 
 if __name__ == "__main__":
