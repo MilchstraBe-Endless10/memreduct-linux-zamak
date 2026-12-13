@@ -315,7 +315,9 @@ class AdaptiveRunTest(unittest.TestCase):
         out = self.run_scenario("accept:2048:0;accept:2048:0",
                                 "300,300,1000,1000")
         self.assertEqual(out["status"], "partial")
-        self.assertEqual(out["stop"], "stall_rising")
+        # Issue #33: the adaptive run's global absolute stop is now named
+        # global_pressure (attributable apart from the cgroup-local guard).
+        self.assertEqual(out["stop"], "global_pressure")
         self.assertEqual(out["accepted_batches"], "1")
 
     def test_round_start_at_ceiling_means_zero_writes(self):
@@ -324,7 +326,7 @@ class AdaptiveRunTest(unittest.TestCase):
         # names the pressure stop, distinct from the per-step stops below.
         out = self.run_scenario("accept:2048:0", "1000,1000")
         self.assertEqual(out["status"], "stopped")
-        self.assertEqual(out["stop"], "stall_rising")
+        self.assertEqual(out["stop"], "global_pressure")
         self.assertEqual(out["accepted"], "0")
         self.assertEqual(out["attempted"], "0")
         self.assertEqual(out["batch_calls"], "0")
