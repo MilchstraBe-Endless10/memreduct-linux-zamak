@@ -1,6 +1,6 @@
 # D2-B 局部 PSI 归因报告（Issue #33）— 骨架
 
-状态：**骨架（数据占位待填）**。Agent C（实验与证据，worktree `dev/d2b-c-experiments`，基于契约提交 `79f0666`）。
+状态：**实现完成，自动化测试全绿，合成验证通过，真实桌面应用验收未执行**。Agent C（实验与证据，worktree `dev/d2b-c-experiments`，基于契约提交 `79f0666`）。
 native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B（`dev/d2b-b-policy-tests`）。
 
 ## 1. 根因归因
@@ -40,9 +40,28 @@ native 侧实现归 Agent A（`dev/d2b-a-cbackend`），策略测试归 Agent B�
 
 - runner 本体：`cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic` 链接 = 编译验证通过
   （stub 参与链接，见 §4 声明）。strategy a / b 各自可运行，输出含遥测行。
-- 【占位：Agent A 实现合入后，纯真实实现（无 stub）链接 + test_d2_adaptive_policy.py /
+- 集成分支（本分支）纯真实实现（无 stub）：
+  - `python3 tests/test_d2_adaptive_policy.py` → **Ran 26 tests, OK**（26/26，无 skip、无 xfail）
+  - 全仓 unittest discover → **Ran 792 tests, OK（skipped=6, expected failures=1）**；
+    唯一 expected failure（test_deep_no_write「NOT YET TRUE」）在基线 main（c36aabf）上同样存在，非本轮引入。
+  - 既有专项套件（Agent A 本地实测）：test_balance_reclaim 15/15、test_balance_exec_guard 10/10、
+    test_balance_exec 14/14、test_balance_bridge 7/7、test_balance_measurement 24/24。
+  - 严格编译：`gcc -Wall -Wextra -Werror -pedantic -std=c11` 零警告（balance_reclaim.c / balance_policy.c /
+    d2_adaptive_harness / d2_strategy_runner）。
+  - `zam check .` → CHECK OK；`zam test .` 本机链接失败（缺 mr_gui_install_key_bridge），该失败在
+    **基线 main 干净 worktree 上逐字复现**，属本机/工具链既有状态，非本轮引入；GitHub CI runner 为权威门。
+  - 新增 CI 车道 `.github/workflows/d2b-local-psi.yml`（严格编译 + python 回归 + 合成 smoke + 证据上传），
+    本机逐步预演全部通过。
   test_balance_reclaim.py 全绿数字】
-- 【占位：d2_interleaved_experiment.py 三压力水平完整重跑的轮次/拒绝统计】
+- psi_log 实录（d2_adaptive_harness，全局波动 300→250→560→580（均 <1000）而局部平稳 580，psi_rise=300）：
+  `psi_log_0=local:580:-1:-1:round_start_baseline`，批次 0-2 的 `pre_write_check`（global:…:1000:…）与
+  `batch_review`（global/local）逐条入账；三批次全尺寸通过（accepted=24 MiB，stop=none）——
+  **全局波动 + 局部平稳不再误缩批**（#33 核心语义的真机证据）。
+- `local_psi_unavailable` 路径实测（fixture cgroup 无 memory.pressure）：
+  `stop=local_psi_unavailable, accepted=0, attempted=0, stopped_early=1`，
+  遥测 `global_psi_last_centi=-1, local_psi_round_start_centi=-1`（unknown 严格 -1，未伪装 0），零次写入。
+- `local_psi_unavailable` 于 d2_interleaved_experiment.py 三压力水平完整重跑：未执行（留待下一轮实验脚本接入）。
+
 
 ## 4. 合成 cgroup smoke 结果（占位与已测）
 

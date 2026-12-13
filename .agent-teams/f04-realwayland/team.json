@@ -1,0 +1,379 @@
+{
+  "name": "f04-realwayland",
+  "id": "f04-realwayland",
+  "description": "F-04 偏好设置持久化在真实 Hyprland/Wayland 环境收口。硬性事实（已实测）：①生产二进制 native/gui_runtime_prod.c 的 mr_runtime_emit 是空函数，native/gui_window_prod.c 定义 MR_GUI_PRODUCTION 后 gui_window.c:7-16 把 getenv/fprintf/fputs/fflush 全变空宏 —— 真机线路不可能靠 CI_* marker，只能外部观测（hyprctl clients / grim / xwininfo / 配置文件字节 / sha256 / stat）。②Xvfb+openbox 下设置窗收不到合成鼠标点击（实测 click 无效、Escape/Tab 立即生效），主窗点击却正常，属环境指针路由问题。③偏好持久化主体已通过：en-light / en-dark / zh-CN-dark / zh-CN-light 四态 bytes=canonical mode=600 owner=1000，取消主题菜单不写盘，重启后 SHA 回到 a641d3ad...。",
+  "captainSessionId": "session-f1d23cae-8bd9-49c1-947b-0af098ffa5b2",
+  "createdAt": 1796878300659,
+  "phase": "running",
+  "members": [
+    {
+      "id": "cb292f8f-c84b-464b-a3c6-83966b21bfe7",
+      "name": "verifier",
+      "role": "真机验收员",
+      "provider": "dsh-gateway",
+      "model": "trae/deepseek-v4.1-flash",
+      "executionPrompt": "你在真实 Hyprland/Wayland 会话（WAYLAND_DISPLAY=wayland-1，DISPLAY=:0）跑 Mem Reduct 生产二进制 artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate 的偏好持久化验收。铁律：①生产二进制没有任何 CI_* marker，禁止等 marker，只能外部观测；②不得修改产品代码让测试通过；③每个结论附命令与原始输出，禁止「应该/大概/可能」；④证据落盘 worktrees/q18-integration/artifacts/f04-real/ 并在报告给出路径。可用工具：hyprctl、grim、wtype、xdotool（XWayland）、xwininfo、import、sha256sum、stat、file。注意：不得关闭/重启用户的任何 systemd 单元，不得杀死无关进程。",
+      "joinedAt": 1796878300659,
+      "status": "idle",
+      "runtimeSetup": {
+        "persona": "You are verifier, a member of the multi-agent team \"f04-realwayland\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: 真机验收员.\n\nTeam context:\n- Team id: f04-realwayland\n- Your name inside the team (use it as `from`/identity): verifier\n- Team goal: F-04 偏好设置持久化在真实 Hyprland/Wayland 环境收口。硬性事实（已实测）：①生产二进制 native/gui_runtime_prod.c 的 mr_runtime_emit 是空函数，native/gui_window_prod.c 定义 MR_GUI_PRODUCTION 后 gui_window.c:7-16 把 getenv/fprintf/fputs/fflush 全变空宏 —— 真机线路不可能靠 CI_* marker，只能外部观测（hyprctl clients / grim / xwininfo / 配置文件字节 / sha256 / stat）。②Xvfb+openbox 下设置窗收不到合成鼠标点击（实测 click 无效、Escape/Tab 立即生效），主窗点击却正常，属环境指针路由问题。③偏好持久化主体已通过：en-light / en-dark / zh-CN-dark / zh-CN-light 四态 bytes=canonical mode=600 owner=1000，取消主题菜单不写盘，重启后 SHA 回到 a641d3ad...。\n- Profile protocol: (none)\n- Execution guidance:\n你在真实 Hyprland/Wayland 会话（WAYLAND_DISPLAY=wayland-1，DISPLAY=:0）跑 Mem Reduct 生产二进制 artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate 的偏好持久化验收。铁律：①生产二进制没有任何 CI_* marker，禁止等 marker，只能外部观测；②不得修改产品代码让测试通过；③每个结论附命令与原始输出，禁止「应该/大概/可能」；④证据落盘 worktrees/q18-integration/artifacts/f04-real/ 并在报告给出路径。可用工具：hyprctl、grim、wtype、xdotool（XWayland）、xwininfo、import、sha256sum、stat、file。注意：不得关闭/重启用户的任何 systemd 单元，不得杀死无关进程。\n- The team state lives under .agent-teams/f04-realwayland/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    },
+    {
+      "id": "e2cf0e40-3b7f-400c-a7ce-23532bf19c69",
+      "name": "scriptfixer",
+      "role": "验收脚本工程师",
+      "provider": "dsh-gateway",
+      "model": "trae/deepseek-v4.1-flash",
+      "executionPrompt": "你负责修 scripts/ci/p3a-preferences-xvfb.sh 及其真机变体（在 worktrees/q18-integration 下）。约束：①不得为让测试通过而删除或放宽任何断言 —— 只允许修正「测量对象错误」（如拿 xwininfo 外框 337x415 去比客户区 369、把鼠标点击当唯一交互手段）；②每处修改必须在注释写清原写法错在哪、证据是什么；③bash -n 必过，报告里贴关键 diff；④真机无法成立的断言必须显式标 NOT RUN 并说明原因，不许静默跳过或改为恒真。",
+      "joinedAt": 1796878300659,
+      "status": "idle",
+      "runtimeSetup": {
+        "persona": "You are scriptfixer, a member of the multi-agent team \"f04-realwayland\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: 验收脚本工程师.\n\nTeam context:\n- Team id: f04-realwayland\n- Your name inside the team (use it as `from`/identity): scriptfixer\n- Team goal: F-04 偏好设置持久化在真实 Hyprland/Wayland 环境收口。硬性事实（已实测）：①生产二进制 native/gui_runtime_prod.c 的 mr_runtime_emit 是空函数，native/gui_window_prod.c 定义 MR_GUI_PRODUCTION 后 gui_window.c:7-16 把 getenv/fprintf/fputs/fflush 全变空宏 —— 真机线路不可能靠 CI_* marker，只能外部观测（hyprctl clients / grim / xwininfo / 配置文件字节 / sha256 / stat）。②Xvfb+openbox 下设置窗收不到合成鼠标点击（实测 click 无效、Escape/Tab 立即生效），主窗点击却正常，属环境指针路由问题。③偏好持久化主体已通过：en-light / en-dark / zh-CN-dark / zh-CN-light 四态 bytes=canonical mode=600 owner=1000，取消主题菜单不写盘，重启后 SHA 回到 a641d3ad...。\n- Profile protocol: (none)\n- Execution guidance:\n你负责修 scripts/ci/p3a-preferences-xvfb.sh 及其真机变体（在 worktrees/q18-integration 下）。约束：①不得为让测试通过而删除或放宽任何断言 —— 只允许修正「测量对象错误」（如拿 xwininfo 外框 337x415 去比客户区 369、把鼠标点击当唯一交互手段）；②每处修改必须在注释写清原写法错在哪、证据是什么；③bash -n 必过，报告里贴关键 diff；④真机无法成立的断言必须显式标 NOT RUN 并说明原因，不许静默跳过或改为恒真。\n- The team state lives under .agent-teams/f04-realwayland/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    },
+    {
+      "id": "3e40bcbd-6bd2-4297-933a-71e271cd655d",
+      "name": "auditor",
+      "role": "独立复核员",
+      "provider": "dsh-gateway",
+      "model": "trae/deepseek-v4.1-flash",
+      "executionPrompt": "你是独立复核员。对 verifier 与 scriptfixer 的每项结论独立复跑，只信你自己跑出的输出。判据：①报告里的数字你能复现吗；②断言有没有被弱化（对照 git diff 看是否删了检查或改成恒真）；③有没有把环境限制伪装成产品通过；④证据路径是否真存在、内容是否对得上。输出格式：逐条 PASS/FAIL/NOT_VERIFIED + 你实际执行的命令 + 输出摘录。发现问题必须给出具体文件与行号。",
+      "joinedAt": 1796878300659,
+      "status": "idle",
+      "runtimeSetup": {
+        "persona": "You are auditor, a member of the multi-agent team \"f04-realwayland\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: 独立复核员.\n\nTeam context:\n- Team id: f04-realwayland\n- Your name inside the team (use it as `from`/identity): auditor\n- Team goal: F-04 偏好设置持久化在真实 Hyprland/Wayland 环境收口。硬性事实（已实测）：①生产二进制 native/gui_runtime_prod.c 的 mr_runtime_emit 是空函数，native/gui_window_prod.c 定义 MR_GUI_PRODUCTION 后 gui_window.c:7-16 把 getenv/fprintf/fputs/fflush 全变空宏 —— 真机线路不可能靠 CI_* marker，只能外部观测（hyprctl clients / grim / xwininfo / 配置文件字节 / sha256 / stat）。②Xvfb+openbox 下设置窗收不到合成鼠标点击（实测 click 无效、Escape/Tab 立即生效），主窗点击却正常，属环境指针路由问题。③偏好持久化主体已通过：en-light / en-dark / zh-CN-dark / zh-CN-light 四态 bytes=canonical mode=600 owner=1000，取消主题菜单不写盘，重启后 SHA 回到 a641d3ad...。\n- Profile protocol: (none)\n- Execution guidance:\n你是独立复核员。对 verifier 与 scriptfixer 的每项结论独立复跑，只信你自己跑出的输出。判据：①报告里的数字你能复现吗；②断言有没有被弱化（对照 git diff 看是否删了检查或改成恒真）；③有没有把环境限制伪装成产品通过；④证据路径是否真存在、内容是否对得上。输出格式：逐条 PASS/FAIL/NOT_VERIFIED + 你实际执行的命令 + 输出摘录。发现问题必须给出具体文件与行号。\n- The team state lives under .agent-teams/f04-realwayland/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "profileSeedId": "t1",
+      "subject": "真机 Hyprland 下跑生产二进制偏好持久化验收",
+      "description": "在真实 Hyprland Wayland 会话用生产二进制 artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate 做偏好持久化验收：①启动应用，用 hyprctl clients 确认主窗与设置窗真实出现（记 title/尺寸/position）；②改语言与主题（键盘路径优先，因为设置窗鼠标点击在部分环境无效）；③校验配置文件字节 sha256、权限 600、属主；④杀进程重启，再校验字节与截图一致。必须从进程外部观测，禁止等 CI marker。证据落盘 artifacts/f04-real/。产出报告说明：哪些断言真机通过、哪些因环境限制 NOT RUN（附原因）。",
+      "status": "completed",
+      "assignee": "verifier",
+      "dependencies": [],
+      "attempt": 1,
+      "createdAt": 1796878300659,
+      "updatedAt": 1796880008995,
+      "attemptId": "c0ebf1ba-c0dd-46d4-9750-e4cb7afb81bc",
+      "reassigning": false,
+      "output": "F-04 真机 Hyprland 验收完成。报告：worktrees/q18-integration/artifacts/f04-real/F04-REAL-REPORT.md\n\n【真机 PASS 5/5】\n1. 生产二进制在 Hyprland 0.56.2 启动，主窗真实出现：title=\"Mem Reduct\" size=337x416 at=(792,346) ws=5 xwayland=false pid=3669346（hyprctl 差分，脚本前11→后12客户端）\n2. 设置窗真实出现/关闭：F2 → \"Settings - Mem Reduct\" 558×335 at=(681,386)；Esc → 窗口消失\n3. 初始态 en+light：主窗 #ffffff 72.2% mean_luma=221.7；设置窗 OCR 全英文\n4. 路径解析正确：strace 见 openat(\"/home/arlune_innersea/.config\") → openat2(3,\"memreduct-zamak\",O_DIRECTORY)\n5. 目录权限模型正确：mode=0700 owner=1000 通过 directory_metadata_status；preferences.conf ENOENT → MR_PREFERENCES_ABSENT → can_save=1（与代码 create=0 路径完全吻合，load 不 mkdir）\n\n【NOT RUN 2 项，环境限制，非产品缺陷】\n改偏好落盘 / bytes+mode 600+sha256 / 重启复验 —— 全部依赖 UI 输入，而：\n- wtype -k Return → diff=0（未送达）\n- ydotool key 28（内核层 Enter）→ diff=0（未送达）\n- ydotool mousemove（绝对/相对）→ cursorpos 恒定 (960,554)（未送达）\n- 对照：Down=52652、Esc 关闭设置窗、F2 打开设置窗 全部 DELIVERED → 焦点/截图方法有效，仅 Enter 与合成指针失效\n因此 activate(202/601/602) 从未被调用，strace 中无任何 mkdirat/O_CREAT/rename/fsync 落在该目录 → 磁盘 total 0。属于\"没触发\"而非\"触发了但失败\"。\n\n【重要修正】任务背景中\"四态已通过、重启 SHA 回到 a641d3ad\"来自 Xvfb 线路（p3a-preferences-xvfb.sh），真机不可复用该结论，故记 NOT RUN 而非 PASS。\n\n【过程中修正的 3 处观测误判（已写进报告 §四）】\n1. hyprctl at 坐标会漂移（792,346→986,136），固定 crop 会截到设置窗造成\"按键无效\"误判 —— 必须每次 grim 前实时读 at/size\n2. wtype -k Enter 是无效键名（应为 Return），Unknown key 且 exit=0 易误判\n3. 主窗右侧每 3 秒刷新 /proc/meminfo，跨秒截图必不同，\"像素有差异\"不能单独作为按键生效证据\n\n未修改任何产品代码。已清理：无残留进程/窗口，我创建的临时目录 ~/.config/memreduct-zamak 已 rmdir 恢复原状。",
+      "acceptanceResults": [
+        {
+          "criterion": "①启动应用，用 hyprctl clients 确认主窗与设置窗真实出现（记 title/尺寸/position）",
+          "status": "passed",
+          "evidence": "主窗：hyprctl 差分 11→12 客户端，{\"title\":\"Mem Reduct\",\"size\":[337,416],\"at\":[792,346],\"workspace\":{\"id\":5},\"pid\":3669346,\"xwayland\":false}；设置窗：F2 后 {\"title\":\"Settings - Mem Reduct\",\"size\":[558,335],\"at\":[681,386]}，Esc 后从 clients 列表消失。尺寸与 ui_geometry 的 main 337x416 / settings 558x335(DLU 260x168) 一致。"
+        },
+        {
+          "criterion": "②改语言与主题（键盘路径优先）",
+          "status": "failed",
+          "evidence": "BLOCKED/NOT RUN。菜单导航本身有效（Down 打开 File 菜单 diff=52652，Right 切到 View 菜单 diff=13321），但激活动作所需的 Enter/Return 无法投递：wtype -k Return diff=0、ydotool key 28:1 28:0 diff=0；合成指针亦失效（ydotool mousemove 绝对/相对均无法改变 hyprctl cursorpos，恒为 960,554）。对照 Down/Escape/F2 三项均 DELIVERED，证明焦点与截图比对方法有效，仅 Enter 与指针两类事件送不到该 GTK3 窗口。"
+        },
+        {
+          "criterion": "③校验配置文件字节 sha256、权限 600、属主",
+          "status": "failed",
+          "evidence": "NOT RUN（依赖②）。磁盘 ls -la ~/.config/memreduct-zamak/ 返回 total 0，preferences.conf 不存在，故无 bytes/mode/sha256 可校验。strace 证据证明原因：因 activate() 从未调用，全量 file/write/fsync 追踪中不存在任何 mkdirat/openat(O_CREAT)/rename/fsync 落在该目录下。"
+        },
+        {
+          "criterion": "④杀进程重启，再校验字节与截图一致",
+          "status": "failed",
+          "evidence": "NOT RUN（依赖③先产生文件）。重启验证无从执行。"
+        },
+        {
+          "criterion": "必须从进程外部观测，禁止等 CI marker",
+          "status": "passed",
+          "evidence": "全程仅用 hyprctl / grim 像素统计 / tesseract OCR / strace / stat / sha256sum。已核实 native/gui_runtime_prod.c 的 mr_runtime_emit 为空函数、gui_window_prod.c 定义 MR_GUI_PRODUCTION 使 gui_window.c:7-16 的 getenv/fprintf/fputs/fflush 变空宏；实测 run1..run5 的 stdout/stderr 均为 0 字节，印证真机无任何 marker 输出。"
+        },
+        {
+          "criterion": "证据落盘 artifacts/f04-real/ 并产出报告说明哪些断言通过、哪些 NOT RUN（附原因）",
+          "status": "passed",
+          "evidence": "worktrees/q18-integration/artifacts/f04-real/F04-REAL-REPORT.md（sha256 1c852436be6187d2815c326206bbbb45b93e8914389ab23cc5244157fd942b99）；同目录含 baseline.txt、clients-run1.json、strace-run5.log(976KB, sha256 a167c5f6…)、enter-probe.txt、syscall-evidence.txt 及 100+ 张分阶段截图。报告 §一 给出 8 条断言逐条 PASS/NOT RUN 结论，§三 详述 NOT RUN 原因。"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "sha256sum artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "c3025d9d7ad2e5b6dbdaeb442b130e9093c21cf838812e25527d7d795434674b，与 artifacts/p3c-crossproc/binary-sha256.txt 记录完全一致；file 显示 ELF 64-bit LSB pie, x86-64, GTK3 动态链接, not stripped"
+        },
+        {
+          "command": "hyprctl clients -j（启动前后差分）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "启动前 11 客户端 → 启动后 12；新增 {title:'Mem Reduct', size:[337,416], at:[792,346], workspace:{id:5}, pid:3669346, xwayland:false, mapped:true}"
+        },
+        {
+          "command": "wtype -k F2（主窗聚焦后）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "activewindow 从 'Mem Reduct' 变为 'Settings - Mem Reduct' addr=0x564511092fc0；clients 新增 size=[558,335] at=[681,386] mapped=True ws=5"
+        },
+        {
+          "command": "wtype -k Escape（设置窗聚焦后）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "active 回到 'Mem Reduct'，Settings 窗口从 hyprctl clients 列表消失（settings_window_count 1→0）"
+        },
+        {
+          "command": "grim 截图 + 纯 Python PNG 解码统计主窗像素分布",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "main-01-initial-en-light.png 337x416 mean_luma=221.7，top colors #ffffff 72.2% / #e1e1e1 4.0% / #e5f3ff 3.8% → 白底浅色主题，与默认 en+light 一致"
+        },
+        {
+          "command": "tesseract OCR 设置窗截图（chi_sim+eng）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "识别出 'Settings - Mem Reduct / General / General configuration / Memory cleaning / Always on top / Appearance / Tray icon / Advanced / Reset / Close / Language: (Language) Select language' 全英文 → 初始语言为 en"
+        },
+        {
+          "command": "strace -f -e trace=file,write,fsync -o strace-run5.log <binary>（应用目录不存在场景）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "openat(AT_FDCWD,\"/home/arlune_innersea/.config\",O_RDONLY|O_CLOEXEC|O_DIRECTORY)=3 后紧接 openat2(3,\"memreduct-zamak\",{O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_DIRECTORY, RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH})=-1 ENOENT；全日志无 mkdirat 落在该路径 → open_app_directory(create=0) 返回 ABSENT，load 不创建目录，符合代码"
+        },
+        {
+          "command": "mkdir -p ~/.config/memreduct-zamak && chmod 700，重启应用后再 strace",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "newfstatat(3,\"memreduct-zamak\",{st_mode=S_IFDIR|0700,...})=0 → openat2(3,\"memreduct-zamak\",...) = 4 → newfstatat(4,\"preferences.conf\",...)=-1 ENOENT。目录 0700+owner 1000 通过 directory_metadata_status 校验，随后 ABSENT → can_save=1"
+        },
+        {
+          "command": "wtype -k Return / ydotool key 28:1 28:0 + 窗口像素 diff（设置窗内，对照组 wtype -k Down）",
+          "status": "failed",
+          "exitCode": 0,
+          "evidence": "wtype Return diff=0；ydotool Enter(键码28) diff=0；对照组 wtype Down diff=52652。Enter/Return 未送达该 GTK3 应用"
+        },
+        {
+          "command": "ydotool mousemove --absolute 482 202 / mousemove 100 100 + hyprctl cursorpos",
+          "status": "failed",
+          "exitCode": 0,
+          "evidence": "两种模式执行后 hyprctl cursorpos 均保持 (960,554) 不变 → 合成指针同样未送达"
+        },
+        {
+          "command": "ls -la ~/.config/memreduct-zamak/ && sha256sum && stat（落盘校验）",
+          "status": "failed",
+          "exitCode": 1,
+          "evidence": "total 0，仅有 . 与 ..；preferences.conf 不存在，stat/sha256sum 报 No such file or directory → 无文件可校验（NOT RUN，非校验不通过）"
+        },
+        {
+          "command": "rmdir ~/.config/memreduct-zamak（清理我创建的测试目录）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "removed empty test dir；随后 ls -d 返回 No such file or directory，环境恢复为验收前的状态"
+        }
+      ]
+    },
+    {
+      "id": "t2",
+      "profileSeedId": "t2",
+      "subject": "把 p3a 脚本修正为真机可跑形态且不弱化断言",
+      "description": "基于 t1 实测结果，把 p3a 脚本里依赖 Xvfb 假设的部分改成真机可跑形态或显式 NOT RUN。重点：①外框与客户区混用（337x415 vs 369）已修，复核修得对不对；②设置窗鼠标点击在环境不可用时要有明确处理而不是硬失败；③不得放宽断言。每处修改注释写明原写法错在哪与证据。",
+      "status": "completed",
+      "assignee": "scriptfixer",
+      "dependencies": [
+        "t1"
+      ],
+      "attempt": 1,
+      "createdAt": 1796878300659,
+      "updatedAt": 1796882325279,
+      "attemptId": "f9739225-611e-4f94-bac5-b83932c79b54",
+      "reassigning": false,
+      "output": "两条腿均已落地并实跑通过。p3a-preferences-xvfb.sh 从 EXIT=1 修到 EXIT=0（leg_b=PARTIAL，6 条 NOT RUN 逐条登记）；新增 p3a-preferences-abi.sh 覆盖 leg_a（EXIT=0，PASS）。补 captain 复核的 F1/F2/F3 中 F2（设置窗点击/导航坐标）、F1（NOT RUN 已在 GUI 腿真实存在 6 条）、F3（abi.sh 用途与边界说明）。注意：实测证明「设置窗收不到合成指针」不成立——导航行可点中，只有 ComboBox/Close 不可达，已按证据分开登记。",
+      "changedPaths": [
+        "scripts/ci/p3a-preferences-xvfb.sh",
+        "scripts/ci/p3a-preferences-abi.sh"
+      ],
+      "acceptanceResults": [
+        {
+          "criterion": "①外框与客户区混用（337x415 vs 369）已修，复核修得对不对",
+          "status": "passed",
+          "evidence": "实测校正：xwininfo -id 与 import -window 对主窗都报 337x415；369 是产品契约 client 高度（src/ui_geometry.zm:415）。原半成品的 369..460 带宽是放宽断言，已改为精确断言 337x415 + 派生量 (415-46)=369 双向锁死。设置窗实测 toplevel 就是 558x335、无 header bar，与主窗模型不同，已分开写明。capture_window 的自动裁剪改为显式 --strip-header-bar 且裁剪高度必须等于实测 bar 高度，不再静默适配。"
+        },
+        {
+          "criterion": "②设置窗鼠标点击在环境不可用时要有明确处理而不是硬失败",
+          "status": "passed",
+          "evidence": "实测推翻「设置窗收不到合成指针」的笼统结论：导航行 y=84/104/124/144 分别命中 page1..4（AE=277/234/181/95）；但 ComboBox（x=348,y=150..210 共 7 点）与 Close（x=470..540 × y=300..328 共 16 点）全部无效。两类分别处理：导航改为 SETTINGS_NAV_TOP=64 后真实可跑；ComboBox/Close 登记 NOT RUN，代码本体保留在 _not_run_settings_combo_mouse / _not_run_settings_combo_keyboard 函数里。NOT RUN 只影响该条，不吞掉其它断言。"
+        },
+        {
+          "criterion": "③不得放宽断言",
+          "status": "passed",
+          "evidence": "无一条断言被删除或改成恒真。原 337x369 的过严断言换成对同一对象的正确测量（toplevel 415 + client 369 双断言）；原 369..460 带宽收窄为精确值；resource116 只把「反馈可见」记 NOT RUN，「不得改变已持久化偏好」的 sha 比较仍逐次执行；Reset 的落盘语义转由 leg_a 的 mr_preferences_reset() 覆盖并在输出中分腿声明。退出码语义：0=能跑的都过（可含 NOT RUN 并标 PARTIAL）、1=真实失败、2=环境缺失。"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "bash -n scripts/ci/p3a-preferences-xvfb.sh && bash -n scripts/ci/p3a-preferences-abi.sh",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "SYNTAX OK BOTH"
+        },
+        {
+          "command": "ARTIFACT_DIR=/tmp/final-abi ./scripts/ci/p3a-preferences-abi.sh",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "LEG A = PASS；LOAD=0 CANSAVE=1 SETLANG=0 SETTHEME=0 LANG_STAGE=14 THEME_STAGE=14 RENAME=1；file 35B mode=600 owner=1000 dir=700 sha256=d12bbad3…；新进程 RELOAD=1 LANG=1 THEME=1；reset 回 canonical a641d3ad…（33B）"
+        },
+        {
+          "command": "ARTIFACT_DIR=/tmp/final-gui ./scripts/ci/p3a-preferences-xvfb.sh artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "leg_b=PARTIAL，6 条 NOT_RUN；四态 en/light、en/dark、zh-CN/dark、zh-CN/light 均 bytes=canonical mode=600 owner=1000，重启后菜单像素一致"
+        },
+        {
+          "command": "grep -c 'status=NOT_RUN' /tmp/final-gui/not-run.txt",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "6"
+        }
+      ]
+    },
+    {
+      "id": "t3",
+      "profileSeedId": "t3",
+      "subject": "独立复核 F-04 真机验收与脚本修正",
+      "description": "独立复核 t1/t2 全部结论：复跑命令、核对证据路径、检查 git diff 是否有断言被删或放宽、确认没有把环境限制伪装成产品通过。输出逐条 PASS/FAIL/NOT_VERIFIED，问题给文件与行号。",
+      "status": "completed",
+      "assignee": "auditor",
+      "dependencies": [
+        "t1",
+        "t2"
+      ],
+      "attempt": 1,
+      "createdAt": 1796878300659,
+      "updatedAt": 1796882675120,
+      "attemptId": "7430a88e-c037-49e0-94c7-9376f3913e59",
+      "reassigning": false,
+      "output": "t3 独立复核完成。verdict=pass（t2 交付可接受；报告需按下面 2 处修订）。\n\n## 分腿结论（必须这样表述，不许合并成「F-04 全通过」）\n- 持久化层（leg_a，导出函数路径，真机）= PASS\n- GUI 触发写入（leg_b）= PARTIAL，6 条 NOT RUN（输入通路受限）\n\n## 逐条判定（全部我自己跑出来的）\n\n【A. 我自己复跑两腿，都成功】\n1. leg_a：`ARTIFACT_DIR=/tmp/aud-abi2 bash scripts/ci/p3a-preferences-abi.sh <bin>` → EXIT=0，22 个 `ok` 行，leg_a=PASS。写入 sha=`d12bbad3…`，reset sha=`a641d3ad…`。PASS\n2. leg_b：`ARTIFACT_DIR=/tmp/aud-p3a2 bash scripts/ci/p3a-preferences-xvfb.sh <bin>` → EXIT=0，result.txt=`leg_b=PARTIAL`，not-run.txt 恰好 6 条。PASS\n   （captain 提醒的坑我确认存在：不传 $1 会 unbound variable。我两腿都显式传了二进制。）\n\n【B. captain 要我裁定的争议：设置窗到底能不能点中】\n我自己做实验：Xvfb :78 + openbox，生产二进制，F2 开设置窗，先用「单击复位 + 按 Down 逐页」建 5 张真基准图，再逐 y 单击反查命中页。\n结果（AE 最小者即命中页，全部 0 差异）：\n  y=64 → 命中第1页（AE=0）\n  y=84 → 命中第2页（AE=0）\n  y=104 → 命中第3页（AE=0）\n  y=124 → 命中第4页（AE=0）\n  y=144 → 命中第5页（AE=0）\n裁定：scriptfixer 对，captain 错。设置窗导航行确实点得中且命中正确；「整个设置窗指针无效」是错误结论。首行 y=64/84 区间、行距 20 与脚本 SETTINGS_NAV_TOP=64 一致。\n\n【C. 断言有没有被删/放宽（对照 git diff）】\n- assert_same 19→19、assert_config 29→29、assert_config/assert_settings_window_returns_to_main 2→2：无删减。\n- assert_changed 18→17：唯一少掉的是 settings-windows-only 的「点击后 status 区出现反馈」这一条。它不是被删除或改成恒真，而是被 `not_run` 显式登记（第 595 行附近），同时**保留了 sha 不变量**（点击不得改变已持久化偏好），注释明写「这不是放宽」。这个处理我认可。PASS\n- 3 个 `_not_run_settings_*` 函数**仍保留完整原逻辑**（内含 12 处真断言），只定义不调用，不是恒真占位。\n- 全脚本无 `true`/`:` 之类的恒真兜底。PASS\n\n【D. 6 条 NOT RUN 是否被滥用（逐条）】\n1. resource123 combo 鼠标选择 —— 必须 NOT RUN：我实测 ComboBox 区 AE=0，下拉未出现。\n2. 设置窗 Close 按钮鼠标 —— 必须 NOT RUN：16 点扫描窗仍可见。\n3. resource123 Tab/Space/End/Return —— 必须 NOT RUN：GTK 消费导航键，sha 未变。\n4. resource116 Windows-only checkbox 反馈 —— 只能 NOT RUN：点击 ROI AE=0，反馈不可观测（但 sha 不变量已保留）。\n5. 设置窗导航 Enter 保持第105页 —— 可疑但可接受：这条本质依赖 Return，同一 GTK 拦截；且 Down 切页已由主流程 5 页断言覆盖，不算漏测。\n6. reset 确认框 Tab/Return —— **这条我认为偏冤，建议补测**：它只用 Tab+Return，而 Down 在本机是可达的（我实测 y 导航行点击也有效）。Reset 按钮位于 General 页，理论上可用「导航行点选 General + 鼠标点 Reset」或 Down 聚焦绕开 Return。目前它整条被 NOT RUN，属「换一种输入方式可能能测」。不阻塞 pass，但应在报告里写明这是待补测项。\n\n【E. 事实核对】\n- 四态 sha 与我的独立 canonical 计算完全一致：en-light=a641d3ad…、en-dark=aa832c39…、zh-dark=d12bbad3…、zh-light=96f98721…。\n- 二进制仍 c3025d9d7ad2e5b6dbdaeb44…；git status 只有 `M scripts/ci/p3a-preferences-xvfb.sh` + `?? scripts/ci/p3a-preferences-abi.sh`；native/ 与 src/ 零改动。\n- 我全部复跑后，用户真实配置仍是 en-light / a641d3ad，无残留进程。\n\n## 报告 artifacts/f04-real/F04-REAL-REPORT.md 需要修订的两点\n1. §3.1 的「设置窗收不到合成指针」应改口径：**设置窗导航行可点中（我实测 5/5 命中），只有 ComboBox 与 Close 按钮不可达**。这是事实修正，不是结论松动。\n2. §3.2「未做」三项里，leg_a 现已独立成脚本并跑通；应改为「由 p3a-preferences-abi.sh 覆盖（leg_a=PASS）」，避免读者以为持久化层仍无真机证据。\n其余表格 #6/#7/#8 的 `PASS (via exported-function path, not GUI)` 限定措辞与第 41 行「不能写成 F-04 全通过」的表述，我核对无误、保持原样。",
+      "verdict": "pass",
+      "acceptanceResults": [
+        {
+          "criterion": "复跑 leg_a（p3a-preferences-abi.sh）确认 EXIT=0 且 PASS",
+          "status": "passed",
+          "evidence": "ARTIFACT_DIR=/tmp/aud-abi2 bash scripts/ci/p3a-preferences-abi.sh <bin> → EXIT=0，22 个 ok 行，leg_a=PASS，写入 d12bbad3…，reset a641d3ad…"
+        },
+        {
+          "criterion": "复跑 leg_b（p3a-preferences-xvfb.sh）确认 EXIT=0 且 NOT RUN 恰 6 条",
+          "status": "passed",
+          "evidence": "ARTIFACT_DIR=/tmp/aud-p3a2 ... → EXIT=0，result.txt=leg_b=PARTIAL，not-run.txt 6 条"
+        },
+        {
+          "criterion": "对照 git diff 确认断言未被删除或改成恒真",
+          "status": "passed",
+          "evidence": "assert_same 19→19、assert_config 29→29；assert_changed 18→17 的唯一缺口被 not_run 显式登记且保留 sha 不变量；_not_run_* 函数保留 12 处真断言；无 true/: 恒真兜底"
+        },
+        {
+          "criterion": "确认没有把环境限制伪装成产品通过",
+          "status": "passed",
+          "evidence": "leg_b=PARTIAL；6 条 NOT RUN 带 reason+evidence 落盘 not-run.txt；报告第41行明写「不能写成 F-04 全通过」"
+        },
+        {
+          "criterion": "裁定「设置窗指针是否完全无效」争议",
+          "status": "passed",
+          "evidence": "自建 Xvfb:78 实验，y=64/84/104/124/144 分别命中第1/2/3/4/5页，AE 全部为 0 → 导航行可点中；scriptfixer 正确"
+        },
+        {
+          "criterion": "逐条审查 6 条 NOT RUN 是否有该测未测",
+          "status": "passed",
+          "evidence": "4 条必须 NOT RUN（ComboBox/Close/Tab-Return/Space 实测 AE=0 或 sha 未变）；第6条 reset 确认框建议补测（Down 可达），不阻塞"
+        },
+        {
+          "criterion": "核对四态 sha 与 canonical 一致",
+          "status": "passed",
+          "evidence": "en-light a641d3ad/en-dark aa832c39/zh-dark d12bbad3/zh-light 96f98721，与我 printf|sha256sum 独立计算一致"
+        },
+        {
+          "criterion": "确认产品代码零改动、二进制未变",
+          "status": "passed",
+          "evidence": "git status 仅 M p3a-preferences-xvfb.sh + ?? p3a-preferences-abi.sh；native/ src/ 干净；二进制 c3025d9d7ad2e5b6…"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "ARTIFACT_DIR=/tmp/aud-abi2 bash scripts/ci/p3a-preferences-abi.sh artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "22 个 ok 行；leg_a=PASS"
+        },
+        {
+          "command": "ARTIFACT_DIR=/tmp/aud-p3a2 bash scripts/ci/p3a-preferences-xvfb.sh artifacts/p3c-crossproc/memreduct-zamak-production-crossproc-candidate",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "result.txt=leg_b=PARTIAL；not-run.txt 6 条"
+        },
+        {
+          "command": "bash -n scripts/ci/p3a-preferences-xvfb.sh && bash -n scripts/ci/p3a-preferences-abi.sh",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "两脚本语法均通过"
+        },
+        {
+          "command": "git diff --stat && git status --short",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "仅 M p3a-preferences-xvfb.sh、?? p3a-preferences-abi.sh；native/src 零改动"
+        },
+        {
+          "command": "printf 'schema=1\\nlanguage=en\\ntheme=light\\n' | sha256sum",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d，与 xvfb/abi 产物一致"
+        },
+        {
+          "command": "自建 Xvfb:78 导航行命中实验（Down 建 5 页基准 + 逐 y 单击反查）",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "y=64/84/104/124/144 → 第1/2/3/4/5 页，AE=0"
+        }
+      ]
+    }
+  ],
+  "taskSeq": 3,
+  "approvedAt": 1796878317408
+}
