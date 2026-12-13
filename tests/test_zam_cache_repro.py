@@ -75,9 +75,10 @@ class ZamCacheReproTest(unittest.TestCase):
         self.assertIn("STAGE 2 REPRODUCED", result.stdout)
 
     def test_zam_build_wrapper_rebuilds_after_deep_include_change(self):
-        """scripts/zam-build.sh must force a full rebuild and produce correct
-        output when a transitively-included file changes (the workaround's
-        core guarantee)."""
+        """scripts/zam-build.sh must rebuild and produce correct output when a
+        transitively-included file changes (the gate's core guarantee).
+        Since 9f1f1a7 the gate selectively invalidates the project-owned
+        cache objects instead of wiping a fresh ZAMAK_CACHE_DIR wholesale."""
         proj = self._copy_fixture()
         out = self._run(["bash", str(ZAM_BUILD), str(proj)], cwd=proj)
         self.assertEqual(out.returncode, 0, out.stdout[-4000:])
@@ -89,7 +90,7 @@ class ZamCacheReproTest(unittest.TestCase):
         )
         out = self._run(["bash", str(ZAM_BUILD), str(proj)], cwd=proj)
         self.assertEqual(out.returncode, 0, out.stdout[-4000:])
-        self.assertIn("rebuilding with fresh ZAMAK_CACHE_DIR", out.stdout)
+        self.assertIn("invalidating project-owned cache objects", out.stdout)
 
         binary = sorted((proj / "build").glob("zam_cache_repro-*"))
         self.assertTrue(binary, "no GUI output binary after workaround rebuild")
@@ -100,14 +101,17 @@ class ZamCacheReproTest(unittest.TestCase):
         )
 
     def test_zam_build_wrapper_reuses_unchanged_closure(self):
-        """When nothing in the include closure changed, the wrapper must reuse
-        the recorded build instead of rebuilding."""
+        """When nothing in the include closure changed, the gate must stay
+        warm: it still runs zam build, but reuses the recorded success state
+        instead of invalidating the native cache."""
         proj = self._copy_fixture()
         first = self._run(["bash", str(ZAM_BUILD), str(proj)], cwd=proj)
         self.assertEqual(first.returncode, 0, first.stdout[-4000:])
         second = self._run(["bash", str(ZAM_BUILD), str(proj)], cwd=proj)
         self.assertEqual(second.returncode, 0, second.stdout[-4000:])
-        self.assertIn("reusing existing build output", second.stdout)
+        self.assertIn("native fingerprint unchanged and output verified",
+                      second.stdout)
+        self.assertIn("zam-build: OK (warm)", second.stdout)
 
 
 if __name__ == "__main__":
