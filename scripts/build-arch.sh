@@ -11,7 +11,9 @@ zam check .
 echo 'Running Zamak tests'
 zam test .
 echo 'Building native GUI'
-zam build .
+# Unified build gate: fingerprints transitive includes/compiler/manifest and
+# selectively invalidates zam's native object cache. Never skips zam build.
+bash scripts/zam-build.sh .
 mkdir -p build
 cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \

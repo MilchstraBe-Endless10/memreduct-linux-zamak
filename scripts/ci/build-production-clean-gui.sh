@@ -60,7 +60,8 @@ echo "profile=m0-installed-release gate=production_clean_gate_enabled.c" \
 
 cd "$work"
 zam test . 2>&1 | tee "$artifact_dir/zam-test.log" | tail -2
-zam build . 2>&1 | tee "$artifact_dir/zam-build.log"
+# Unified build gate (per-run cache lives in the work tree's build/.zam-cache).
+"$root/scripts/zam-build.sh" "$work" 2>&1 | tee "$artifact_dir/zam-build.log"
 binary_rel="$(sed -n 's/^OUTPUT //p' "$artifact_dir/zam-build.log" | tail -n 1)"
 [[ -n "$binary_rel" && -x "$binary_rel" ]] || { echo 'no OUTPUT produced' >&2; exit 1; }
 install -m 0755 "$binary_rel" "$artifact_dir/memreduct-zamak-production-clean"

@@ -21,7 +21,8 @@ pass_count="$(grep -Ec '^test test_.* \.\.\. ok$' "$artifact_dir/zam-test.log")"
   printf 'Expected 9 preserved routing tests plus 3 compact-geometry tests (12 total); saw %s passing lines.\n' "$pass_count" >&2
   exit 1
 }
-zam build . 2>&1 | tee "$artifact_dir/zam-build.log"
+# Unified build gate (per-run cache lives in the probe dir's build/.zam-cache).
+"$root/scripts/zam-build.sh" "$probe_dir" 2>&1 | tee "$artifact_dir/zam-build.log"
 
 binary_rel="$(sed -n 's/^OUTPUT //p' "$artifact_dir/zam-build.log" | tail -n 1)"
 [[ -n "$binary_rel" && -x "$binary_rel" ]] || {

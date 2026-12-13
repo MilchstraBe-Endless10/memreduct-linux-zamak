@@ -1628,3 +1628,4 @@ int64_t mr_gui_settings_close_handler_connected(void)
     return settings_close_handler_id != 0 && settings_preexisting_close_handler_id != 0 &&
            settings_delete_signal_id != 0;
 }
+/* probe2 */

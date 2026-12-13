@@ -35,7 +35,8 @@ done
 
 if [[ -z "$app" ]]; then
   build_log="$artifact_dir/zam-build.log"
-  zam build . 2>&1 | tee "$build_log"
+  # Unified build gate: runs zam build with selective native-cache invalidation.
+  bash "$root/scripts/zam-build.sh" "$root" 2>&1 | tee "$build_log"
   app_rel="$(sed -n 's/^OUTPUT //p' "$build_log" | tail -n 1)"
   [[ -n "$app_rel" && -x "$app_rel" ]] || { printf 'zam build produced no OUTPUT executable.\n' >&2; exit 2; }
   app="$(readlink -f "$app_rel")"
