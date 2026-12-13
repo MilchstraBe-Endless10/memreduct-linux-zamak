@@ -51,8 +51,10 @@ enum mr_bal_stop {
     MR_BAL_STOP_LOW_YIELD = 6,
     /* D2-B (issue #33): the two PSI signals must be attributable apart. */
     /* Global /proc/pressure/memory some avg10 >= psi_stop_centi, checked
-     * before a write. The machine is objecting; no batch is issued. */
-    MR_BAL_STOP_GLOBAL_PRESSURE = 7,
+     * before a write or re-checked after a batch. The machine is objecting;
+     * no further batch is issued. The absolute line is never widened by the
+     * local signal. */
+    MR_BAL_STOP_GLOBAL_PSI_ABSOLUTE = 7,
     /* psi_rise_centi is enabled but the target cgroup's memory.pressure is
      * missing, unreadable, malformed or has no "some" line. Fail closed:
      * the round is refused before any real write (or before the next one,
@@ -82,6 +84,22 @@ struct mr_bal_run_config {
     int32_t stop_on_budget;
 };
 
+/* A missing PSI reading, reported inside the uint32_t event fields below.
+ * Deliberately not 0: an unavailable reading is unknown, never "calm". */
+#define MR_BAL_PSI_VALUE_UNKNOWN UINT32_MAX
+
+/* One PSI decision of a run. source: 1 global, 2 local.
+ * kind: 1 sample, 2 stop-decision, 3 shrink-decision. */
+struct mr_bal_psi_event {
+    uint32_t batch_index;    /* batch the reading belongs to; 0 = 写前 */
+    uint8_t source;
+    uint8_t kind;
+    uint32_t value_centi;    /* MR_BAL_PSI_VALUE_UNKNOWN = unavailable */
+    uint32_t threshold_centi;
+};
+
+#define MR_BAL_PSI_EVENTS_MAX 16
+
 struct mr_bal_run_result {
     int64_t status;
     int64_t caps;
@@ -99,6 +117,22 @@ struct mr_bal_run_result {
     int64_t local_psi_round_start_centi; /* cgroup baseline, -1 unknown */
     int64_t local_psi_last_centi;        /* last cgroup sample, -1 unknown */
     int64_t local_psi_available;         /* 1 when the cgroup file was readable */
+    /* D2-B final contract (issue #33): executor-level stop attribution.
+     * psi_local_* carry the round's cgroup-local baseline; stop_psi_* name
+     * the sample that fired the stop. A missing sample is
+     * MR_BAL_PSI_VALUE_UNKNOWN (uint32_t cannot hold -1), never 0. */
+    int32_t psi_local_round_start_centi; /* -1 = 未知/不可用 */
+    uint8_t psi_local_available;         /* 基线读成功 = 1 */
+    uint8_t stop_psi_source;             /* 0 无, 1 global, 2 local */
+    uint32_t stop_psi_value_centi;       /* 触发停止时的采样值 */
+    uint32_t stop_psi_threshold_centi;   /* 触发停止时被比较的阈值 */
+    uint32_t stop_batch_index;           /* 触发停止时的批次序号（0=写前） */
+    /* PSI decision log of this run, oldest first: every local sample, the
+     * pre-write global sample, and the stop/shrink decisions taken on them.
+     * Full after MR_BAL_PSI_EVENTS_MAX entries: further events are dropped
+     * (the count stops growing), the run itself never crashes. */
+    struct mr_bal_psi_event psi_events[MR_BAL_PSI_EVENTS_MAX];
+    uint32_t psi_event_count;
 };
 
 /* Probe the scope read-only: does memory.reclaim exist, and does it accept the
@@ -208,15 +242,22 @@ const char *mr_bal_write_class(void);
 /* ---- D2-B cgroup-local PSI (issue #33) -------------------------------- *
  *
  * The adaptive rise guard reads the TARGET cgroup's own memory.pressure
- * (some avg10), not the machine-wide file. Availability is part of the
- * answer: 1 with *out_centi filled on success; 0 when the file is missing,
- * unreadable, malformed, or has no "some" line. A missing reading is
- * reported as unavailable, never folded into 0. */
-int mr_bal_local_psi_some_centi(int scope_fd, uint32_t *out_centi);
-/* Test seam mirroring mr_bal_local_psi_some_centi. NULL restores the real
- * file read. Only the harness replaces it. */
-typedef int (*mr_bal_local_psi_reader)(int scope_fd, uint32_t *out_centi);
+ * (some avg10), not the machine-wide file. Returns 0 with *some_centi
+ * filled on success; -1 when the file is missing (ENOENT), unreadable
+ * (EACCES), malformed, or has no "some" line — *some_centi is never
+ * written on failure, and a missing reading is NEVER folded into 0.
+ * The "full" line is ignored. */
+int mr_bal_local_psi_some_centi(int scope_fd, uint32_t *some_centi);
+/* Test seam mirroring mr_bal_local_psi_some_centi (same 0 / -1 contract).
+ * NULL restores the real file read. Only the harness replaces it. */
+typedef int (*mr_bal_local_psi_reader)(int scope_fd, uint32_t *some_centi);
 void mr_bal_test_set_local_psi_reader(mr_bal_local_psi_reader reader);
+
+/* Render one PSI event for the harness/audit print, as
+ * "<batch_index>,<source>,<kind>,<value>,<threshold>" with source/kind in
+ * the numeric encoding above and value -1 when the reading was
+ * unavailable. Backed by a static buffer: not thread-safe, harness use. */
+const char *mr_bal_psi_event_line(const struct mr_bal_psi_event *event);
 
 /* ---- D2-B PSI decision log ------------------------------------------- *
  *
