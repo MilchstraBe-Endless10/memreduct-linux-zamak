@@ -16,6 +16,15 @@
  * Prints key=value lines (same names as the harnesses) plus the scoped file
  * charge before/after and the workingset_refault_file delta observed by the
  * runner itself.
+ *
+ * D2-B (issue #33): after the run, one machine-readable line
+ *   PSI_TELEMETRY_JSON {"stop_reason":..., ..., "psi_log":[...]}
+ * carries the additive telemetry fields and every PSI decision the run
+ * recorded (source/value/threshold/batch/decision), so the python
+ * experiment drivers can capture the stop attribution verbatim without
+ * parsing the human-readable lines. The prefix is fixed and the line is a
+ * single line of JSON; all string values come from the backend's own
+ * closed vocabularies and are escaped defensively anyway.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -63,6 +72,66 @@ static uint64_t read_stat_key(int scope_fd, const char *key, int bytes_scale)
 }
 
 #define MIB (1024ull * 1024ull)
+
+#define PSI_TELEMETRY_PREFIX "PSI_TELEMETRY_JSON "
+
+/* One JSON string literal with the minimal escaping. Values come from the
+ * backend's closed vocabularies (mr_bal_*_name, psi log source/decision),
+ * but the runner does not trust that: anything outside the printable safe
+ * set is escaped or hex-escaped so the line stays parseable. */
+static void json_string(const char *text)
+{
+    if (text == NULL) text = "not_observed";
+    putchar('"');
+    for (; *text != '\0'; text++) {
+        unsigned char c = (unsigned char)*text;
+        if (c == '"' || c == '\\') {
+            putchar('\\');
+            putchar((int)c);
+        } else if (c < 0x20u) {
+            printf("\\u%04x", (unsigned)c);
+        } else {
+            putchar((int)c);
+        }
+    }
+    putchar('"');
+}
+
+/* The structured telemetry line: additive run-result fields plus the PSI
+ * decision log ring as it stands after the run. -1 means "not observed";
+ * that is a real answer, never folded into 0. */
+static void print_psi_telemetry(const struct mr_bal_run_result *result)
+{
+    printf(PSI_TELEMETRY_PREFIX);
+    printf("{\"stop_reason\":");
+    json_string(mr_bal_stop_name(result->stop_reason));
+    printf(",\"status\":");
+    json_string(mr_bal_run_status_name(result->status));
+    printf(",\"batches_attempted\":%u", result->batches_attempted);
+    printf(",\"batches_accepted\":%u", result->batches_accepted);
+    printf(",\"global_psi_last_centi\":%lld",
+           (long long)result->global_psi_last_centi);
+    printf(",\"local_psi_round_start_centi\":%lld",
+           (long long)result->local_psi_round_start_centi);
+    printf(",\"local_psi_last_centi\":%lld",
+           (long long)result->local_psi_last_centi);
+    printf(",\"local_psi_available\":%lld",
+           (long long)result->local_psi_available);
+    printf(",\"psi_log\":[");
+    long count = mr_bal_psi_log_count();
+    for (long i = 0; i < count; i++) {
+        if (i > 0) printf(",");
+        printf("{\"source\":");
+        json_string(mr_bal_psi_log_source(i));
+        printf(",\"value\":%lld", mr_bal_psi_log_value(i));
+        printf(",\"threshold\":%lld", mr_bal_psi_log_threshold(i));
+        printf(",\"batch\":%ld", mr_bal_psi_log_batch(i));
+        printf(",\"decision\":");
+        json_string(mr_bal_psi_log_decision(i));
+        printf("}");
+    }
+    printf("]}\n");
+}
 
 int main(int argc, char **argv)
 {
@@ -146,5 +215,6 @@ int main(int argc, char **argv)
     } else {
         printf("refault_delta_runner=unreadable\n");
     }
+    print_psi_telemetry(&result);
     return 0;
 }

@@ -16,3 +16,4 @@ __pycache__/
 /probe/
 /issues/
 /acceptance-*.log
+.agent-teams/

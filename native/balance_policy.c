@@ -623,9 +623,10 @@ int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
     if (next_batch_bytes != NULL) *next_batch_bytes = 0;
     if (step == NULL) return MR_POL_ADAPT_STOP_PRESSURE;
 
-    /* 1. Absolute pressure ceiling. The Q18-B lesson in its sharpest form:
-     * past this line our writes are part of the problem, and no yield number
-     * can buy permission to continue. */
+    /* 1. Absolute pressure ceiling on the WHOLE-MACHINE reading (Issue #33:
+     * this verdict is decided by psi_now vs psi_stop alone). The Q18-B
+     * lesson in its sharpest form: past this line our writes are part of the
+     * problem, and no yield number can buy permission to continue. */
     if (step->psi_stop_centi > 0 && step->psi_now_centi >= step->psi_stop_centi)
         return MR_POL_ADAPT_STOP_PRESSURE;
 
@@ -645,13 +646,28 @@ int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
                          step->batch_requested_bytes) < step->min_yield_centi)
         return MR_POL_ADAPT_STOP_LOW_YIELD;
 
-    /* 4. Rising pressure shrinks the next batch. Shrinking is the only
-     * adaptive direction this review permits; a rise is not yet an objection
-     * (that is the ceiling above) but it is a warning the loop must obey
-     * before the next write, not after it. */
+    /* 4. Issue #33: the relative rise guard is a LOCAL-PSI decision. First
+     * the fail-closed branch: with the guard armed, a missing target-cgroup
+     * reading (-1) stops the round under its own name. The whole-machine
+     * delta is never consulted as a substitute - ambient machine pressure
+     * swings (R4: 19-81% on an idle host) are exactly what this guard must
+     * not be allowed to mistake for our own step's cost. */
+    if (step->psi_rise_centi > 0 &&
+        (step->psi_local_now_centi < 0 || step->psi_local_round_start_centi < 0))
+        return MR_POL_ADAPT_STOP_LOCAL_UNAVAILABLE;
+
+    /* 5. Local pressure rise past the guard halves the next batch. Shrinking
+     * is the only adaptive direction this review permits; a rise is not yet
+     * an objection (that is the whole-machine ceiling above) but it is a
+     * warning about the scope we just touched, and the loop must obey it
+     * before the next write, not after it. Never enlarges; floors at
+     * batch_min. The whole-machine round-start/now pair is deliberately NOT
+     * part of this comparison (Issue #33 regression: global drift must not
+     * shrink a batch). */
     uint64_t next = step->batch_current_bytes;
-    if (step->psi_rise_centi > 0 && step->psi_now_centi > step->psi_round_start_centi &&
-        step->psi_now_centi - step->psi_round_start_centi >= step->psi_rise_centi) {
+    if (step->psi_rise_centi > 0 &&
+        step->psi_local_now_centi - step->psi_local_round_start_centi >=
+            (int32_t)step->psi_rise_centi) {
         next = step->batch_current_bytes / 2ull;
         if (next < step->batch_min_bytes) next = step->batch_min_bytes;
         if (next_batch_bytes != NULL) *next_batch_bytes = next;
@@ -670,6 +686,8 @@ const char *mr_pol_adapt_name(int64_t verdict)
     case MR_POL_ADAPT_STOP_REFAULT: return "stop_refault";
     case MR_POL_ADAPT_STOP_PRESSURE: return "stop_pressure";
     case MR_POL_ADAPT_STOP_LOW_YIELD: return "stop_low_yield";
+    case MR_POL_ADAPT_STOP_LOCAL_UNAVAILABLE:
+        return "stop_local_unavailable";
     default: return "invalid";
     }
 }
