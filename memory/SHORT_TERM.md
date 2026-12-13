@@ -318,3 +318,6 @@
   github.com/VeyraLux/Zamak，键算法逐字节复现，0.2.3 缺陷仍在；fork 备选）。
   全量 842 discover OK；4 生产 profile 验证过。待批准合并。上游 issue 提交
   待用户批准。另：#22/#23（第一轮遗留）仍 open，待处置。
+- **#35 已合并**（99c3ccf），main=99c3ccf，合并后 CI 5/5 绿（4 车道 build-and-test
+  + input-integrity）。第六轮收官。上游提交终止（用户指示，永久）；#22/#23
+  已关闭（分支保留）。无 open PR。
