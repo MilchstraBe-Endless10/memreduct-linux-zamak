@@ -295,3 +295,8 @@
   C 实验（d2b_local_psi_smoke.py + 证据 JSON），已集成并推送
   dev/d2b-cgroup-local-psi @ 9940ceb，**Draft PR #34 已建**。coordinator
   正在独立复核（测试/CI/契约对照）后汇报；合并需用户批准。
+- **第五轮收官（2026-12-13）**：Issue #33 完成——PR #34 Draft @ 424ef5f，
+  CI 11/11 绿（含新 d2b-local-psi 车道），全量 832 discover OK。R4 归因
+  实证：B 臂零产出=整机绝对线写前触发（global 4579/4850≥1000），非
+  psi_rise（局部基线 761/787 可读）。事故：.agent-teams 泄漏进 PR（已除
+  名+gitignore，未进 main）；zam test 链接失败为基线既有。待批准合并。
