@@ -248,7 +248,10 @@ enum mr_pol_adapt {
     MR_POL_ADAPT_SHRINK = 1,       /* continue, next batch half the size */
     MR_POL_ADAPT_STOP_REFAULT = 2, /* pages came straight back: stop */
     MR_POL_ADAPT_STOP_PRESSURE = 3,/* machine objecting: stop */
-    MR_POL_ADAPT_STOP_LOW_YIELD = 4/* step cost not worth it: stop */
+    MR_POL_ADAPT_STOP_LOW_YIELD = 4,/* step cost not worth it: stop */
+    /* D2-B (issue #33): psi_rise enabled but the cgroup-local reading is
+     * unavailable. Fail closed; a missing reading is never treated as 0. */
+    MR_POL_ADAPT_STOP_LOCAL_UNAVAILABLE = 5
 };
 
 struct mr_pol_adaptive_step {
@@ -271,6 +274,13 @@ struct mr_pol_adaptive_step {
      * does not exist in this review. */
     uint64_t batch_current_bytes;
     uint64_t batch_min_bytes;
+    /* D2-B (issue #33): cgroup-local PSI readings for the rise guard, kept
+     * apart from the machine-wide values above. local_psi_available is part
+     * of the answer: 0 means the target cgroup's memory.pressure could not
+     * be read and the rise guard must fail closed, not fold into 0. */
+    int32_t local_psi_available;        /* 1 when the local reading exists */
+    uint32_t local_psi_round_start_centi; /* cgroup baseline when the round began */
+    uint32_t local_psi_now_centi;         /* cgroup reading after the batch */
 };
 
 /* Review one completed batch. next_batch_bytes receives the size the next

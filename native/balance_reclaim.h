@@ -48,7 +48,16 @@ enum mr_bal_stop {
     /* D2 strategy B (pressure-adaptive). New values appended only: the
      * planner and GUI map these by name, never by number. */
     MR_BAL_STOP_REFAULT = 5,
-    MR_BAL_STOP_LOW_YIELD = 6
+    MR_BAL_STOP_LOW_YIELD = 6,
+    /* D2-B (issue #33): the two PSI signals must be attributable apart. */
+    /* Global /proc/pressure/memory some avg10 >= psi_stop_centi, checked
+     * before a write. The machine is objecting; no batch is issued. */
+    MR_BAL_STOP_GLOBAL_PRESSURE = 7,
+    /* psi_rise_centi is enabled but the target cgroup's memory.pressure is
+     * missing, unreadable, malformed or has no "some" line. Fail closed:
+     * the round is refused before any real write (or before the next one,
+     * mid-round). A missing reading is NEVER folded into 0. */
+    MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE = 8
 };
 
 enum mr_bal_run_status {
@@ -84,6 +93,12 @@ struct mr_bal_run_result {
     int32_t error_code;        /* first errno, 0 when none */
     int32_t stopped_early;     /* 1 when a stop condition fired */
     int64_t stop_reason;       /* enum mr_bal_stop value describing the stop */
+    /* D2-B telemetry (issue #33), additive at the end for FFI stability.
+     * -1 means "not observed": a missing reading is unknown, never 0. */
+    int64_t global_psi_last_centi;       /* last global sample, -1 unknown */
+    int64_t local_psi_round_start_centi; /* cgroup baseline, -1 unknown */
+    int64_t local_psi_last_centi;        /* last cgroup sample, -1 unknown */
+    int64_t local_psi_available;         /* 1 when the cgroup file was readable */
 };
 
 /* Probe the scope read-only: does memory.reclaim exist, and does it accept the
@@ -189,6 +204,35 @@ const char *mr_bal_write_log_class(long index);
  * "eagain" | "einval" | "enomem" | "ebusy" | "eperm" | "eacces" | "enoent" |
  * "eio" | "failed_no_errno" | "failed_other" | "not_observed". Never NULL. */
 const char *mr_bal_write_class(void);
+
+/* ---- D2-B cgroup-local PSI (issue #33) -------------------------------- *
+ *
+ * The adaptive rise guard reads the TARGET cgroup's own memory.pressure
+ * (some avg10), not the machine-wide file. Availability is part of the
+ * answer: 1 with *out_centi filled on success; 0 when the file is missing,
+ * unreadable, malformed, or has no "some" line. A missing reading is
+ * reported as unavailable, never folded into 0. */
+int mr_bal_local_psi_some_centi(int scope_fd, uint32_t *out_centi);
+/* Test seam mirroring mr_bal_local_psi_some_centi. NULL restores the real
+ * file read. Only the harness replaces it. */
+typedef int (*mr_bal_local_psi_reader)(int scope_fd, uint32_t *out_centi);
+void mr_bal_test_set_local_psi_reader(mr_bal_local_psi_reader reader);
+
+/* ---- D2-B PSI decision log ------------------------------------------- *
+ *
+ * Every PSI sample a run took, with its source, value, the threshold it was
+ * judged against and the batch index it belongs to, so a stop reason can be
+ * audited after the fact. Bounded ring like the write log; "not_observed"
+ * outside the live window; a missing reading is value -1 (unknown), never 0.
+ * Decisions: "round_start_baseline" | "pre_write_check" | "batch_review".
+ */
+long mr_bal_psi_log_count(void);
+const char *mr_bal_psi_log_source(long index);      /* "global" | "local" */
+long long mr_bal_psi_log_value(long index);         /* centi, -1 unknown */
+long long mr_bal_psi_log_threshold(long index);     /* centi, -1 n/a */
+long mr_bal_psi_log_batch(long index);              /* batch index, -1 n/a */
+const char *mr_bal_psi_log_decision(long index);
+void mr_bal_test_clear_psi_log(void);
 
 const char *mr_bal_stop_name(int64_t stop);
 const char *mr_bal_caps_name(int64_t caps);
