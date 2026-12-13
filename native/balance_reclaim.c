@@ -283,6 +283,87 @@ const char *mr_bal_write_class(void)
     }
 }
 
+/* ---- D2-B PSI decision log (issue #33) -------------------------------- *
+ *
+ * Every PSI sample a run took, with the source it came from, the value it
+ * read, the threshold it was judged against and the batch index it belongs
+ * to, so a stop reason can be audited after the fact instead of inferred.
+ * Same bounded absolute-indexed ring as the write log above, for the same
+ * reason: an unbounded log inside a process that lives as long as the GUI is
+ * a leak with no upper bound.
+ *
+ * "Not observed" is spelled out per field: source/decision "" and
+ * value/threshold/batch -1 outside the live window; a sample that could not
+ * be READ is recorded with value -1 (unknown), never 0, and a threshold that
+ * does not apply to that decision is -1. batch -1 names the round-start
+ * baseline, which belongs to no batch.
+ */
+#define MR_BAL_PSI_LOG 64
+#define MR_BAL_PSI_SOURCE_MAX 8     /* "global" / "local" */
+#define MR_BAL_PSI_DECISION_MAX 24  /* longest: "round_start_baseline" */
+
+static char psi_log_source[MR_BAL_PSI_LOG][MR_BAL_PSI_SOURCE_MAX];
+static long long psi_log_value[MR_BAL_PSI_LOG];
+static long long psi_log_threshold[MR_BAL_PSI_LOG];
+static long psi_log_batch[MR_BAL_PSI_LOG];
+static char psi_log_decision[MR_BAL_PSI_LOG][MR_BAL_PSI_DECISION_MAX];
+static long psi_log_total;
+
+static void psi_log_push(const char *source, long long value,
+                         long long threshold, long batch,
+                         const char *decision)
+{
+    long slot = psi_log_total % MR_BAL_PSI_LOG;
+    snprintf(psi_log_source[slot], sizeof(psi_log_source[slot]), "%.7s", source);
+    psi_log_value[slot] = value;
+    psi_log_threshold[slot] = threshold;
+    psi_log_batch[slot] = batch;
+    snprintf(psi_log_decision[slot], sizeof(psi_log_decision[slot]),
+             "%.23s", decision);
+    psi_log_total++;
+}
+
+long mr_bal_psi_log_count(void) { return psi_log_total; }
+
+/* Is absolute index i still inside the ring? 1 when readable. */
+static int psi_log_live(long index)
+{
+    if (index < 0 || index >= psi_log_total) return 0;
+    return index >= psi_log_total - MR_BAL_PSI_LOG;
+}
+
+const char *mr_bal_psi_log_source(long index)
+{
+    if (!psi_log_live(index)) return "";
+    return psi_log_source[index % MR_BAL_PSI_LOG];
+}
+
+long long mr_bal_psi_log_value(long index)
+{
+    if (!psi_log_live(index)) return -1;
+    return psi_log_value[index % MR_BAL_PSI_LOG];
+}
+
+long long mr_bal_psi_log_threshold(long index)
+{
+    if (!psi_log_live(index)) return -1;
+    return psi_log_threshold[index % MR_BAL_PSI_LOG];
+}
+
+long mr_bal_psi_log_batch(long index)
+{
+    if (!psi_log_live(index)) return -1;
+    return psi_log_batch[index % MR_BAL_PSI_LOG];
+}
+
+const char *mr_bal_psi_log_decision(long index)
+{
+    if (!psi_log_live(index)) return "";
+    return psi_log_decision[index % MR_BAL_PSI_LOG];
+}
+
+void mr_bal_test_clear_psi_log(void) { psi_log_total = 0; }
+
 /* One write, always with swappiness=0. Returns 0 on accept, or the errno. */
 static int reclaim_once(int scope_fd, uint64_t bytes, uint32_t *saved_errno)
 {
@@ -445,6 +526,107 @@ static uint32_t read_psi_some_centi(void)
     return whole * 100u + frac;
 }
 
+/* ---- D2-B cgroup-local PSI (issue #33) -------------------------------- *
+ *
+ * The adaptive rise guard must read the TARGET cgroup's own memory.pressure,
+ * not the machine-wide file: issue #33 splits the two signals apart, and the
+ * local file is the one that says whether this scope's reclaim is pushing
+ * THIS cgroup's own stall rate up.
+ *
+ * Availability is part of the answer. The exported reader returns 1 with the
+ * value filled only when the file opened, read and parsed cleanly; every
+ * other shape (missing file, symlink, empty read, no "some" line, malformed
+ * avg10) is reported as 0 "unavailable". Folding a missing reading into 0
+ * would read as "calm, keep going" — the exact opposite of fail closed.
+ */
+
+static mr_bal_local_psi_reader local_psi_reader_override;
+
+void mr_bal_test_set_local_psi_reader(mr_bal_local_psi_reader reader)
+{
+    local_psi_reader_override = reader;
+}
+
+/* Parse the "some" line's avg10 out of a memory.pressure buffer, in
+ * hundredths of a percent. Same two-decimal arithmetic as
+ * read_psi_some_centi(), but the line is LOCATED first: the cgroup file is
+ * "some ..." then "full ...", and a file that only carries a full/total line
+ * must not be mistaken for a some reading.
+ *
+ * Strict on purpose, mirroring the fail-closed rule above: no some line, no
+ * avg10= inside it, a non-numeric value, "avg10=1.2.3", a third decimal, a
+ * value too long for the arithmetic, or a line cut off before its newline
+ * are all "unreadable". Returns 1 with *out filled, 0 otherwise. */
+static int parse_local_psi_some(const char *text, uint32_t *out)
+{
+    for (const char *line = text; *line != '\0';) {
+        const char *line_end = strchr(line, '\n');
+        if (line_end == NULL) {
+            /* PSI files newline-terminate every line; a line that runs to
+             * the end of the buffer was truncated by the read. */
+            return 0;
+        }
+        if (line_end - line >= 6 && strncmp(line, "some ", 5) == 0) {
+            /* Only this line: the full line's avg10 must never be read. */
+            const char *avg = NULL;
+            for (const char *p = line + 5; p + 6 <= line_end; p++) {
+                if (strncmp(p, "avg10=", 6) == 0) {
+                    avg = p + 6;
+                    break;
+                }
+            }
+            if (avg == NULL) return 0;
+            uint32_t whole = 0, frac = 0;
+            int digits = 0;
+            while (*avg >= '0' && *avg <= '9' && digits < 4) {
+                whole = whole * 10u + (uint32_t)(*avg - '0');
+                avg++;
+                digits++;
+            }
+            if (digits == 0) return 0;
+            if (*avg == '.') {
+                avg++;
+                int frac_digits = 0;
+                while (*avg >= '0' && *avg <= '9' && frac_digits < 2) {
+                    frac = frac * 10u + (uint32_t)(*avg - '0');
+                    avg++;
+                    frac_digits++;
+                }
+                while (frac_digits < 2) {
+                    frac *= 10u;
+                    frac_digits++;
+                }
+            }
+            /* The value must end at a separator: "1.2.3" and "1.234" leave
+             * a stray character here and are rejected. */
+            if (*avg != ' ' && *avg != '\n') return 0;
+            *out = whole * 100u + frac;
+            return 1;
+        }
+        line = line_end + 1;
+    }
+    return 0; /* no "some" line: unavailable, never 0 */
+}
+
+int mr_bal_local_psi_some_centi(int scope_fd, uint32_t *out_centi)
+{
+    if (local_psi_reader_override != NULL)
+        return local_psi_reader_override(scope_fd, out_centi);
+    if (scope_fd < 0 || out_centi == NULL) return 0;
+    /* Same open discipline as every control file in this tree: opened
+     * relative to the caller's directory fd, never following a symlink, so
+     * a planted memory.pressure cannot redirect the read. */
+    int fd = openat(scope_fd, "memory.pressure",
+                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    char text[512];
+    ssize_t got = read(fd, text, sizeof(text) - 1);
+    (void)close(fd);
+    if (got <= 0) return 0;
+    text[got] = '\0';
+    return parse_local_psi_some(text, out_centi);
+}
+
 int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
                        struct mr_bal_run_result *out)
 {
@@ -452,6 +634,11 @@ int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
     memset(out, 0, sizeof(*out));
     out->status = MR_BAL_RUN_BAD_REQUEST;
     out->caps = MR_BAL_CAPS_UNKNOWN;
+    /* D2-B telemetry: not observed is -1, never 0. Strategy A does not read
+     * the cgroup-local file, so its local fields stay "unknown" here. */
+    out->global_psi_last_centi = -1;
+    out->local_psi_round_start_centi = -1;
+    out->local_psi_last_centi = -1;
     if (scope_fd < 0 || config->budget_bytes == 0 || config->batch_bytes == 0 ||
         config->batch_bytes > config->budget_bytes || config->max_batches == 0) {
         return 0;
@@ -486,6 +673,7 @@ int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
          * issued once the machine has started objecting. */
         if (config->psi_stop_centi > 0) {
             uint32_t psi = read_psi_some_centi();
+            out->global_psi_last_centi = psi;
             if (psi >= config->psi_stop_centi) {
                 stopped = 1;
                 stop_reason = MR_BAL_STOP_STALL_RISING;
@@ -558,6 +746,8 @@ const char *mr_bal_stop_name(int64_t stop)
     case MR_BAL_STOP_ERROR: return "error";
     case MR_BAL_STOP_REFAULT: return "refault";
     case MR_BAL_STOP_LOW_YIELD: return "low_yield";
+    case MR_BAL_STOP_GLOBAL_PRESSURE: return "global_pressure";
+    case MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE: return "local_psi_unavailable";
     default: return "invalid";
     }
 }
@@ -583,8 +773,12 @@ const char *mr_bal_caps_name(int64_t caps)
  * on identical inputs. If you change one, change both and the test.
  *
  * Precedence, mirroring the Q14/Q18-B one (cheapest, most irreversible
- * first): pressure ceiling, then refault, then yield, then shrink-and-
- * continue. No branch here ever enlarges a batch.
+ * first): global pressure ceiling, then refault, then yield, then shrink-
+ * and-continue. Since issue #33 the pressure layer is two attributable
+ * signals: the machine-wide absolute ceiling (GLOBAL_PRESSURE, checked
+ * before every write) and the target cgroup's own rise over the round
+ * baseline (a shrink signal only, never a stop — and fail closed when the
+ * cgroup file cannot be read). No branch here ever enlarges a batch.
  */
 
 static mr_bal_psi_reader psi_reader_override;
@@ -627,6 +821,9 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
     memset(out, 0, sizeof(*out));
     out->status = MR_BAL_RUN_BAD_REQUEST;
     out->caps = MR_BAL_CAPS_UNKNOWN;
+    out->global_psi_last_centi = -1;
+    out->local_psi_round_start_centi = -1;
+    out->local_psi_last_centi = -1;
     if (scope_fd < 0 || config->budget_bytes == 0 ||
         config->batch_start_bytes == 0 || config->batch_min_bytes == 0 ||
         config->batch_min_bytes > config->batch_start_bytes ||
@@ -649,20 +846,53 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
 
     uint64_t remaining = config->budget_bytes;
     uint64_t batch = config->batch_start_bytes;
-    uint32_t psi_round_start = psi_some_centi();
     int stopped = 0;
     int64_t stop_reason = MR_BAL_STOP_NONE;
+
+    /* Round-start LOCAL baseline, taken after the probe and before the first
+     * write (issue #33). The rise guard now measures the target cgroup's own
+     * memory.pressure against this baseline; the machine-wide file no longer
+     * takes part in the shrink decision. When the guard is enabled but the
+     * cgroup file is missing, unreadable or malformed, the round is refused
+     * BEFORE any real write: a missing reading is unknown, never calm, so
+     * the only safe answer is zero memory.reclaim writes. */
+    uint32_t local_baseline = 0;
+    if (config->psi_rise_centi > 0) {
+        uint32_t local = 0;
+        int ok = mr_bal_local_psi_some_centi(scope_fd, &local);
+        psi_log_push("local", ok ? (long long)local : -1, -1, -1,
+                     "round_start_baseline");
+        if (!ok) {
+            out->status = MR_BAL_RUN_STOPPED;
+            out->stopped_early = 1;
+            out->stop_reason = MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE;
+            return 0;
+        }
+        local_baseline = local;
+        out->local_psi_round_start_centi = (int64_t)local;
+        out->local_psi_last_centi = (int64_t)local;
+        out->local_psi_available = 1;
+    }
 
     for (uint32_t i = 0; i < config->max_batches && remaining > 0; i++) {
         if (stopped) break;
 
         /* Stop BEFORE writing: once the machine is objecting, the next
-         * batch is not issued (same shape as strategy A's PSI guard). */
-        if (config->psi_stop_centi > 0 &&
-            psi_some_centi() >= config->psi_stop_centi) {
-            stopped = 1;
-            stop_reason = MR_BAL_STOP_STALL_RISING;
-            break;
+         * batch is not issued (same shape as strategy A's PSI guard). The
+         * absolute global ceiling stays first in precedence and is never
+         * widened by the local signal: this stop is attributable apart, as
+         * MR_BAL_STOP_GLOBAL_PRESSURE. */
+        if (config->psi_stop_centi > 0) {
+            uint32_t psi_now = psi_some_centi();
+            out->global_psi_last_centi = psi_now;
+            psi_log_push("global", (long long)psi_now,
+                         (long long)config->psi_stop_centi, (long)i,
+                         "pre_write_check");
+            if (psi_now >= config->psi_stop_centi) {
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_GLOBAL_PRESSURE;
+                break;
+            }
         }
 
         uint64_t file_before = 0, refault_before = 0;
@@ -710,10 +940,18 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         if (config->psi_stop_centi > 0 || config->refault_limit_bytes > 0 ||
             config->min_yield_centi > 0 || config->psi_rise_centi > 0) {
             uint32_t psi_now = psi_some_centi();
-            /* Same precedence as mr_pol_adaptive_review(). */
+            out->global_psi_last_centi = psi_now;
+            psi_log_push("global", (long long)psi_now,
+                         config->psi_stop_centi > 0
+                             ? (long long)config->psi_stop_centi : -1,
+                         (long)i, "batch_review");
+            /* Same precedence as mr_pol_adaptive_review(): the absolute
+             * global ceiling first, then refault, then yield. A stop here
+             * skips the local read entirely: no decision beyond the stop
+             * is taken. */
             if (config->psi_stop_centi > 0 && psi_now >= config->psi_stop_centi) {
                 stopped = 1;
-                stop_reason = MR_BAL_STOP_STALL_RISING;
+                stop_reason = MR_BAL_STOP_GLOBAL_PRESSURE;
             } else if (config->refault_limit_bytes > 0 &&
                        refault > config->refault_limit_bytes) {
                 stopped = 1;
@@ -723,11 +961,32 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
                 stopped = 1;
                 stop_reason = MR_BAL_STOP_LOW_YIELD;
             }
-            if (!stopped && config->psi_rise_centi > 0 &&
-                psi_now > psi_round_start &&
-                psi_now - psi_round_start >= config->psi_rise_centi) {
-                batch = batch / 2ull;
-                if (batch < config->batch_min_bytes) batch = config->batch_min_bytes;
+            /* LOCAL rise (issue #33): judged on the target cgroup's own
+             * memory.pressure against the round-start baseline, never on
+             * the machine-wide file. Two outcomes and neither stops the
+             * round by itself:
+             *   - the read failed: fail closed — the stop latches here so
+             *     the NEXT write is refused, but this batch already landed;
+             *   - the read succeeded and rose by at least psi_rise_centi:
+             *     shrink the next batch. Shrinking, never stopping, is the
+             *     whole separation: a local rise is a throttle, not an
+             *     objection from the machine. */
+            if (!stopped && config->psi_rise_centi > 0) {
+                uint32_t local_now = 0;
+                int ok = mr_bal_local_psi_some_centi(scope_fd, &local_now);
+                out->local_psi_last_centi = ok ? (int64_t)local_now : -1;
+                out->local_psi_available = ok ? 1 : 0;
+                psi_log_push("local", ok ? (long long)local_now : -1,
+                             (long long)config->psi_rise_centi, (long)i,
+                             "batch_review");
+                if (!ok) {
+                    stopped = 1;
+                    stop_reason = MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE;
+                } else if (local_now > local_baseline &&
+                           local_now - local_baseline >= config->psi_rise_centi) {
+                    batch = batch / 2ull;
+                    if (batch < config->batch_min_bytes) batch = config->batch_min_bytes;
+                }
             }
         }
         (void)step_ms; /* recorded via the write seam timestamps */
