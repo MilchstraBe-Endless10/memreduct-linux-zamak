@@ -24,7 +24,9 @@ printf 'Shell syntax: PASS (%s scripts)\n' "${#shell_files[@]}" \
 python3 -m unittest discover -s tests -v 2>&1 | tee "$artifact_dir/c-safety-tests.log"
 zam check . 2>&1 | tee "$artifact_dir/zam-check.log"
 zam test . 2>&1 | tee "$artifact_dir/zam-test.log"
-zam build . 2>&1 | tee "$artifact_dir/zam-build.log"
+# Unified build gate: the builder itself runs `zam build .` and passes its
+# output (including the OUTPUT line) through to this tee.
+"$root/scripts/zam-build.sh" "$(pwd)" 2>&1 | tee "$artifact_dir/zam-build.log"
 
 binary_rel="$(sed -n 's/^OUTPUT //p' "$artifact_dir/zam-build.log" | tail -n 1)"
 [[ -n "$binary_rel" && -x "$binary_rel" ]] || {
@@ -59,12 +61,10 @@ grep -q 'async_privileged_production.c' "$artifact_dir/production-zam.toml"
 grep -q 'gui_window_prod.c' "$artifact_dir/production-zam.toml"
 ! grep -q 'gui_test.c' "$artifact_dir/production-zam.toml"
 cd "$work"
-# The compiler caches objects by a key that can miss content changes on a
-# cold runner; point it at a per-run cache directory so every object is
-# built from the checked-out sources, not from a stale global cache.
-export ZAMAK_CACHE_DIR="$RUNNER_TEMP/zamak-cache"
-mkdir -p "$ZAMAK_CACHE_DIR"
-zam build . 2>&1 | tee "$artifact_dir/production-zam-build.log"
+# ZAMAK_CACHE_DIR injection removed: the unified builder manages its own
+# project-local cache at build/.zam-cache, and this work tree is a fresh
+# mktemp directory, so the cache is per-run isolated by construction.
+"$root/scripts/zam-build.sh" "$work" 2>&1 | tee "$artifact_dir/production-zam-build.log"
 production_binary_rel="$(sed -n 's/^OUTPUT //p' "$artifact_dir/production-zam-build.log" | tail -n 1)"
 [[ -n "$production_binary_rel" && -x "$production_binary_rel" ]] || {
   printf 'Zamak did not produce a production executable (OUTPUT=%s).\n' "$production_binary_rel" >&2
