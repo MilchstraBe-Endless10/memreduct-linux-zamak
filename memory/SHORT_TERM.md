@@ -302,3 +302,13 @@
   名+gitignore，未进 main）；zam test 链接失败为基线既有。待批准合并。
 - **#34 已合并**（4438ec9），main=4438ec9，合并后 CI 4/4 绿。第五轮收官。
   局部 PSI 守卫进主干：整机硬停止 10% 保留 + 局部只缩批 + fail-closed。
+- **第六轮（2026-12-13）Zamak 构建缓存彻底修复**：coordinator strace 摸清
+  zam 0.2.0 编译契约（源复制为 program.c、-I 源目录+vendor libui+gtk
+  pkg-config、-O2 -std=c11 -funroll-loops、manifest 无 defines 字段）；发现
+  OBJECT 行含 key→源映射、链接缓存=<key>.exe。重写 scripts/zam-build.sh
+  （dev/c-zam-cache-fix @ 9f1f1a7 已推送）：每次必跑 zam build（指纹只做失
+  效不做跳过）、传递 include 内容寻址指纹（路径列表哈希曾致内容盲——已修）、
+  选择性失效（keymap 映射删我方 .obj+.exe，vendor 保留省 22s）、flock 并发
+  串行、原子状态+失败回滚。夹具实证：b.c f→3 语义变化→新二进制输出 3 2。
+  A（入口统一 dev/c-cache-entrypoints）+ B（8 场景回归 dev/c-cache-tests）
+  并行进行中；C（编译器研究）待空位。
