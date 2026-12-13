@@ -289,3 +289,9 @@
 - **#32 已合并**（c36aabf），main=c36aabf，合并后 CI 4/4 绿。第四轮收官。
   非空闲测量方法论成为仓库默认实验方法；B 守卫接线待办：cgroup 局部 PSI
   或绝对阈值（不放宽安全门）。
+- **第五轮（2026-12-13）Issue #33 D2-B 局部 PSI**：Agent Team 直接在主
+  工作树完成全链（未用指定 /tmp worktree）：A C 后端（局部 PSI reader +
+  global/local 停止分离 + PSI 决策日志）、B 策略核（local rise 缩批）、
+  C 实验（d2b_local_psi_smoke.py + 证据 JSON），已集成并推送
+  dev/d2b-cgroup-local-psi @ 9940ceb，**Draft PR #34 已建**。coordinator
+  正在独立复核（测试/CI/契约对照）后汇报；合并需用户批准。
