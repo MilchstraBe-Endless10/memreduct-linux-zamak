@@ -12,6 +12,11 @@ use settings_ui
 use auto_mode
 use std/fs
 use zram
+use diagnostics
+use planner
+use smart_clean_ui
+use std/env
+use std/string
 
 # Balanced clean (Issue #12): every string the entry point shows comes from a
 # pure helper, so the wording is testable without a window and no two paths can
@@ -586,6 +591,43 @@ struct MainWindow:
     flow_cap_slab_bytes: i64
     flow_avail_kib: i64
     flow_file_kib: i64
+    # R7 smart clean (Agent D): the one-click flow the clean button drives.
+    # Sampling is tick-paced (the GUI thread never sleeps: each tick reads a
+    # few /proc files at most), the plan is the pure planner core, and the
+    # execution reuses the existing balance_exec path one batch per tick.
+    # The authorization/guard chain is the existing one, unchanged; the
+    # planner gate sits IN FRONT of it and can only refuse.
+    smart_view: i64
+    smart_phase: i64
+    # 0 = fresh sample, 1 = plan computed; the two-step split keeps "分析中"
+    # visible for at least one tick and bounds the work per tick.
+    smart_step: i64
+    smart_mock: bool
+    smart_folded: bool
+    smart_plan: planner.Plan
+    smart_sys: diagnostics.SysSnapshot
+    smart_scopes: [planner.ScopeSummary]
+    smart_vmstat_text: string
+    smart_estimate_bytes: i64
+    smart_batches: i64
+    smart_pre_available: i64
+    smart_pre_psi_centi: i64
+    smart_pre_refault_pages: i64
+    smart_pre_zram_compr_kib: i64
+    smart_requested: i64
+    smart_accepted: i64
+    smart_target_delta: i64
+    smart_stop: string
+    smart_verdict: string
+    # Settle observation: tick-paced sampling at +30 s and +60 s, then the
+    # telemetry JSON is (re)written. No peak is recorded anywhere: the
+    # headline is always a settled observation.
+    smart_settle_ticks: i64
+    smart_settled30: i64
+    smart_settled60: i64
+    smart_done30: bool
+    smart_done60: bool
+    smart_telemetry_path: string
     # PRD F-06 phase 1: the ZRAM read-only row. The fields below are filled from
     # one mr_zram_gui_refresh() per tick and read only by draw_zram_rows, so the
     # row always describes the tick being drawn. No field here is a user action
@@ -2062,6 +2104,12 @@ fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
     # The result panel is modal for clicks: a number the user is reading must
     # not be silently replaced because a click slipped through to the list
     # behind it. Only the close button answers while it is open.
+    if s.smart_view == 1:
+        # The smart panel is modal too; only its two controls answer.
+        let smart_panel = ui_geometry.pulse_panel_rect(s.width, s.height)
+        if ui_geometry.pulse_close_rect(&smart_panel).contains(x, y): return 960.0
+        if smart_fold_rect(&smart_panel).contains(x, y): return 961.0
+        return 0.0
     if s.pulse_view == 1:
         if ui_geometry.pulse_close_rect(&ui_geometry.pulse_panel_rect(s.width, s.height)).contains(x, y): return 930.0
         return 0.0
@@ -2597,6 +2645,8 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_language_menu(s, p, &fg, &border, &surface, &hot)
     if s.clean_state == 1: draw_clean_confirmation(s, p, &fg, &secondary, &border, &surface, &hot)
     draw_xproc(s, p, &fg, &secondary, &disabled, &border, &surface, &hot)
+    if s.smart_view == 1:
+        draw_smart_panel(s, p, &fg, &secondary, &disabled, &border, &surface, &hot)
     if s.pulse_view == 1:
         draw_pulse_panel(s, p, &fg, &secondary, &border, &surface, &hot)
     if s.flow_view == 1:
@@ -2895,6 +2945,470 @@ fn draw_flow_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 2),
             label(s.zh, "Done. The result panel carries the measured outcome.", "完成。结果面板承载实测结果。"), fg, size=8.0)
     xproc_button(p, ui_geometry.flow_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
+
+# ---- R7 smart clean (Agent D): the one-click flow -------------------------
+#
+# Phases: ANALYZING (tick-paced read-only sampling, then the pure planner) ->
+# DECLINED (worth_cleaning=false: reasons shown, NOTHING executed) or
+# EXECUTING (one balance_exec batch per tick, the existing authorized path,
+# guards untouched) -> RESULT (settled +30 s/+60 s observations, telemetry
+# JSON in the user's cache dir). The GUI thread never sleeps: every step is
+# bounded read work driven by the same 1 s tick the mock clean uses.
+
+fn smart_vmstat_counter(text: &string, key: &string) -> i64:
+    # /proc/vmstat counter in pages; -1 when absent. Local parser: the
+    # diagnostics module keeps its vmstat helpers private and exposes only
+    # rates.
+    for line in text.lines():
+        let fields = line.words()
+        if len(fields) < 2: continue
+        if fields[0] != key: continue
+        let value = string.parse_i64(fields[1]) catch e: return -1
+        if value < 0: return -1
+        return value
+    -1
+
+fn smart_refault_pages(text: &string) -> i64:
+    # Same evidence chain as diagnostics.zm: per-cache-series counters when
+    # the kernel ships them, the older pgrefault triple otherwise; any
+    # missing component makes the whole number unknown.
+    let anon = smart_vmstat_counter(text, "workingset_refault_anon")
+    let file = smart_vmstat_counter(text, "workingset_refault_file")
+    if anon >= 0 and file >= 0: return anon + file
+    let dma = smart_vmstat_counter(text, "pgrefault_dma")
+    let normal = smart_vmstat_counter(text, "pgrefault_normal")
+    let movable = smart_vmstat_counter(text, "pgrefault_movable")
+    if dma >= 0 and normal >= 0 and movable >= 0: return dma + normal + movable
+    -1
+
+fn smart_mmstat_compr_kib(text: &string) -> i64:
+    # /sys/block/zram0/mm_stat column 1 (compr) in bytes -> KiB; -1 unknown.
+    let fields = text.words()
+    if len(fields) < 2: return -1
+    let value = string.parse_i64(fields[1]) catch e: return -1
+    if value < 0: return -1
+    value // 1024
+
+fn smart_open(s: &mut MainWindow):
+    # The clean button's new entry point (R7). The four-step flow and the
+    # balanced picker remain untouched for the menu paths.
+    s.pulse_view = 0
+    s.smart_view = 1
+    s.smart_phase = smart_clean_ui.PHASE_ANALYZING
+    s.smart_step = 0
+    s.smart_mock = s.test_mode
+    s.smart_folded = smart_clean_ui.fold_default()
+    s.smart_plan = smart_clean_ui.mock_declined_plan()
+    s.smart_sys = diagnostics.empty_sys()
+    s.smart_scopes = []
+    s.smart_estimate_bytes = -1
+    s.smart_batches = 0
+    s.smart_requested = -1
+    s.smart_accepted = -1
+    s.smart_target_delta = -1
+    s.smart_stop = ""
+    s.smart_verdict = ""
+    s.smart_settle_ticks = 0
+    s.smart_settled30 = -1
+    s.smart_settled60 = -1
+    s.smart_done30 = false
+    s.smart_done60 = false
+    s.smart_telemetry_path = ""
+    s.status = label(s.zh, "Smart clean: analyzing memory...", "智能清理：正在分析内存...")
+    if s.test_mode:
+        let src = if s.smart_mock: "mock" else: "proc"
+        mr_runtime_emit(f"CI_SMART_FLOW phase=analyzing source={src}")
+    s.canvas.redraw()
+
+fn smart_close(s: &mut MainWindow):
+    # Closing only hides the panel. An EXECUTING round finishes in the tick
+    # and writes its telemetry either way; a closed-and-finished round moves
+    # to CLOSED there.
+    s.smart_view = 0
+    if s.smart_phase != smart_clean_ui.PHASE_EXECUTING and s.smart_phase != smart_clean_ui.PHASE_RESULT:
+        s.smart_phase = smart_clean_ui.PHASE_CLOSED
+    if s.test_mode: mr_runtime_emit("CI_SMART_FLOW phase=closed")
+    s.canvas.redraw()
+
+fn smart_declined_plan_for(s: &MainWindow, fallback: string) -> planner.Plan:
+    if s.smart_mock: return smart_clean_ui.declined_plan_with(&fallback)
+    smart_build_plan(s)
+
+fn smart_build_plan(s: &MainWindow) -> planner.Plan:
+    let sum = smart_clean_ui.sys_summary(&s.smart_sys)
+    let cfg = planner.config_default()
+    planner.plan(&sum, copy(&s.smart_scopes), &cfg)
+
+fn smart_analyze_step(s: &mut MainWindow):
+    if s.smart_step == 0:
+        # Tick 1: whole-machine sources and the user's own leaf scopes,
+        # read-only, no sleeps. A dead meminfo refuses the round here.
+        if s.smart_mock:
+            s.smart_scopes = smart_clean_ui.mock_scopes()
+            s.smart_estimate_bytes = smart_clean_ui.estimate_from_summaries(&s.smart_scopes)
+            s.smart_step = 1
+            return
+        let meminfo = fs.read("/proc/meminfo") catch e: ""
+        if meminfo == "":
+            s.smart_plan = smart_clean_ui.declined_plan_with("telemetry_missing")
+            smart_decline(s, "telemetry_missing")
+            return
+        let pressure = fs.read("/proc/pressure/memory") catch e: ""
+        let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+        let swaps = fs.read("/proc/swaps") catch e: ""
+        let vmstat = fs.read("/proc/vmstat") catch e: ""
+        s.smart_sys = diagnostics.parse_sys(&meminfo, "", &pressure, &mm_stat, &swaps, i64(time.time()))
+        s.smart_vmstat_text = vmstat
+        let uid_text = fs.read("/proc/self/status") catch e: ""
+        let uid = smart_clean_ui.uid_from_status(&uid_text)
+        let mut summaries: [planner.ScopeSummary] = []
+        if uid >= 0:
+            let bases = diagnostics.user_scope_bases("/sys/fs/cgroup", uid) catch e: []
+            for base in bases:
+                let found = diagnostics.scopes_under(&base) catch e: []
+                for i in 0..len(found):
+                    let item = &found[i]
+                    # Convert at the boundary: the display and the plan both
+                    # read the summary, and no borrowed scope escapes the loop.
+                    summaries.push(smart_clean_ui.scope_summary(item))
+        let estimate = smart_clean_ui.estimate_from_summaries(&summaries)
+        s.smart_scopes = summaries
+        s.smart_estimate_bytes = estimate
+        s.smart_step = 1
+        s.canvas.redraw()
+    else:
+        # Tick 2: fill the two rate fields from the two vmstat texts (dt =
+        # one tick), then let the pure planner decide. In mock mode the
+        # fixture machine is healthy, so the plan refuses deterministically.
+        if not s.smart_mock:
+            let vm_after = fs.read("/proc/vmstat") catch e: ""
+            let before_text = copy(&s.smart_vmstat_text)
+            let mut sys_copy = copy(&s.smart_sys)
+            diagnostics.apply_vmstat_rates(&mut sys_copy, &before_text, &vm_after, 1000)
+            s.smart_sys = sys_copy
+        if s.smart_mock:
+            let cfg = planner.config_default()
+            s.smart_plan = planner.plan(&smart_clean_ui.mock_sys_summary(), smart_clean_ui.mock_scopes(), &cfg)
+        else:
+            s.smart_plan = smart_build_plan(s)
+        if s.test_mode:
+            let worth = if s.smart_plan.worth_cleaning: "true" else: "false"
+            let reason = smart_clean_ui.refusal_reason(&s.smart_plan)
+            mr_runtime_emit(f"CI_SMART_PLAN worth={worth} reason={reason} rationale_count={len(s.smart_plan.rationale)} targets={len(s.smart_plan.targets)}")
+        if not s.smart_plan.worth_cleaning:
+            let decline_reason = smart_clean_ui.refusal_reason(&s.smart_plan)
+            smart_decline(s, decline_reason)
+        else:
+            smart_execute_start(s)
+
+fn smart_decline(s: &mut MainWindow, reason: string):
+    # worth_cleaning=false or nothing eligible: show WHY, execute nothing.
+    let marker = f"CI_SMART_RESULT outcome=declined reason={reason} requested=0 accepted=0 reclaimed_nothing=true"
+    s.smart_phase = smart_clean_ui.PHASE_DECLINED
+    s.smart_stop = reason
+    s.smart_requested = 0
+    s.smart_accepted = 0
+    s.smart_target_delta = 0
+    s.status = label(s.zh, "Smart clean: nothing worth doing.", "智能清理：无需清理。")
+    if s.test_mode:
+        mr_runtime_emit(marker)
+    s.canvas.redraw()
+
+fn smart_execute_start(s: &mut MainWindow):
+    # EXACTLY the enrollment sequence of the existing flow_execute: same
+    # refresh, same eligible-only enrollment, same action-record bracket.
+    # Nothing here widens the scope or weakens a gate.
+    bal_refresh(s)
+    bal_rescan(s)
+    mr_bal_bridge_policy_enroll_clear()
+    let mut enrolled = 0
+    let count = s.bal_scope_count
+    for i in 0..count:
+        if mr_bal_bridge_scope_refresh(i) == 1 and mr_bal_bridge_scope_eligible() == 1:
+            enrolled += mr_bal_bridge_policy_enroll(i)
+    if enrolled == 0:
+        mr_bal_bridge_action_begin()
+        mr_bal_bridge_action_close_auto()
+        s.smart_plan = smart_clean_ui.declined_plan_with("no_eligible_scope")
+        smart_decline(s, "no_eligible_scope")
+        if s.test_mode: mr_runtime_emit("CI_SMART_FLOW outcome=no-eligible-target enrolled=0")
+        return
+    mr_bal_bridge_action_begin()
+    # Pre-run baseline for the settle observations. The plan's prediction
+    # stays on the plan; these are the run's own BEFORE values.
+    s.smart_pre_available = mr_mem_available_bytes()
+    s.smart_pre_psi_centi = memory.psi_some_avg10_centi() catch e: -1
+    let vmstat = fs.read("/proc/vmstat") catch e: ""
+    s.smart_pre_refault_pages = smart_refault_pages(&vmstat)
+    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    s.smart_pre_zram_compr_kib = smart_mmstat_compr_kib(&mm_stat)
+    let started = mr_bal_bridge_policy_plan() == 1
+    if s.test_mode:
+        mr_runtime_emit(f"CI_SMART_FLOW phase=executing enrolled={enrolled} plan_started={started}")
+    if not started:
+        # The C-side policy refused to plan (its guards, unchanged): close
+        # the round honestly with the policy's own verdict.
+        mr_bal_bridge_policy_finish()
+        mr_bal_bridge_action_close_auto()
+        s.smart_stop = mr_bal_bridge_policy_stop_name()
+        s.smart_verdict = mr_bal_bridge_policy_verdict_name()
+        s.smart_requested = 0
+        s.smart_accepted = 0
+        s.smart_target_delta = 0
+        smart_open_result(s)
+        return
+    s.smart_phase = smart_clean_ui.PHASE_EXECUTING
+    s.smart_batches = 0
+    s.canvas.redraw()
+
+fn smart_execute_step(s: &mut MainWindow):
+    # One batch per tick: the same run_batch/continue sequence the existing
+    # flow runs in a tight loop, paced by the GUI timer. The C-side guards
+    # (PSI, refault, swap cost) are consulted by continue() exactly as
+    # before — only the pacing differs.
+    if s.smart_batches < 32 and mr_bal_bridge_policy_run_batch() == 1:
+        s.smart_batches += 1
+        if s.test_mode:
+            mr_runtime_emit(f"CI_SMART_BATCH n={s.smart_batches} requested={mr_bal_bridge_policy_requested_total()} accepted={mr_bal_bridge_policy_observed_bytes()}")
+        if mr_bal_bridge_policy_continue() == 1: return
+    smart_finish_run(s)
+
+fn smart_finish_run(s: &mut MainWindow):
+    mr_bal_bridge_policy_finish()
+    mr_bal_bridge_action_close_auto()
+    s.smart_requested = mr_bal_bridge_policy_requested_total()
+    s.smart_accepted = mr_bal_bridge_policy_observed_bytes()
+    s.smart_target_delta = s.smart_accepted
+    s.smart_stop = mr_bal_bridge_policy_stop_name()
+    s.smart_verdict = mr_bal_bridge_policy_verdict_name()
+    smart_open_result(s)
+
+fn smart_open_result(s: &mut MainWindow):
+    s.smart_phase = smart_clean_ui.PHASE_RESULT
+    s.smart_settle_ticks = 0
+    smart_write_telemetry(s)
+    if s.test_mode:
+        mr_runtime_emit(f"CI_SMART_RESULT outcome=executed requested={s.smart_requested} accepted={s.smart_accepted} stop={s.smart_stop} batches={mr_bal_bridge_policy_batches_issued()}")
+    s.status = label(s.zh, "Smart clean: round finished; observing for 60 s.", "智能清理：本轮结束，观测 60 秒中。")
+    s.canvas.redraw()
+
+fn smart_settle_step(s: &mut MainWindow):
+    s.smart_settle_ticks += 1
+    let t = s.smart_settle_ticks
+    if t == 30 and not s.smart_done30:
+        let avail = mr_mem_available_bytes()
+        if s.smart_pre_available >= 0 and avail >= 0:
+            s.smart_settled30 = avail - s.smart_pre_available
+        else:
+            s.smart_settled30 = -1
+        s.smart_done30 = true
+        smart_write_telemetry(s)
+        if s.test_mode:
+            mr_runtime_emit(f"CI_SMART_SETTLE t=30 available_delta={s.smart_settled30} observation=true")
+        s.canvas.redraw()
+    if t == 60 and not s.smart_done60:
+        let avail = mr_mem_available_bytes()
+        if s.smart_pre_available >= 0 and avail >= 0:
+            s.smart_settled60 = avail - s.smart_pre_available
+        else:
+            s.smart_settled60 = -1
+        s.smart_done60 = true
+        smart_write_telemetry(s)
+        if s.test_mode:
+            mr_runtime_emit(f"CI_SMART_SETTLE t=60 available_delta={s.smart_settled60} observation=true")
+        if s.smart_view == 0:
+            s.smart_phase = smart_clean_ui.PHASE_CLOSED
+        s.canvas.redraw()
+
+fn smart_cache_dir() -> string:
+    let cache = env.var("XDG_CACHE_HOME") catch e: ""
+    if cache != "": return cache
+    let home = env.var("HOME") catch e: ""
+    if home == "": return ""
+    home + "/.cache"
+
+fn smart_write_telemetry(s: &mut MainWindow):
+    # Persist the run record in the user's cache dir (never preferences.conf).
+    # The headline number downstream is the SETTLED delta; the record has no
+    # peak field at all.
+    let mut r = smart_clean_ui.empty_record()
+    r.pre_available_bytes = s.smart_pre_available
+    r.pre_psi_centi = s.smart_pre_psi_centi
+    r.pre_refault_pages = s.smart_pre_refault_pages
+    r.pre_zram_compr_kib = s.smart_pre_zram_compr_kib
+    r.requested_bytes = s.smart_requested
+    r.accepted_bytes = s.smart_accepted
+    r.target_delta_bytes = s.smart_target_delta
+    r.batches = mr_bal_bridge_policy_batches_issued()
+    r.stop_name = s.smart_stop
+    r.verdict_name = s.smart_verdict
+    r.settled_30s_bytes = s.smart_settled30
+    r.settled_60s_bytes = s.smart_settled60
+    r.done_30 = s.smart_done30
+    r.done_60 = s.smart_done60
+    r.psi_after_centi = memory.psi_some_avg10_centi() catch e: -1
+    let vmstat = fs.read("/proc/vmstat") catch e: ""
+    let refault_now = smart_refault_pages(&vmstat)
+    if s.smart_pre_refault_pages >= 0 and refault_now >= 0:
+        r.refault_delta_pages = refault_now - s.smart_pre_refault_pages
+    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    let compr_now = smart_mmstat_compr_kib(&mm_stat)
+    if s.smart_pre_zram_compr_kib >= 0 and compr_now >= 0:
+        r.zram_cost_delta_kib = compr_now - s.smart_pre_zram_compr_kib
+    let base = smart_cache_dir()
+    if base == "":
+        if s.test_mode: mr_runtime_emit("CI_SMART_TELEMETRY status=no-home")
+        return
+    let dir = base + "/" + smart_clean_ui.TELEMETRY_DIR
+    fs.mkdir(&dir) catch e:
+        if s.test_mode: mr_runtime_emit("CI_SMART_TELEMETRY status=mkdir-failed")
+        return
+    let path = dir + "/" + smart_clean_ui.TELEMETRY_FILE
+    fs.write(&path, &smart_clean_ui.telemetry_json(&r, i64(time.time()))) catch e:
+        if s.test_mode: mr_runtime_emit("CI_SMART_TELEMETRY status=write-failed")
+        return
+    s.smart_telemetry_path = path
+    if s.test_mode: mr_runtime_emit("CI_SMART_TELEMETRY status=ok file=smart-clean-last.json")
+
+fn smart_fit(s: &MainWindow, text: string, panel: &ui.Rect) -> string:
+    # The panel is a canvas: text wider than it would paint across the
+    # border. Same discipline as the status line.
+    fit_auto_line(text, panel.w - 18.0)
+
+fn smart_fold_rect(panel: &ui.Rect) -> ui.Rect:
+    ui_geometry.flow_advanced_rect(panel)
+
+fn smart_phase_title(s: &MainWindow, phase: i64) -> string:
+    if phase == smart_clean_ui.PHASE_ANALYZING: return label(s.zh, "Analyzing", "分析中")
+    if phase == smart_clean_ui.PHASE_EXECUTING: return label(s.zh, "Executing", "执行中")
+    if phase == smart_clean_ui.PHASE_RESULT: return label(s.zh, "Result", "结果")
+    if phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Nothing to do", "无需清理")
+    return label(s.zh, "Closed", "已关闭")
+
+fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    # Same 309x180 panel footprint as the pulse/flow panels: the 337x369
+    # canvas contract is untouched, no row leaves the DLU grid.
+    let panel = ui_geometry.pulse_panel_rect(s.width, s.height)
+    p.fill_rect(&panel, surface)
+    draw_outline(p, &panel, border)
+    let title = label(s.zh, "Smart clean", "智能清理") + " — " + smart_phase_title(s, s.smart_phase)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 0), smart_fit(s, title, &panel), fg, size=8.0)
+    if s.smart_phase == smart_clean_ui.PHASE_ANALYZING:
+        let mut what = label(s.zh, "Sampling /proc and your own cgroups (read-only)...", "正在采样 /proc 与你自己的 cgroup（只读）...")
+        if s.smart_mock: what = label(s.zh, "Sampling mock source (CI)...", "采样 mock 源（CI）...")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 2), smart_fit(s, what, &panel), fg, size=8.0)
+        let dots = if s.smart_step == 0: "." else: ".."
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 3), dots, secondary, size=8.0)
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 5),
+            label(s.zh, "Sampling writes nothing anywhere.", "采样不写入任何文件。"), secondary, size=7.0)
+        xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, disabled, border, surface, hot)
+        return
+    # The state rows: the machine's memory, bound to the SysSnapshot.
+    let split = smart_clean_ui.classify_memory(&s.smart_sys)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 1), smart_fit(s, smart_clean_ui.split_line(&split, s.zh), &panel), secondary, size=7.0)
+    let mut row = 2
+    let left0 = smart_clean_ui.row_label(smart_clean_ui.ROW_TOTAL, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_TOTAL, &s.smart_sys, s.smart_estimate_bytes)
+    let right0 = smart_clean_ui.row_label(smart_clean_ui.ROW_AVAILABLE, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_AVAILABLE, &s.smart_sys, s.smart_estimate_bytes)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, left0, &panel), fg, size=7.0)
+    p.text(panel.x + 150.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, right0, &panel), fg, size=7.0)
+    row += 1
+    let left1 = smart_clean_ui.row_label(smart_clean_ui.ROW_FILE_CACHE, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_FILE_CACHE, &s.smart_sys, s.smart_estimate_bytes)
+    let right1 = smart_clean_ui.row_label(smart_clean_ui.ROW_ANON, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_ANON, &s.smart_sys, s.smart_estimate_bytes)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, left1, &panel), fg, size=7.0)
+    p.text(panel.x + 150.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, right1, &panel), fg, size=7.0)
+    row += 1
+    let left2 = smart_clean_ui.row_label(smart_clean_ui.ROW_KERNEL_CACHE, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_KERNEL_CACHE, &s.smart_sys, s.smart_estimate_bytes)
+    let right2 = smart_clean_ui.row_label(smart_clean_ui.ROW_ZRAM, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_ZRAM, &s.smart_sys, s.smart_estimate_bytes)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, left2, &panel), fg, size=7.0)
+    p.text(panel.x + 150.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, right2, &panel), fg, size=7.0)
+    row += 1
+    let left3 = smart_clean_ui.row_label(smart_clean_ui.ROW_SWAP, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_SWAP, &s.smart_sys, s.smart_estimate_bytes)
+    let right3 = smart_clean_ui.row_label(smart_clean_ui.ROW_PSI, s.zh) + " " + smart_clean_ui.row_value(smart_clean_ui.ROW_PSI, &s.smart_sys, s.smart_estimate_bytes)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, left3, &panel), fg, size=7.0)
+    p.text(panel.x + 150.0, ui_geometry.flow_row_y(&panel, row), smart_fit(s, right3, &panel), fg, size=7.0)
+    let mut estimate_kib = -1
+    if s.smart_estimate_bytes >= 0: estimate_kib = s.smart_estimate_bytes // 1024
+    let estimate_tail = label(s.zh, " (estimate, not a promise)", "（估算，非承诺）")
+    let estimate = label(s.zh, "Reclaimable estimate: ", "可回收估算：") + smart_clean_ui.kib_text(estimate_kib) + estimate_tail
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 6), smart_fit(s, estimate, &panel), secondary, size=7.0)
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED:
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7),
+            label(s.zh, "Nothing was executed.", "未执行任何清理。"), fg, size=8.0)
+        let why = smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh)
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8), smart_fit(s, why, &panel), fg, size=8.0)
+        if s.smart_folded:
+            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 9),
+                label(s.zh, "Turn on details for the full reasoning.", "打开详细信息可查看完整原因。"), secondary, size=7.0)
+        else:
+            smart_draw_advanced(s, p, &panel, 9, secondary)
+    elif s.smart_phase == smart_clean_ui.PHASE_EXECUTING:
+        let exec_line = label(s.zh, f"Batch {s.smart_batches + 1} in flight (file pages, enrolled scopes only).",
+            f"第 {s.smart_batches + 1} 批执行中（仅文件页，仅已纳入范围）。")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7), smart_fit(s, exec_line, &panel), fg, size=8.0)
+        let mut req_now = s.smart_requested
+        if req_now < 0: req_now = 0
+        let mut acc_now = s.smart_accepted
+        if acc_now < 0: acc_now = 0
+        let acc_tail = label(s.zh, " · accepted: ", " · 已接受：") + bal_mib_short(acc_now)
+        let so_far = label(s.zh, "Requested so far: ", "已请求：") + bal_mib_short(req_now) + acc_tail
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8), smart_fit(s, so_far, &panel), secondary, size=8.0)
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 9),
+            label(s.zh, "The kernel-side guards may stop after any batch.", "内核侧守卫可在任何批次后停止。"), secondary, size=7.0)
+    elif s.smart_phase == smart_clean_ui.PHASE_RESULT:
+        smart_draw_result(s, p, &panel, fg, secondary)
+    # Controls: advanced-info fold (default COLLAPSED) and close.
+    let mut fold_label = label(s.zh, "Details v", "详细信息 v")
+    if s.smart_folded: fold_label = label(s.zh, "Details >", "详细信息 >")
+    xproc_button(p, smart_fold_rect(&panel), fold_label, false, true, fg, fg, border, surface, hot)
+    xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
+
+fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color):
+    # HEADLINE: the settled observation, never the transient peak — the
+    # record does not even carry a peak field.
+    let mut settled = -2
+    if s.smart_done60: settled = s.smart_settled60
+    elif s.smart_done30: settled = s.smart_settled30
+    if settled == -2:
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7),
+            label(s.zh, "Observing for 30/60 s...", "正在观测 30/60 秒..."), fg, size=8.0)
+    else:
+        let mut which = label(s.zh, "Settled at +30 s: ", "30 秒后稳态：")
+        if s.smart_done60: which = label(s.zh, "Settled at +60 s: ", "60 秒后稳态：")
+        let sign = if settled >= 0: "+" else: ""
+        let tail = label(s.zh, " MemAvailable (observed; other programs allocate meanwhile)",
+                    " MemAvailable（观测值；其他程序同时也在分配）")
+        let headline = which + sign + bal_mib_short(settled) + tail
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7), smart_fit(s, headline, panel), fg, size=8.0)
+    let tail1 = label(s.zh, " · left the scopes: ", " · 离开目标范围：") + bal_mib_short(s.smart_accepted)
+    let tail2 = label(s.zh, f" · {s.smart_batches} batch(es)", f" · {s.smart_batches} 批")
+    let counts = label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 8), smart_fit(s, counts, panel), secondary, size=7.0)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 9), smart_fit(s, smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh), panel), secondary, size=7.0)
+    if s.smart_folded:
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 10),
+            label(s.zh, "Turn on details for per-scope and cost rows.", "打开详细信息可查看逐范围与成本行。"), secondary, size=7.0)
+    else:
+        smart_draw_advanced(s, p, panel, 10, secondary)
+
+fn smart_draw_advanced(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, start_row: i64, secondary: &ui.Color):
+    # Expanded advanced information: cgroup paths, per-scope detail, the
+    # full rationale. Default state is FOLDED; nothing here is required to
+    # use the flow.
+    let mut row = start_row
+    if row > 11: return
+    for scope in s.smart_scopes:
+        if row > 11: break
+        let tail = " · " + scope.scope_path
+        let line = scope.app_name + ": " + bal_mib_short(scope.memory_current_bytes) + tail
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, line, panel), secondary, size=7.0)
+        row += 1
+    for line in s.smart_plan.rationale:
+        if row > 11: break
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, "· " + line, panel), secondary, size=7.0)
+        row += 1
+    if row <= 11:
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row),
+            label(s.zh, "Telemetry: ", "遥测：") + smart_clean_ui.TELEMETRY_FILE, secondary, size=7.0)
 
 fn value(kib: i64, available: bool) -> string:
     if not available: return "—"
@@ -3503,6 +4017,12 @@ fn tick(s: &mut MainWindow):
         refresh(s)
     elif s.elapsed_ms % 3000 == 0:
         refresh(s)
+    # R7 smart clean: the one-click flow runs on the same tick, tick-paced;
+    # phases continue even when the panel is closed (an executing round
+    # finishes and records its telemetry either way).
+    if s.smart_phase == smart_clean_ui.PHASE_ANALYZING: smart_analyze_step(s)
+    elif s.smart_phase == smart_clean_ui.PHASE_EXECUTING: smart_execute_step(s)
+    elif s.smart_phase == smart_clean_ui.PHASE_RESULT: smart_settle_step(s)
     # F-05 自动模式：开关关着时 auto_mode_tick 第一行就返回，不读时钟、不读
     # /proc、不碰设置文件。所以「默认为关」在这里是零动作。
     auto_mode_tick(s)
@@ -3678,13 +4198,21 @@ fn activate(s: &mut MainWindow, target: f64):
         if s.test_mode: mr_runtime_emit(f"CI_MENU root={s.menu} open={s.popup == 1}")
         if s.popup == 1: log_popup(s, "root", &menu_rect(s))
     elif target == 20.0:
-        # Q18-D: the arrow and the body both enter the four-step flow. The
-        # ten-row menu stays reachable from the menu bar, where per-object
-        # actions belong; the big button now walks plan -> scope/risk ->
-        # execute -> feedback instead of jumping straight to a menu.
-        flow_open(s)
+        # R7: the arrow and the body both enter the one-click smart flow:
+        # analyze -> plan -> (worth?) the existing balance_exec path. The
+        # four-step flow stays for the menu paths; the scope/authorization
+        # UI is untouched.
+        smart_open(s)
     elif target == 19.0:
-        flow_open(s)
+        smart_open(s)
+    elif target == 960.0:
+        smart_close(s)
+    elif target == 961.0:
+        s.smart_folded = smart_clean_ui.fold_toggle(s.smart_folded)
+        if s.test_mode:
+            let state = if s.smart_folded: "folded" else: "expanded"
+            mr_runtime_emit(f"CI_SMART_FOLD state={state}")
+        s.canvas.redraw()
     elif target == 710.0 and s.clean_state == 1:
         begin_clean(s)
     elif target == 711.0 and s.clean_state == 1:
@@ -4108,6 +4636,13 @@ fn key(s: &mut MainWindow, event: &ui.Key):
     if event.released(): return
     let name = event.name()
     if s.test_mode: mr_runtime_emit(f"CI_KEY name={name}")
+    if s.smart_view == 1:
+        if name == "Escape" or name == "Esc" or name == "\x1b":
+            smart_close(s)
+        elif name == "space" or name == " " or name == "Enter" or name == "Return" or name == "\r" or name == "\n":
+            activate(s, 961.0)
+        s.canvas.redraw()
+        return
     if s.xproc_view != 0:
         if s.xproc_view == 1:
             if name == "Escape" or name == "Esc" or name == "\x1b":
@@ -4476,6 +5011,18 @@ fn main():
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,
         flow_cap_class: -2, flow_cap_reason_bits: 0, flow_cap_total_bytes: 0,
         flow_cap_file_bytes: 0, flow_cap_slab_bytes: 0,
+        smart_view: 0, smart_phase: smart_clean_ui.PHASE_CLOSED, smart_step: 0,
+        smart_mock: false, smart_folded: smart_clean_ui.fold_default(),
+        smart_plan: smart_clean_ui.mock_declined_plan(),
+        smart_sys: diagnostics.empty_sys(), smart_scopes: [],
+        smart_vmstat_text: "",
+        smart_estimate_bytes: -1, smart_batches: 0,
+        smart_pre_available: -1, smart_pre_psi_centi: -1,
+        smart_pre_refault_pages: -1, smart_pre_zram_compr_kib: -1,
+        smart_requested: -1, smart_accepted: -1, smart_target_delta: -1,
+        smart_stop: "", smart_verdict: "",
+        smart_settle_ticks: 0, smart_settled30: -1, smart_settled60: -1,
+        smart_done30: false, smart_done60: false, smart_telemetry_path: "",
         pulse_scopes_considered: 0, pulse_scopes_pulsed: 0, pulse_scopes_restored: 0,
         pulse_restore_failures: 0, pulse_psi_aborts: 0, pulse_scopes_skipped_small: 0,
         pulse_peak_gain_bytes: -1, pulse_settled_gain_bytes: -1,

@@ -1,0 +1,778 @@
+# R7 smart-clean panel logic (Agent D): the pure half of the one-click smart
+# clean experience, per docs/R7-SHARED-CONTRACT.md §1/§2.
+#
+# Everything here is a pure function of its arguments: classification of a
+# SysSnapshot into the four honest buckets, formatting of the state rows, the
+# planner-facing summaries, the run record of a finished round, the telemetry
+# JSON text, and the advanced-info fold state machine. NOTHING in this module
+# touches a file, the clock, or the cgroup tree — main.zm does the sampling
+# (read-only /proc, cgroupfs) and the persistence writes, following its
+# existing tick cadence; this module only decides what the user sees.
+#
+# Calibres carried over from diagnostics.zm / composition.zm (never blurred):
+#   - a missing source is -1, never 0; -1 never enters a sum;
+#   - MemAvailable is an estimate; the reclaim estimate is an ESTIMATE, not a
+#     promise; the result headline is a SETTLED observation, never an
+#     instantaneous peak (the peak is not even recorded here).
+use std/string
+use diagnostics
+use planner
+
+# ---- panel phase state machine ---------------------------------------------
+#
+# CLOSED -> ANALYZING -> (plan says not worth) DECLINED
+#                      -> (plan says worth)   EXECUTING -> RESULT
+# DECLINED and RESULT are terminal until the user closes or reopens the panel.
+
+pub const PHASE_CLOSED: i64 = 0
+pub const PHASE_ANALYZING: i64 = 1
+pub const PHASE_EXECUTING: i64 = 2
+pub const PHASE_RESULT: i64 = 3
+pub const PHASE_DECLINED: i64 = 4
+
+pub fn phase_name(phase: i64) -> string:
+    if phase == PHASE_ANALYZING: return "analyzing"
+    if phase == PHASE_EXECUTING: return "executing"
+    if phase == PHASE_RESULT: return "result"
+    if phase == PHASE_DECLINED: return "declined"
+    return "closed"
+
+# ---- the four honest buckets ----------------------------------------------
+#
+# 状态面板把机器内存拆成四类，口径各不相同，永不合并成一个"释放量"：
+#   working set   匿名页：只有换出（swap/zram，有代价）才动得了；
+#   reclaimable   非活跃文件缓存 + SReclaimable slab：可按需回收的估算；
+#   high risk     活跃文件缓存：回收大概率立刻 refault，标为高风险；
+#   unattributed  其余（内核栈、页表、无法归因的部分）。
+# 任何输入为 -1 时该桶为 -1（未知），绝不冒充 0。
+
+pub struct MemorySplit:
+    working_set_kib: i64
+    reclaimable_kib: i64
+    high_risk_kib: i64
+    unattributed_kib: i64
+
+pub fn empty_split() -> MemorySplit:
+    MemorySplit(working_set_kib: -1, reclaimable_kib: -1,
+                high_risk_kib: -1, unattributed_kib: -1)
+
+fn known(v: i64) -> bool:
+    v >= 0
+
+fn sum_known(a: i64, b: i64) -> i64:
+    # Sum of exactly two measurements; one unknown makes the sum unknown.
+    if a < 0 or b < 0: return -1
+    a + b
+
+pub fn classify_memory(sys: &diagnostics.SysSnapshot) -> MemorySplit:
+    let mut split = empty_split()
+    split.working_set_kib = sys.anon_kib
+    split.reclaimable_kib = sum_known(sys.inactive_file_kib, sys.sreclaimable_kib)
+    split.high_risk_kib = sys.active_file_kib
+    # Unattributed = total minus the three known buckets. One unknown input
+    # makes the remainder unknown; a negative remainder (should not happen)
+    # is reported as 0, not clamped away into a lie about the other buckets.
+    let known_sum = sum_known(sum_known(split.working_set_kib, split.reclaimable_kib),
+                              split.high_risk_kib)
+    if known(sys.memtotal_kib) and known_sum >= 0:
+        let rest = sys.memtotal_kib - known_sum
+        split.unattributed_kib = if rest >= 0: rest else: 0
+    split
+
+# The one-click estimate: what the planner could address in this round, as
+# the sum of every scope's inactive_file. One unreadable scope makes the
+# whole estimate unknown (never "the sum of what happened to be readable").
+pub fn safe_reclaim_estimate_bytes(scopes: &[diagnostics.ScopeSnapshot]) -> i64:
+    let mut total: i64 = 0
+    for s in scopes:
+        if s.inactive_file_bytes < 0: return -1
+        total += s.inactive_file_bytes
+    total
+
+# zram compression ratio: orig pages vs what they cost in the pool, as
+# centi-percent (compr/orig). The ratio is the only honest "saving"; -1 when
+# either side is unknown or orig is zero (no pages in the pool yet).
+pub fn zram_ratio_centi(orig_kib: i64, compr_kib: i64) -> i64:
+    if orig_kib <= 0 or compr_kib < 0: return -1
+    compr_kib * 10000 // orig_kib
+
+# ---- conversions to the planner's summary types ----------------------------
+
+pub fn sys_summary(sys: &diagnostics.SysSnapshot) -> planner.SysSummary:
+    planner.SysSummary(
+        timestamp_unix: sys.timestamp_unix,
+        memtotal_kib: sys.memtotal_kib,
+        memavailable_kib: sys.memavailable_kib,
+        anon_kib: sys.anon_kib,
+        cached_file_kib: sys.cached_file_kib,
+        shmem_kib: sys.shmem_kib,
+        active_file_kib: sys.active_file_kib,
+        inactive_file_kib: sys.inactive_file_kib,
+        active_anon_kib: sys.active_anon_kib,
+        inactive_anon_kib: sys.inactive_anon_kib,
+        slab_kib: sys.slab_kib,
+        sreclaimable_kib: sys.sreclaimable_kib,
+        page_tables_kib: sys.page_tables_kib,
+        kernel_stack_kib: sys.kernel_stack_kib,
+        psi_some_avg10_centi: sys.psi_some_avg10_centi,
+        psi_full_avg10_centi: sys.psi_full_avg10_centi,
+        zram_used_orig_kib: sys.zram_used_orig_kib,
+        zram_used_compr_kib: sys.zram_used_compr_kib,
+        swap_total_kib: sys.swap_total_kib,
+        swap_used_kib: sys.swap_used_kib,
+        pgactivate_kib_per_s: sys.pgactivate_kib_per_s,
+        pgrefault_kib_per_s: sys.pgrefault_kib_per_s,
+    )
+
+pub fn scope_summary(s: &diagnostics.ScopeSnapshot) -> planner.ScopeSummary:
+    planner.ScopeSummary(
+        scope_path: s.scope_path,
+        app_name: s.app_name,
+        memory_current_bytes: s.memory_current_bytes,
+        anon_bytes: s.anon_bytes,
+        file_bytes: s.file_bytes,
+        inactive_file_bytes: s.inactive_file_bytes,
+        active_file_bytes: s.active_file_bytes,
+        sock_bytes: s.sock_bytes,
+        slab_bytes: s.slab_bytes,
+        zram_cost_bytes: s.zram_cost_bytes,
+        psi_some_avg10_centi: s.psi_some_avg10_centi,
+        delta_10s_bytes: s.delta_10s_bytes,
+        delta_60s_bytes: s.delta_60s_bytes,
+        delta_300s_bytes: s.delta_300s_bytes,
+    )
+
+pub fn scope_summaries(scopes: &[diagnostics.ScopeSnapshot]) -> [planner.ScopeSummary]:
+    let mut out: [planner.ScopeSummary] = []
+    for s in scopes:
+        out.push(scope_summary(&s))
+    out
+
+# The one-click estimate over ALREADY-converted summaries (the GUI converts
+# each scope at the sampling boundary). Same -1 discipline as
+# safe_reclaim_estimate_bytes: one unknown scope makes the whole sum unknown.
+pub fn estimate_from_summaries(summaries: &[planner.ScopeSummary]) -> i64:
+    let mut total: i64 = 0
+    for s in summaries:
+        if s.inactive_file_bytes < 0: return -1
+        total += s.inactive_file_bytes
+    total
+
+# The uid of the running process, parsed from /proc/self/status (pure). The
+# cgroup tree is per-user; the sampling side needs the uid to pick the right
+# user slice, and the module must not read files to get it.
+pub fn uid_from_status(text: &string) -> i64:
+    for line in text.lines():
+        let fields = line.words()
+        if len(fields) < 2: continue
+        if fields[0] != "Uid:": continue
+        let value = string.parse_i64(fields[1]) catch e: return -1
+        if value < 0: return -1
+        return value
+    -1
+
+# ---- state-panel rows ------------------------------------------------------
+#
+# Nine rows, compact enough for the 337x369 canvas: the panel never widens
+# the window and never exceeds the pulse-panel footprint (180 px high).
+
+pub const ROW_COUNT: i64 = 9
+
+pub fn row_count() -> i64:
+    ROW_COUNT
+
+pub const ROW_TOTAL: i64 = 0
+pub const ROW_AVAILABLE: i64 = 1
+pub const ROW_FILE_CACHE: i64 = 2
+pub const ROW_ANON: i64 = 3
+pub const ROW_KERNEL_CACHE: i64 = 4
+pub const ROW_ZRAM: i64 = 5
+pub const ROW_SWAP: i64 = 6
+pub const ROW_PSI: i64 = 7
+pub const ROW_ESTIMATE: i64 = 8
+
+pub fn row_label(index: i64, zh: bool) -> string:
+    if index == ROW_TOTAL: return label(zh, "Total", "总计")
+    if index == ROW_AVAILABLE: return label(zh, "Available (estimate)", "可用（估算）")
+    if index == ROW_FILE_CACHE: return label(zh, "File cache", "文件缓存")
+    if index == ROW_ANON: return label(zh, "Working set (anon)", "工作集（匿名）")
+    if index == ROW_KERNEL_CACHE: return label(zh, "Kernel cache (Slab+SReclaimable)", "内核缓存（Slab+SReclaimable）")
+    if index == ROW_ZRAM: return label(zh, "ZRAM (orig -> pool)", "ZRAM（原始 -> 池内）")
+    if index == ROW_SWAP: return label(zh, "Disk swap used", "磁盘 Swap 已用")
+    if index == ROW_PSI: return label(zh, "Pressure (some avg10)", "压力（some avg10）")
+    if index == ROW_ESTIMATE: return label(zh, "Reclaimable estimate (not a promise)", "可回收估算（非承诺）")
+    return "?"
+
+fn label(zh: bool, en: string, cn: string) -> string:
+    if zh: return cn
+    return en
+
+pub fn kib_text(kib: i64) -> string:
+    # Memory row value. -1 renders as an em dash (unknown), never as 0.
+    if kib < 0: return "—"
+    let bytes = kib * 1024
+    if bytes >= 1073741824:
+        let tenths = bytes * 10 // 1073741824
+        return f"{tenths // 10}.{tenths % 10} GiB"
+    let mib = bytes // 1048576
+    if mib < 10:
+        let tenths = bytes * 10 // 1048576
+        return f"{tenths // 10}.{tenths % 10} MiB"
+    f"{mib} MiB"
+
+pub fn centi_text(centi: i64) -> string:
+    if centi < 0: return "—"
+    f"{centi // 100}.{centi % 100}%"
+
+pub fn row_value(index: i64, sys: &diagnostics.SysSnapshot,
+                 estimate_bytes: i64) -> string:
+    if index == ROW_TOTAL: return kib_text(sys.memtotal_kib)
+    if index == ROW_AVAILABLE: return kib_text(sys.memavailable_kib)
+    if index == ROW_FILE_CACHE: return kib_text(sys.cached_file_kib)
+    if index == ROW_ANON: return kib_text(sys.anon_kib)
+    if index == ROW_KERNEL_CACHE:
+        return kib_text(sum_known(sys.slab_kib, sys.sreclaimable_kib))
+    if index == ROW_ZRAM:
+        let ratio = zram_ratio_centi(sys.zram_used_orig_kib, sys.zram_used_compr_kib)
+        let ratio_text = " (" + centi_text(ratio) + ")"
+        return kib_text(sys.zram_used_orig_kib) + " -> " + kib_text(sys.zram_used_compr_kib) + ratio_text
+    if index == ROW_SWAP: return kib_text(sys.swap_used_kib)
+    if index == ROW_PSI: return centi_text(sys.psi_some_avg10_centi)
+    if index == ROW_ESTIMATE:
+        let e = kib_text(if estimate_bytes >= 0: estimate_bytes // 1024 else: -1)
+        return e
+    return "—"
+
+# The four-bucket one-line summary under the state rows.
+pub fn split_line(split: &MemorySplit, zh: bool) -> string:
+    let a = label(zh, "Working set ", "工作集 ") + kib_text(split.working_set_kib)
+    let b = " · " + label(zh, "reclaimable ", "可回收 ") + kib_text(split.reclaimable_kib)
+    let c = " · " + label(zh, "high risk ", "高风险 ") + kib_text(split.high_risk_kib)
+    let d = " · " + label(zh, "other ", "不可归因 ") + kib_text(split.unattributed_kib)
+    a + b + c + d
+
+# ---- run record (the result page's data) -----------------------------------
+#
+# Every field is either a real measurement or -1 (not observed). The headline
+# the result page shows is the SETTLED delta; the instantaneous peak of the
+# run is deliberately not recorded here at all, so the UI cannot promote it.
+
+pub struct RunRecord:
+    pre_available_bytes: i64
+    pre_psi_centi: i64
+    pre_refault_pages: i64
+    pre_zram_compr_kib: i64
+    requested_bytes: i64
+    accepted_bytes: i64
+    target_delta_bytes: i64
+    batches: i64
+    stop_name: string
+    verdict_name: string
+    # MemAvailable minus the pre-run value, measured at +30 s / +60 s. An
+    # observation, not a promise of a net release.
+    settled_30s_bytes: i64
+    settled_60s_bytes: i64
+    refault_delta_pages: i64
+    zram_cost_delta_kib: i64
+    psi_after_centi: i64
+    done_30: bool
+    done_60: bool
+
+pub fn empty_record() -> RunRecord:
+    RunRecord(pre_available_bytes: -1, pre_psi_centi: -1, pre_refault_pages: -1,
+              pre_zram_compr_kib: -1, requested_bytes: -1, accepted_bytes: -1,
+              target_delta_bytes: -1, batches: -1, stop_name: "",
+              verdict_name: "", settled_30s_bytes: -1, settled_60s_bytes: -1,
+              refault_delta_pages: -1, zram_cost_delta_kib: -1,
+              psi_after_centi: -1, done_30: false, done_60: false)
+
+# The result page may only render when every field is either measured or
+# honestly -1: a record without a stop reason or with pending settle
+# observations is not complete yet.
+pub fn record_complete(r: &RunRecord) -> bool:
+    if len(r.stop_name) == 0 or len(r.verdict_name) == 0: return false
+    if not r.done_30 or not r.done_60: return false
+    if r.requested_bytes < 0 or r.accepted_bytes < 0 or r.batches < 0: return false
+    if r.target_delta_bytes < -1 or r.settled_30s_bytes < -1: return false
+    if r.settled_60s_bytes < -1 or r.psi_after_centi < -1: return false
+    true
+
+# Which stop reasons mean "the run stopped before its budget was spent".
+# The executor's full name set lives in native/balance_policy.c
+# (mr_pol_stop_name); anything not listed here is simply not an early stop.
+pub fn stopped_early_name(name: &string) -> bool:
+    if name == "refault": return true
+    if name == "pressure_worse": return true
+    if name == "pressure_peak": return true
+    if name == "pressure_baseline": return true
+    if name == "telemetry_missing": return true
+    if name == "cancelled": return true
+    if name == "swapping": return true
+    if name == "no_gain": return true
+    return false
+
+# stop reason -> user sentence. The executor's stable names are shown to the
+# user only as a fallback in parentheses; the sentence carries the meaning.
+pub fn stop_reason_text(name: &string, zh: bool) -> string:
+    if name == "none": return label(zh, "Round finished within its budget.", "本轮在预算内完成。")
+    if name == "target_met": return label(zh, "The round reached its target.", "本轮已达成目标。")
+    if name == "refault": return label(zh, "Stopped early: pages started coming back too fast (refault cost).", "提前停止：缺页回读过快（refault 代价）。")
+    if name == "pressure_worse": return label(zh, "Stopped early: system pressure rose while running.", "提前停止：运行中系统压力上升。")
+    if name == "pressure_peak": return label(zh, "Stopped early: a pressure spike was measured.", "提前停止：测得压力尖峰。")
+    if name == "pressure_baseline": return label(zh, "Did not run: machine pressure was already at the ceiling.", "未执行：机器压力已在上限。")
+    if name == "telemetry_missing": return label(zh, "Did not run: the machine's counters were unreadable.", "未执行：机器计数不可读。")
+    if name == "cancelled": return label(zh, "Cancelled.", "已取消。")
+    if name == "cooldown": return label(zh, "Did not run: the previous round is still cooling down.", "未执行：上一轮仍在冷却期。")
+    if name == "no_trigger": return label(zh, "Nothing to do: memory is not scarce enough.", "无事可做：内存并不紧张。")
+    if name == "budget_spent": return label(zh, "Round finished: the budget was fully spent.", "本轮完成：预算已用完。")
+    if name == "no_target": return label(zh, "Nothing to do: no eligible application scope.", "无事可做：没有符合条件的应用范围。")
+    if name == "swapping": return label(zh, "Stopped early: the machine started swapping to disk.", "提前停止：机器开始向磁盘换出。")
+    if name == "no_gain": return label(zh, "Stopped early: further batches stopped paying off.", "提前停止：继续批次的收益不再划算。")
+    if name == "not_observed": return label(zh, "The round has not finished yet.", "本轮尚未结束。")
+    if name == "": return label(zh, "No reason was recorded.", "没有记录原因。")
+    return label(zh, f"Reason: {name}.", f"原因：{name}。")
+
+# ---- telemetry JSON (pure text in, pure text out) --------------------------
+#
+# Persisted after every finished round (and rewritten when the +30 s/+60 s
+# settle observations land). Lives in the user's cache dir:
+#   $XDG_CACHE_HOME (or $HOME/.cache) / memreduct-zamak / smart-clean-last.json
+# Preferences are never touched.
+
+pub const TELEMETRY_DIR: string = "memreduct-zamak"
+pub const TELEMETRY_FILE: string = "smart-clean-last.json"
+
+pub fn telemetry_rel_path() -> string:
+    TELEMETRY_DIR + "/" + TELEMETRY_FILE
+
+fn json_escape(s: &string) -> string:
+    # The names written here come from a fixed lowercase set, but the escape
+    # is real so a future name cannot break the file.
+    let mut out = ""
+    for ch in s.chars():
+        if ch == "\"": out += "\\\""
+        elif ch == "\\": out += "\\\\"
+        else: out += ch
+    out
+
+# Every zam string literal is a format string, so a literal brace is written
+# {{...}} there — but inside f-string interpolations a bare brace still ends
+# the literal in some positions. Building the two JSON wrapper chars from
+# code points keeps the writer independent of the lexer's rules.
+fn json_open_brace() -> string:
+    string.from_code(123)
+
+fn close_brace_char() -> string:
+    string.from_code(125)
+
+pub fn json_close_brace() -> string:
+    close_brace_char()
+
+pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
+    let d30 = if r.done_30: 1 else: 0
+    let d60 = if r.done_60: 1 else: 0
+    let mut out = json_open_brace()
+    out += f"\"schema\":1,"
+    out += f"\"timestamp_unix\":{ts_unix},"
+    out += f"\"pre_available_bytes\":{r.pre_available_bytes},"
+    out += f"\"pre_psi_centi\":{r.pre_psi_centi},"
+    out += f"\"pre_refault_pages\":{r.pre_refault_pages},"
+    out += f"\"pre_zram_compr_kib\":{r.pre_zram_compr_kib},"
+    out += f"\"requested_bytes\":{r.requested_bytes},"
+    out += f"\"accepted_bytes\":{r.accepted_bytes},"
+    out += f"\"target_delta_bytes\":{r.target_delta_bytes},"
+    out += f"\"batches\":{r.batches},"
+    out += f"\"stop_name\":\"{json_escape(&r.stop_name)}\","
+    out += f"\"verdict_name\":\"{json_escape(&r.verdict_name)}\","
+    out += f"\"settled_30s_bytes\":{r.settled_30s_bytes},"
+    out += f"\"settled_60s_bytes\":{r.settled_60s_bytes},"
+    out += f"\"refault_delta_pages\":{r.refault_delta_pages},"
+    out += f"\"zram_cost_delta_kib\":{r.zram_cost_delta_kib},"
+    out += f"\"psi_after_centi\":{r.psi_after_centi},"
+    out += f"\"done_30\":{d30},\"done_60\":{d60}"
+    out += json_close_brace()
+    out
+
+fn json_num(text: &string, key: &string) -> i64:
+    # Value of "key": N in the flat object above; -1 when absent/malformed.
+    let needle = "\"" + key + "\":"
+    let at = text.find(&needle)
+    if at < 0: return -1
+    let mut start = at + len(needle)
+    while start < len(text):
+        let ch = text.slice(start, start + 1)
+        if ch == " ":
+            start += 1
+            continue
+        break
+    let mut end = start
+    let close = close_brace_char()
+    while end < len(text):
+        let ch = text.slice(end, end + 1)
+        if ch == "," or ch == close: break
+        end += 1
+    let raw = text.slice(start, end)
+    let value = string.parse_i64(&raw) catch e: return -1
+    if value < -1: return -1
+    value
+
+fn json_str(text: &string, key: &string) -> string:
+    let needle = "\"" + key + "\":\""
+    let at = text.find(&needle)
+    if at < 0: return ""
+    let start = at + len(needle)
+    let mut end = start
+    while end < len(text):
+        let ch = text.slice(end, end + 1)
+        if ch == "\"": break
+        end += 1
+    text.slice(start, end)
+
+fn json_bool(text: &string, key: &string) -> bool:
+    json_num(text, key) == 1
+
+pub fn parse_telemetry(text: &string) -> RunRecord:
+    let mut r = empty_record()
+    r.pre_available_bytes = json_num(text, "pre_available_bytes")
+    r.pre_psi_centi = json_num(text, "pre_psi_centi")
+    r.pre_refault_pages = json_num(text, "pre_refault_pages")
+    r.pre_zram_compr_kib = json_num(text, "pre_zram_compr_kib")
+    r.requested_bytes = json_num(text, "requested_bytes")
+    r.accepted_bytes = json_num(text, "accepted_bytes")
+    r.target_delta_bytes = json_num(text, "target_delta_bytes")
+    r.batches = json_num(text, "batches")
+    r.stop_name = json_str(text, "stop_name")
+    r.verdict_name = json_str(text, "verdict_name")
+    r.settled_30s_bytes = json_num(text, "settled_30s_bytes")
+    r.settled_60s_bytes = json_num(text, "settled_60s_bytes")
+    r.refault_delta_pages = json_num(text, "refault_delta_pages")
+    r.zram_cost_delta_kib = json_num(text, "zram_cost_delta_kib")
+    r.psi_after_centi = json_num(text, "psi_after_centi")
+    r.done_30 = json_bool(text, "done_30")
+    r.done_60 = json_bool(text, "done_60")
+    r
+
+# ---- advanced-info fold state machine --------------------------------------
+#
+# Default COLLAPSED: a user who never opens it still gets a working one-click
+# flow; the cgroup paths, per-scope detail and the full rationale are one
+# toggle away for whoever wants them.
+
+pub fn fold_default() -> bool:
+    true
+
+pub fn fold_toggle(folded: bool) -> bool:
+    not folded
+
+pub fn fold_is_expanded(folded: bool) -> bool:
+    not folded
+
+# ---- CI mock source ---------------------------------------------------------
+#
+# The CI lane must reach the declined branch deterministically and without a
+# real clean: this fixture is a healthy machine (MemAvailable above the
+# planner's plenty gate), so plan() refuses with plenty_available. It is a
+# MARKED mock — every marker it feeds carries source=mock — and only the
+# test-mode GUI may call it.
+
+pub fn mock_sys_summary() -> planner.SysSummary:
+    planner.SysSummary(
+        timestamp_unix: 0, memtotal_kib: 8192000, memavailable_kib: 7000000,
+        anon_kib: 900000, cached_file_kib: 200000, shmem_kib: 10000,
+        active_file_kib: 60000, inactive_file_kib: 140000,
+        active_anon_kib: 850000, inactive_anon_kib: 50000,
+        slab_kib: 90000, sreclaimable_kib: 30000, page_tables_kib: 9000,
+        kernel_stack_kib: 4000, psi_some_avg10_centi: 5,
+        psi_full_avg10_centi: 1, zram_used_orig_kib: 1000,
+        zram_used_compr_kib: 400, swap_total_kib: 0, swap_used_kib: 0,
+        pgactivate_kib_per_s: -1, pgrefault_kib_per_s: -1,
+    )
+
+pub fn mock_scopes() -> [planner.ScopeSummary]:
+    let mut out: [planner.ScopeSummary] = []
+    out.push(planner.ScopeSummary(
+        scope_path: "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-mockapp.scope",
+        app_name: "mockapp",
+        memory_current_bytes: 48 * 1024 * 1024,
+        anon_bytes: 16 * 1024 * 1024,
+        file_bytes: 32 * 1024 * 1024,
+        inactive_file_bytes: 24 * 1024 * 1024,
+        active_file_bytes: 8 * 1024 * 1024,
+        sock_bytes: 0, slab_bytes: 0, zram_cost_bytes: -1,
+        psi_some_avg10_centi: 0, delta_10s_bytes: -1, delta_60s_bytes: -1,
+        delta_300s_bytes: -1,
+    ))
+    out
+
+# A neutral not-worth plan for the panel's initial state: nothing executed,
+# nothing promised, one honest rationale line. Also the zero value of the
+# smart panel's plan slot before the first analysis lands.
+pub fn mock_declined_plan() -> planner.Plan:
+    let mut r: [string] = []
+    r.push("not worth: no analysis yet")
+    planner.Plan(
+        worth_cleaning: false, strategy: planner.STRATEGY_NONE,
+        round_budget_bytes: 0, batch_start_bytes: 0, batch_min_bytes: 0,
+        max_batches: 0, predicted_accept_bytes: 0,
+        predicted_refault_pages: -1, rationale: r, targets: [],
+    )
+
+# A one-line refused plan for the two degenerate branches that happen after
+# a worth_cleaning plan was already accepted: the configured scope held no
+# eligible application at enrollment time.
+pub fn declined_plan_with(reason: &string) -> planner.Plan:
+    let mut r: [string] = []
+    r.push("not worth: " + reason)
+    planner.Plan(
+        worth_cleaning: false, strategy: planner.STRATEGY_NONE,
+        round_budget_bytes: 0, batch_start_bytes: 0, batch_min_bytes: 0,
+        max_batches: 0, predicted_accept_bytes: 0,
+        predicted_refault_pages: -1, rationale: r, targets: [],
+    )
+
+# The stable refusal token behind a not-worth plan ("plenty_available",
+# "no_eligible_scope", ...), extracted from the rationale's first
+# "not worth: token (...)" line. Empty plan or free-form lines -> "unknown".
+pub fn refusal_reason(plan: &planner.Plan) -> string:
+    for line in plan.rationale:
+        if line.starts_with("not worth: "):
+            let rest = line.slice(11, len(line))
+            let paren = rest.find(" (")
+            if paren > 0: return rest.slice(0, paren)
+            return rest
+    "unknown"
+
+# ------------------------------------------------------------------- tests --
+
+fn fixture_sys() -> diagnostics.SysSnapshot:
+    diagnostics.parse_sys(
+        "MemTotal: 8192000 kB\nMemAvailable: 409600 kB\nAnonPages: 3200000 kB\n"
+        + "Cached: 2500000 kB\nShmem: 100000 kB\nActive(file): 900000 kB\n"
+        + "Inactive(file): 1500000 kB\nActive(anon): 3000000 kB\n"
+        + "Inactive(anon): 200000 kB\nSlab: 300000 kB\nSReclaimable: 60000 kB\n"
+        + "PageTables: 20000 kB\nKernelStack: 8000 kB\n",
+        "", "some avg10=3.00 full avg10=0.10",
+        "204800000 81920000 0 0 0 0 0 0", "", 42)
+
+fn fixture_scope() -> diagnostics.ScopeSnapshot:
+    let mut s = diagnostics.empty_scope(
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-chromium.scope",
+        "chromium")
+    s.memory_current_bytes = 800 * 1024 * 1024
+    s.anon_bytes = 100 * 1024 * 1024
+    s.file_bytes = 700 * 1024 * 1024
+    s.inactive_file_bytes = 600 * 1024 * 1024
+    s.active_file_bytes = 100 * 1024 * 1024
+    s.sock_bytes = 0
+    s.slab_bytes = 0
+    s.zram_cost_bytes = -1
+    s.psi_some_avg10_centi = 50
+    s
+
+fn test_phase_state_machine_names():
+    assert phase_name(PHASE_CLOSED) == "closed"
+    assert phase_name(PHASE_ANALYZING) == "analyzing"
+    assert phase_name(PHASE_EXECUTING) == "executing"
+    assert phase_name(PHASE_RESULT) == "result"
+    assert phase_name(PHASE_DECLINED) == "declined"
+    assert phase_name(99) == "closed"
+
+fn test_classify_memory_buckets_are_honest():
+    let sys = fixture_sys()
+    let split = classify_memory(&sys)
+    assert split.working_set_kib == 3200000
+    # reclaimable = inactive_file + SReclaimable, both known here.
+    assert split.reclaimable_kib == 1500000 + 60000
+    assert split.high_risk_kib == 900000
+    # unattributed = total - known buckets, all known here.
+    assert split.unattributed_kib == 8192000 - 3200000 - 1560000 - 900000
+    # One unknown input makes its bucket unknown, never 0.
+    let mut blind = fixture_sys()
+    blind.sreclaimable_kib = -1
+    let split2 = classify_memory(&blind)
+    assert split2.reclaimable_kib == -1
+    assert split2.unattributed_kib == -1
+
+fn test_reclaim_estimate_never_sums_unknowns():
+    let mut scopes: [diagnostics.ScopeSnapshot] = []
+    scopes.push(fixture_scope())
+    assert safe_reclaim_estimate_bytes(&scopes) == 600 * 1024 * 1024
+    let mut blind = fixture_scope()
+    blind.inactive_file_bytes = -1
+    let mut scopes2: [diagnostics.ScopeSnapshot] = []
+    scopes2.push(fixture_scope())
+    scopes2.push(blind)
+    assert safe_reclaim_estimate_bytes(&scopes2) == -1
+    let mut none: [diagnostics.ScopeSnapshot] = []
+    assert safe_reclaim_estimate_bytes(&none) == 0
+
+fn test_zram_ratio_is_cost_honest():
+    assert zram_ratio_centi(200000, 80000) == 4000
+    assert zram_ratio_centi(-1, 80000) == -1
+    assert zram_ratio_centi(0, 0) == -1
+
+fn test_row_formatting_hides_unknowns():
+    assert kib_text(-1) == "—"
+    assert kib_text(0) == "0.0 MiB"
+    assert kib_text(1536 * 1024) == "1.5 GiB"
+    assert centi_text(-1) == "—"
+    assert centi_text(1500) == "15.0%"
+    let sys = fixture_sys()
+    assert row_value(ROW_TOTAL, &sys, -1) == "7.8 GiB"
+    assert row_value(ROW_KERNEL_CACHE, &sys, -1) == "351 MiB"
+    assert row_value(ROW_PSI, &sys, -1) == "3.0%"
+    assert row_value(ROW_ESTIMATE, &sys, 600 * 1024 * 1024) == "600 MiB"
+    assert row_value(ROW_ESTIMATE, &sys, -1) == "—"
+    assert row_count() == 9
+
+fn test_split_line_labels_all_four_buckets():
+    let split = classify_memory(&fixture_sys())
+    let line = split_line(&split, false)
+    assert "Working set" in line
+    assert "reclaimable" in line
+    assert "high risk" in line
+    assert "other" in line
+
+fn test_uid_from_status_reads_the_real_field():
+    assert uid_from_status("Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n") == 1000
+    assert uid_from_status("Name:\tapp\n") == -1
+    assert uid_from_status("Uid:\tbad\t1\t1\t1\n") == -1
+
+fn test_record_completeness_requires_every_observation():
+    let mut r = empty_record()
+    assert not record_complete(&r)
+    r.stop_name = "budget_spent"
+    r.verdict_name = "reclaim"
+    r.requested_bytes = 100
+    r.accepted_bytes = 90
+    r.batches = 2
+    r.target_delta_bytes = 90
+    r.settled_30s_bytes = 40
+    r.settled_60s_bytes = 30
+    r.psi_after_centi = 10
+    r.refault_delta_pages = 5
+    r.zram_cost_delta_kib = 3
+    # Settles still pending -> incomplete: the headline must never render
+    # from a half-observed record.
+    assert not record_complete(&r)
+    r.done_30 = true
+    assert not record_complete(&r)
+    r.done_60 = true
+    assert record_complete(&r)
+
+fn test_stop_reason_mapping_covers_the_executor_names():
+    # The full set from native/balance_policy.c mr_pol_stop_name.
+    let names = ["none", "target_met", "refault", "pressure_worse",
+                 "telemetry_missing", "cancelled", "cooldown", "no_trigger",
+                 "budget_spent", "no_target", "pressure_baseline",
+                 "pressure_peak", "swapping", "no_gain", "invalid"]
+    for name in names:
+        let zh = stop_reason_text(&name, true)
+        let en = stop_reason_text(&name, false)
+        assert len(zh) > 0
+        assert len(en) > 0
+        # Unknown names fall back to showing the stable name, never silence.
+    let invalid = "invalid"
+    assert "invalid" in stop_reason_text(&invalid, false)
+    let empty = ""
+    assert len(stop_reason_text(&empty, false)) > 0
+
+fn test_stopped_early_set_is_exact():
+    let a = "refault"
+    let b = "pressure_peak"
+    let c = "no_gain"
+    let d = "budget_spent"
+    let e = "none"
+    let f = "target_met"
+    assert stopped_early_name(&a)
+    assert stopped_early_name(&b)
+    assert stopped_early_name(&c)
+    assert not stopped_early_name(&d)
+    assert not stopped_early_name(&e)
+    assert not stopped_early_name(&f)
+
+fn test_telemetry_json_round_trip():
+    let mut r = empty_record()
+    r.pre_available_bytes = 4096 * 1024
+    r.pre_psi_centi = 300
+    r.pre_refault_pages = 1000
+    r.pre_zram_compr_kib = 80000
+    r.requested_bytes = 183500800
+    r.accepted_bytes = 90000
+    r.target_delta_bytes = 90000
+    r.batches = 3
+    r.stop_name = "budget_spent"
+    r.verdict_name = "reclaim"
+    r.settled_30s_bytes = 40 * 1024 * 1024
+    r.settled_60s_bytes = 30 * 1024 * 1024
+    r.refault_delta_pages = 128
+    r.zram_cost_delta_kib = 512
+    r.psi_after_centi = 250
+    r.done_30 = true
+    r.done_60 = true
+    let text = telemetry_json(&r, 1700000000)
+    let back = parse_telemetry(&text)
+    assert back.pre_available_bytes == r.pre_available_bytes
+    assert back.pre_psi_centi == r.pre_psi_centi
+    assert back.pre_refault_pages == r.pre_refault_pages
+    assert back.pre_zram_compr_kib == r.pre_zram_compr_kib
+    assert back.requested_bytes == r.requested_bytes
+    assert back.accepted_bytes == r.accepted_bytes
+    assert back.target_delta_bytes == r.target_delta_bytes
+    assert back.batches == r.batches
+    assert back.stop_name == "budget_spent"
+    assert back.verdict_name == "reclaim"
+    assert back.settled_30s_bytes == r.settled_30s_bytes
+    assert back.settled_60s_bytes == r.settled_60s_bytes
+    assert back.refault_delta_pages == r.refault_delta_pages
+    assert back.zram_cost_delta_kib == r.zram_cost_delta_kib
+    assert back.psi_after_centi == r.psi_after_centi
+    assert back.done_30 and back.done_60
+    assert record_complete(&back)
+
+fn test_telemetry_parse_of_absent_fields_is_honest_minus_one():
+    let back = parse_telemetry(json_open_brace() + "\"schema\":1,\"batches\":2,\"stop_name\":\"refault\"" + json_close_brace())
+    assert back.batches == 2
+    assert back.stop_name == "refault"
+    assert back.settled_30s_bytes == -1
+    assert back.pre_available_bytes == -1
+    assert not back.done_30
+    assert not record_complete(&back)
+
+fn test_telemetry_rel_path_uses_the_cache_dir():
+    assert telemetry_rel_path() == "memreduct-zamak/smart-clean-last.json"
+
+fn test_fold_state_machine_defaults_collapsed():
+    assert fold_default()
+    assert fold_is_expanded(fold_default()) == false
+    let opened = fold_toggle(fold_default())
+    assert fold_is_expanded(opened)
+    assert fold_toggle(opened) == fold_default()
+
+fn test_planner_bindings_flow_through_the_converters():
+    # The GUI path: snapshot -> summary -> plan. The converters must not
+    # lose or invent fields (fixture: the same numbers planner.zm uses).
+    let sys = fixture_sys()
+    let sum = sys_summary(&sys)
+    assert sum.memtotal_kib == sys.memtotal_kib
+    assert sum.memavailable_kib == sys.memavailable_kib
+    assert sum.psi_some_avg10_centi == sys.psi_some_avg10_centi
+    let scope = fixture_scope()
+    let mut one: [diagnostics.ScopeSnapshot] = []
+    one.push(scope)
+    let scopes = scope_summaries(&one)
+    assert len(scopes) == 1
+    assert scopes[0].inactive_file_bytes == 600 * 1024 * 1024
+    assert scopes[0].app_name == "chromium"
+    let cfg = planner.config_default()
+    let plan = planner.plan(&sum, scopes, &cfg)
+    assert plan.worth_cleaning
+    assert len(plan.rationale) > 0
+    assert len(plan.targets) == 1
+
+fn test_mock_source_is_deterministically_not_worth():
+    # The CI lane's safety: the mock machine is healthy, so the plan refuses
+    # and no clean can be issued from the lane.
+    let plan = planner.plan(&mock_sys_summary(), mock_scopes(), &planner.config_default())
+    assert not plan.worth_cleaning
+    assert "plenty_available" in plan.rationale[0]
