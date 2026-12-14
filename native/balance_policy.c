@@ -691,3 +691,75 @@ const char *mr_pol_adapt_name(int64_t verdict)
     default: return "invalid";
     }
 }
+
+/* ---- R7: cost-guard reviews and the dynamic batch-start table (pure) --- */
+
+const char *mr_pol_guard_name(int64_t verdict)
+{
+    switch (verdict) {
+    case MR_POL_GUARD_OK: return "ok";
+    case MR_POL_GUARD_STOP: return "stop";
+    case MR_POL_GUARD_UNAVAILABLE: return "unavailable";
+    default: return "invalid";
+    }
+}
+
+int mr_pol_zram_cost_review(int64_t compr_delta_bytes, uint64_t limit_bytes)
+{
+    /* Disabled: the documented gap, never a passed check. */
+    if (limit_bytes == 0) return MR_POL_GUARD_OK;
+    /* Exactly -1 is the unavailable sentinel the executor passes through
+     * from its reader. Fail closed: an uncountable cost is not a zero
+     * cost. Any other negative delta is a real measurement (compression
+     * shrank during the round) and cannot be over the cap. */
+    if (compr_delta_bytes == -1) return MR_POL_GUARD_UNAVAILABLE;
+    if (compr_delta_bytes < 0) return MR_POL_GUARD_OK;
+    /* "超过" is strict: AT the cap is still within limits. */
+    if ((uint64_t)compr_delta_bytes > limit_bytes) return MR_POL_GUARD_STOP;
+    return MR_POL_GUARD_OK;
+}
+
+int mr_pol_swap_io_review(int64_t pages_delta, int64_t window_ms,
+                          uint64_t limit_pages_per_s)
+{
+    if (limit_pages_per_s == 0) return MR_POL_GUARD_OK;
+    if (pages_delta == -1 || window_ms < 0) return MR_POL_GUARD_UNAVAILABLE;
+    /* No swap traffic (or a net decrease) cannot be over the cap. */
+    if (pages_delta <= 0) return MR_POL_GUARD_OK;
+    /* A window the monotonic clock could not resolve is rated against
+     * one millisecond: the rate is inflated, the guard can only stop
+     * sooner. Never a division by zero, never a free pass. */
+    uint64_t ms = window_ms == 0 ? 1u : (uint64_t)window_ms;
+    uint64_t rate = (uint64_t)pages_delta * 1000ull / ms;
+    if (rate > limit_pages_per_s) return MR_POL_GUARD_STOP;
+    return MR_POL_GUARD_OK;
+}
+
+int mr_pol_batch_start_probe(uint64_t probe_requested_bytes,
+                             uint64_t probe_moved_bytes,
+                             uint64_t batch_min_bytes,
+                             uint64_t *next_batch_bytes,
+                             int32_t *tightened)
+{
+    if (next_batch_bytes != NULL) *next_batch_bytes = 0;
+    if (tightened != NULL) *tightened = 0;
+    if (probe_requested_bytes == 0 || batch_min_bytes == 0) return -1;
+
+    /* Cap at 100%: a concurrent allocation shrinking the scope for its
+     * own reasons must not read as an acceptance over 100%. */
+    if (probe_moved_bytes > probe_requested_bytes)
+        probe_moved_bytes = probe_requested_bytes;
+    uint64_t rate = probe_moved_bytes * 10000ull / probe_requested_bytes;
+
+    uint64_t next;
+    if (rate >= 8000ull) {
+        next = batch_min_bytes * 4ull;
+    } else if (rate >= 4000ull) {
+        next = batch_min_bytes * 2ull;
+    } else {
+        next = batch_min_bytes;
+        if (tightened != NULL) *tightened = 1;
+    }
+    if (next_batch_bytes != NULL) *next_batch_bytes = next;
+    return 0;
+}
