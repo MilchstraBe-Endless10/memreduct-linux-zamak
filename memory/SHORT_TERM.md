@@ -198,3 +198,16 @@
   local_psi_unavailable；psi_rise 改读 scope memory.pressure some avg10；
   缺失 fail-closed 零写入；事件遥测 16 槽）。C（合成 cgroup smoke）集成后
   派发。本轮允许完成开发/推送/Draft PR，禁止合并 main。
+
+- **R7 Agent C（本轮）四类真实效果实验**：worktree feat/r7-reclaim-benchmarks
+  （基线 99c3ccf + merge origin/feat/r7-memory-diagnostics 1496f2e）。
+  新 scripts/r7_experiment.py（A 无操作对照/B 固定批次守卫/C 接受率动态
+  批次/D 三档受压；复用 d2il 纯分析 + Agent A 解析器；d7-smoke-* cgroup
+  纪律，零残留）+ tests/test_r7_experiment.py 32 项全绿 + 报告
+  docs/R7-BENCHMARK-REPORT.md。真实实验全部完成（A 10 窗口/B 8 轮/
+  C 8 轮/D 3×2，0 剔除）：B 有条件有效（5/8 轮守卫放行、+190 MiB 中位、
+  3/8 轮 global_psi_absolute 正确拒写）；C 判定 effective（8/8 非零接受、
+  +233.8 MiB）；B/C 量级 CI 跨零不可区分；30s 保持量两者均不超 A 噪声
+  底线（±100–400 MiB 自然涨落）；D 中高档守卫全部正确拒绝、0 OOM。
+  C 为 planner 的 CLI 等价物（等价性假设），planner 合入后须复测。
+  验证：unittest discover OK、zam check/test 146 OK、zam build LINK OK。

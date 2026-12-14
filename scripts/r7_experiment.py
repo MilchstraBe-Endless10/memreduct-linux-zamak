@@ -461,7 +461,7 @@ def arm_snapshot(cg):
     as unknown; nothing is faked to 0. Uses Agent A's parsers."""
     stat = md.parse_memory_stat(read_text(os.path.join(cg, "memory.stat")))
     current = md.parse_cgroup_simple(read_text(os.path.join(cg, "memory.current")))
-    events = md.parse_cgroup_memory_events(
+    events = mc.parse_cgroup_memory_events(
         read_text(os.path.join(cg, "memory.events")))
     local_psi = md.parse_pressure_centi(
         read_text(os.path.join(cg, "memory.pressure")), "some")
@@ -857,6 +857,17 @@ def run_experiment(exp, tools, args, out_dir):
                            "semantic_warning": mc.SEMANTIC_WARNING,
                            **summary}, fh, indent=1)
             per_level.append(summary)
+            if press_proc is not None:
+                if press_proc.poll() is None:
+                    press_proc.terminate()
+                try:
+                    press_proc.communicate(timeout=10)
+                except Exception:
+                    pass
+                try:
+                    os.rmdir(press_cg)  # only succeeds once empty
+                except OSError:
+                    pass
             time.sleep(5)  # cool-down between levels
     finally:
         for proc in all_procs:
