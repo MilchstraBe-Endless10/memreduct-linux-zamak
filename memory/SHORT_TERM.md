@@ -329,3 +329,12 @@
   动态 batch_start）。C 实验已启动（r7_experiment.py 四类实验，B planner
   合入前用接受率反馈模拟并标注等价性假设）。D GUI 排队（并发上限 2）。
   上游提交已按 Owner 指示永久终止。
+- **第七轮完成（全部四线+集成）**：C 交付（feat/r7-reclaim-benchmarks @14fd05c3：
+  实验矩阵 A 9/B 8/C 8/D 6 轮；B +190.4MiB 5/8 放行 vs C +233.8MiB 8/8 接受；
+  量级不可区分、C 可重复性胜、30s 保持不超噪声 MAD 107MiB——「清一次管半小时」
+  本机无证据）。D 收尾（feat/r7-smart-clean-ui @5a22d1a：CI_SMART_FOLD 开门
+  宣布初始折叠态修复、车道 state-file output= 解析修复、车道 PASS；R7-WINDOWS-
+  MATRIX.md：已实现9/部分2/未实现2/无等价2/重设计1）。集成 feat/r7-integration
+  @ab5da19：978 discover OK、zam test 179/0、build/check/shell OK。
+  Draft PR #36(A)/#37(B)/#38(C)/#39(D)。R7-DEVELOPMENT-REPORT.md 已答 Owner 十问。
+  R8 前置：planner 真机复测、min-yield 定标、真机端到端（需 Owner 授权激活）。
