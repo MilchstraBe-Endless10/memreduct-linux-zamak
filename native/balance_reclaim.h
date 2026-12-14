@@ -59,7 +59,26 @@ enum mr_bal_stop {
      * missing, unreadable, malformed or has no "some" line. Fail closed:
      * the round is refused before any real write (or before the next one,
      * mid-round). A missing reading is NEVER folded into 0. */
-    MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE = 8
+    MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE = 8,
+    /* R7 smart reclaim: cost guards. Both are STOP-ONLY conditions: they
+     * can end a run sooner, never start one, never enlarge a batch, and
+     * both fail CLOSED when their reading is missing while armed (a
+     * missing reading is unknown, never a zero cost). Values appended
+     * only; every consumer maps stops by name, never by number.
+     *
+     * ZRAM_COST: the round's cumulative zram compr_data_size growth
+     * passed zram_cost_limit_bytes. Compression is a COST, not a gain:
+     * the pages a swappiness=0 run pushed into zram are RAM spent, and
+     * past the limit the run is moving the pressure somewhere worse.
+     * The same name also covers the fail-closed refusal when the guard
+     * is armed and mm_stat cannot be read.
+     * SWAP_IO: the per-batch swap-in+out rate (pswpin+pswpout pages per
+     * second, sampled across the batch window) passed
+     * swap_io_limit_pages_per_s — the machine is already hauling pages
+     * to and from swap, and our next write would be a third competitor
+     * for that I/O. Same fail-closed rule on /proc/vmstat reads. */
+    MR_BAL_STOP_ZRAM_COST = 9,
+    MR_BAL_STOP_SWAP_IO = 10
 };
 
 enum mr_bal_run_status {
@@ -133,6 +152,12 @@ struct mr_bal_run_result {
      * (the count stops growing), the run itself never crashes. */
     struct mr_bal_psi_event psi_events[MR_BAL_PSI_EVENTS_MAX];
     uint32_t psi_event_count;
+    /* R7 cost-guard telemetry, appended at the end for FFI stability.
+     * -1 = not observed, never 0 (the same -1-means-unknown convention as
+     * the PSI fields above). */
+    int64_t zram_compr_delta_bytes; /* round-cumulative compr growth */
+    int64_t swap_io_pages_per_s;    /* peak per-batch swap rate seen */
+    int64_t probe_accept_centi;     /* dynamic-start probe acceptance */
 };
 
 /* Probe the scope read-only: does memory.reclaim exist, and does it accept the
@@ -295,13 +320,25 @@ const char *mr_bal_run_status_name(int64_t status);
  */
 struct mr_bal_adaptive_config {
     uint64_t budget_bytes;        /* total request budget, not a promise */
-    uint64_t batch_start_bytes;   /* first batch size */
+    /* R7: 0 now means DYNAMIC — the run opens with a probe batch at
+     * batch_min_bytes and derives the real first-batch size from the
+     * probe's measured acceptance (mr_pol_batch_start_probe). Callers
+     * that always set a positive batch_start see no change. */
+    uint64_t batch_start_bytes;   /* first batch size, 0 = probe-derived */
     uint64_t batch_min_bytes;     /* shrink floor; batches never grow */
     uint32_t max_batches;
     uint32_t psi_stop_centi;      /* absolute PSI some ceiling (1/100 %) */
     uint32_t psi_rise_centi;      /* rise over round start: shrink batch */
     uint64_t refault_limit_bytes; /* per-step workingset_refault delta cap */
     uint32_t min_yield_centi;     /* moved/requested floor (1/100 %) */
+    /* R7 cost guards, appended at the end for FFI stability. 0 disables a
+     * guard, which keeps every existing caller exactly where it was.
+     * zram_cost_limit_bytes: cap on the ROUND-CUMULATIVE zram
+     *   compr_data_size growth, in bytes.
+     * swap_io_limit_pages_per_s: cap on the per-batch swap-in+out rate,
+     *   in pages per second. */
+    uint64_t zram_cost_limit_bytes;
+    uint64_t swap_io_limit_pages_per_s;
 };
 
 int mr_bal_reclaim_run_adaptive(int scope_fd,
@@ -313,6 +350,23 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
  * it, and only in the harness process. */
 typedef uint32_t (*mr_bal_psi_reader)(void);
 void mr_bal_test_set_psi_reader(mr_bal_psi_reader reader);
+
+/* ---- R7 cost-guard sampling seams ------------------------------------- *
+ *
+ * Same discipline as the local-PSI seam above: NULL restores the real
+ * system read; only a test harness replaces the reader. The real readers
+ * answer 0 with the value filled, or -1 when the source is missing,
+ * unreadable or malformed — a missing reading is NEVER folded into 0.
+ *
+ * zram: /sys/block/zram0/mm_stat, compr_data_size (second field), bytes.
+ * swap: /proc/vmstat, pswpin and pswpout (cumulative pages). */
+typedef int (*mr_bal_zram_reader)(int64_t *compr_bytes);
+typedef int (*mr_bal_swap_reader)(int64_t *pswpin_pages, int64_t *pswpout_pages);
+void mr_bal_test_set_zram_reader(mr_bal_zram_reader reader);
+void mr_bal_test_set_swap_reader(mr_bal_swap_reader reader);
+/* The real readers, exported for callers that want the raw numbers. */
+int mr_bal_zram_compr_bytes(int64_t *compr_bytes);
+int mr_bal_swap_pages(int64_t *pswpin_pages, int64_t *pswpout_pages);
 
 /* The machine's PSI memory some-rate (avg10), in hundredths of a percent.
  * One exported source for both backends: balance_exec.c's between-batch guard
