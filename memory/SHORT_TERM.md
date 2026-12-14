@@ -1,3 +1,35 @@
+## R7 智能回收 Planner 与执行守卫 — Agent B（feat/r7-smart-reclaim-engine）
+
+- 新增 src/planner.zm（R7 契约 §2 纯决策核）：plan(SysSummary, [ScopeSummary], Config) → Plan
+  （worth_cleaning / strategy=file_first_scoped / round_budget / per-scope budgets+est_refault_risk /
+  batch_start / batch_min / max_batches / predicted_accept_bytes / predicted_refault_pages /
+  rationale[]）。目标选择按契约 §2.1：身份不可确认 / 遥测缺失 / 无冷页 / delta_60s 增长超阈 /
+  active 主导 逐条排除，全部写 rationale 行。预测与实测结构分离：Plan 无 actual_* 字段可回填。
+  不 import diagnostics（快照摘要由调用方按契约 §1 参数传入）。
+- native/balance_reclaim.h/.c + balance_policy.h/.c 追加（既有值零改动）：
+  enum mr_bal_stop 末尾追加 9=MR_BAL_STOP_ZRAM_COST / 10=MR_BAL_STOP_SWAP_IO，mr_bal_stop_name
+  同步 "zram_cost"/"swap_io"；mr_bal_adaptive_config 末尾追加 zram_cost_limit_bytes /
+  swap_io_limit_pages_per_s（默认 0=禁用，现网行为不变）；mr_bal_run_result 末尾追加
+  zram_compr_delta_bytes / swap_io_pages_per_s / probe_accept_centi（-1=未观测）。
+  采样缝与局部 PSI 同纪律：mr_bal_test_set_zram_reader（真读 /sys/block/zram0/mm_stat 第2字段）
+  与 mr_bal_test_set_swap_reader（真读 /proc/vmstat pswpin/pswpout），读不到=守卫不可用=fail-closed
+  停止并命名，缺失绝不冒充 0。纯判定核在 balance_policy.c：mr_pol_zram_cost_review /
+  mr_pol_swap_io_review / mr_pol_batch_start_probe（守卫只停不改宽，轮累计 compr 增量 >
+  上限即停；swap 窗口速率 > 每秒页数上限即停，≤1ms 窗口按 1ms 保守计）。
+- 动态批次：batch_start_bytes=0 = 动态入口，首轮探测批（=batch_min），按实测接受率
+  （file 增量/请求量，诚实口径）推算正式 batch_start：≥80%→4×min；40–80%→2×min；
+  <40%→min 并加严（有效 min-yield 底线自下一批起翻倍，上限 100%；禁用的底线保持禁用）。
+  计数器不可读 → 接受率未知 → 保守取 min+加严，不冒充 100%。探测是全循环唯一一次
+  放大批次，其后只缩不增；EAGAIN 不重试等既有语义零改动。
+- 新增 tests/r7_runner.c（独立 runner，不碰 d2_strategy_runner.c 的 argv 契约）+
+  tests/test_r7_exec_guards.py 18 项 + tests/test_r7_planner.py 21 项（含 zam test . planner
+  门与 C 纯函数 ctypes 表）。zam 侧 planner 17 项。
+- 验证：python3 -m unittest tests.test_r7_planner tests.test_r7_exec_guards
+  tests.test_balance_exec_guard tests.test_balance_exec → 63 OK(1 既有 skip)；
+  全量 discover 881 OK（skip=7、xfail=1 既有）；zam test 150/150；zam check / zam build OK；
+  bash -n scripts/*.sh OK。分支已推送 origin/feat/r7-smart-reclaim-engine，由 coordinator
+  统一集成；未建 PR、未合并。
+
 ## R5 / D2-B 局部 PSI 守卫 — Agent B 决策核与测试（dev/d2b-policy-tests，a1bd3790）
 
 - Issue #33：`mr_pol_adaptive_review` 优先级改为 a 整机绝对停止
