@@ -3018,6 +3018,10 @@ fn smart_open(s: &mut MainWindow):
     if s.test_mode:
         let src = if s.smart_mock: "mock" else: "proc"
         mr_runtime_emit(f"CI_SMART_FLOW phase=analyzing source={src}")
+        # Announce the initial advanced-info state so consumers (and CI)
+        # learn the panel's accessibility state without a probe click.
+        let init_state = if s.smart_folded: "folded" else: "expanded"
+        mr_runtime_emit(f"CI_SMART_FOLD state={init_state}")
     s.canvas.redraw()
 
 fn smart_close(s: &mut MainWindow):
