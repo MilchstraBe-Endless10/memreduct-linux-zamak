@@ -321,3 +321,11 @@
 - **#35 已合并**（99c3ccf），main=99c3ccf，合并后 CI 5/5 绿（4 车道 build-and-test
   + input-integrity）。第六轮收官。上游提交终止（用户指示，永久）；#22/#23
   已关闭（分支保留）。无 open PR。
+- **第七轮（2026-12-13）四线并行**：A 诊断已交付（feat/r7-memory-diagnostics
+  @1496f2e：diagnostics.zm 702 行 SysSnapshot+ScopeSnapshot、CLI watch/ring/
+  report、46+13+146 测试过、888 discover OK；本机归因一致=true，16 叶子
+  scope，inactive_file 2835MiB>>active 430MiB 冷页占优，pgrefault 25MiB/s
+  活跃）。B 引擎进行中（balance_exec/strategy 扩 zram_cost/swap_io 守卫+
+  动态 batch_start）。C 实验已启动（r7_experiment.py 四类实验，B planner
+  合入前用接受率反馈模拟并标注等价性假设）。D GUI 排队（并发上限 2）。
+  上游提交已按 Owner 指示永久终止。
