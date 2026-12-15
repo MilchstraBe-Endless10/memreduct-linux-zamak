@@ -1,3 +1,35 @@
+## R8 工作集回收能力突破 — Agent B（feat/r8-workingset-reclaim，基线 fb4d63e）
+
+- B1/B3：新增 docs/R8-RECLAIM-MAP.md——七类可回收资源逐项 Linux 真实机制与状态、Windows
+  3.5.2 三档 Working Set/Standby 对照（系统级 Working Set 无等价维持原判）、冷热判断研究
+  （MGLR enabled 但无非特权年龄通道、MADV_COLD vs PAGEOUT 语义实测、pagemap/page_idle
+  权限现状）、三分类（非特权只读评估/需应用配合/需额外权限）、给 D 的 GUI 接口形状与
+  给 C 的候选评估接口。
+- B2：生产链路逐环核验全通（编译期 TU gate、运行期 arm+pkexec 双 gate、TOCTOU 五步、
+  VMA 选择、四压力门、结果回读、取消）。实测 m1-opt-in-candidate profile 反汇编 gate：
+  pagecache=0、xproc/advise/workingset=1；GUI SHA 8faaf247f145a489…82101，helper SHA
+  fcea49958e9872d5…f0a224。默认生产构建 gate=0 不变。真实修复一处：workingset helper 的
+  MGLR 探针路径 /sys/kernel/mm/mglru（不存在）→ /sys/kernel/mm/lru_gen（本机存在、enabled、
+  min_ttl_ms=1000），修复后如实报 UNREADABLE（sysfs 无年龄读数，debugfs 纪律禁用）。
+- B2 内核实测：非特权跨进程 process_madvise(MADV_PAGEOUT) 对自建 96 MiB 测试子进程
+  返回 EPERM（helper 核 TOCTOU 五步全过后第一 syscall 被拒）——CAP_SYS_NICE 是必需权限环，
+  证实 pkexec helper 的必要性。特权授权方案列于 R8-RECLAIM-MAP §5（未请求未执行）。
+- B4：本机 ZRAM 账本（2026-12-15）：mm_stat orig 6.49 GiB / compr 1.91 GiB（3.32:1）、
+  mem_used_max 6.09 GiB=高水位 41.4% disksize；swapfile2 32 GiB 已用 89.9%；zram 槽位 48.2%。
+  capacity_ledger 新增两个拒绝条件（append-only ABI）：MR_CAP_BN_ZRAM_HIGH_WATER
+  （mm_stat 列5/disksize ≥90%）、MR_CAP_BN_DISK_SWAP_NEAR_FULL（非 zram swap ≥95%），
+  触发即拒绝匿名（高级回收）预算、文件/slab 预算保留；新增 zram_max_used ledger 字段与
+  两个 budget 字段，ctypes 镜像同步。+6 回归；3 个既有用例按新语义修正（23:05 夹具
+  磁盘 swapfile 95% 满现按新门触发）。memory.high 脉冲维持死代码，压力保护零规避。
+- B5：隔离实验（fork 子进程 96 MiB touch+校验和）：自页 out 后 RSS 99,344→1,040 KiB、
+  smaps Swap 0→98,304 KiB（24,576 页）、zram swap used +99,072 KiB；MADV_COLD 对照组
+  RSS 不变（语义差实证）；回切 pswpin +25,041 页、校验和一致、子进程退出 0。未动用户进程、
+  Swap/ZRAM 配置、Polkit/sysctl。
+- 验证：python3 -m unittest discover 978+ OK（skip=6, xfail=1 基线一致）；zam test 179/179；
+  zam check OK；bash scripts/zam-build.sh OK；bash -n scripts 全过；
+  build-production-crossproc-gui.sh m1-opt-in-candidate 全链 PASS（含 gate 反汇编核验）。
+- 未 push/合并前状态见 git log；未安装任何 helper/policy，未运行 Polkit，未做 drop_caches。
+
 ## R7 智能回收 Planner 与执行守卫 — Agent B（feat/r7-smart-reclaim-engine）
 
 - 新增 src/planner.zm（R7 契约 §2 纯决策核）：plan(SysSummary, [ScopeSummary], Config) → Plan
