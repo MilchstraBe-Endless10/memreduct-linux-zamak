@@ -207,6 +207,12 @@ int main(int argc, char **argv)
     printf("error_code=%d\n", (int)result.error_code);
     printf("stopped_early=%d\n", (int)result.stopped_early);
     printf("duration_ms=%llu\n", (unsigned long long)(t1 - t0));
+    /* R8 (additive, stated runner contract): the scoped file+anon charge
+     * drop across the rejected (EAGAIN) batch window, in bytes;
+     * -1 = unverifiable. Same field and shape r7_runner.c already prints
+     * (eagain_delta_bytes there, eagain_observed_delta_bytes here). */
+    printf("eagain_observed_delta_bytes=%lld\n",
+           (long long)result.eagain_observed_delta_bytes);
     printf("file_before=%llu\n", (unsigned long long)file_before);
     printf("file_before_readable=%d\n", file_before != (uint64_t)-1);
     printf("file_after_runner=%llu\n", (unsigned long long)file_after);
