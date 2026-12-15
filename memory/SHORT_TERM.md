@@ -243,3 +243,13 @@
   底线（±100–400 MiB 自然涨落）；D 中高档守卫全部正确拒绝、0 OOM。
   C 为 planner 的 CLI 等价物（等价性假设），planner 合入后须复测。
   验证：unittest discover OK、zam check/test 146 OK、zam build LINK OK。
+- **R7 合并完成 + 真机复测完成（Owner 批准）**：PR #36/#37/#38/#39 全部 MERGED
+  （合并前修两缺陷：d2b 车道 d2_adaptive_harness 链接行补 balance_policy.c；
+  planner/smart-clean 测试 zam 缺失时 skip；P2C 车道更新为 clean 按钮→智能面板
+  新契约 mock 源+Escape 关闭——flow_open 成死代码待清理）。main@c648a75 起
+  978 OK、zam 179/0、build OK。真机复测（native batch_start=0 动态入口，
+  scripts/r7_retest_native.py，8 交织配对自建 cgroup）：配对差中位 +37.2MiB
+  CI[+7.9,+111.2] 不跨零=真机有效；但 5/8 非零接受、量级低于 C 模拟
+  （根因：native 探测批=batch_min=32MiB 偏大，常落 no_cold_pages 整批拒；
+  C 模拟 8MiB 小批起步）。探测批与 batch_min 解耦列为 R8 议题（coordinator-only
+  native 契约变更，需 Owner 批准）。30s 保持仍不超噪声。docs/R7-RETEST-NATIVE.md。
