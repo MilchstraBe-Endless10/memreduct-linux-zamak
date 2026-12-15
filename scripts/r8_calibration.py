@@ -239,8 +239,23 @@ def calibre_missing(rec):
 
 def round_validity(rnd):
     """(valid, reasons) for one round record. Data never deleted: invalid
-    rounds keep their record and carry the reasons."""
+    rounds keep their record and carry the reasons. The heartbeat-gap rule
+    is r7's preregistered ambient-aware R4 (limit = 10 s + 2 s per ambient
+    PSI percentage point, gap overlapping the round window), not a flat
+    threshold: the loadgen lives in the reclaimed cgroup, so a reclaim
+    itself can briefly stall it and that is confounded with ambient load
+    only beyond the limit."""
     reasons = []
+    # Round ambient PSI (percent), mean over the round window; 0 when the
+    # timeline sampler was unavailable (never invents pressure).
+    psi_mean = None
+    for data in (rnd.get("arms") or {}).values():
+        m = data.get("metrics") or {}
+        val = m.get("psi_global_mean")
+        if isinstance(val, (int, float)):
+            psi_mean = val if psi_mean is None else max(psi_mean, val)
+    psi_pct = psi_mean if psi_mean is not None else 0.0
+    r4_limit_ms = 10_000 + 2_000 * psi_pct
     entry = rnd.get("arms") or {}
     for arm, data in entry.items():
         rec = data.get("runner") or {}
@@ -248,16 +263,18 @@ def round_validity(rnd):
             reasons.append("%s:machinery_status=%s" % (arm, rec.get("status")))
         if rec and rec.get("caps") == "unavailable":
             reasons.append("%s:caps_unavailable" % arm)
-        if rec and str(rec.get("exit", 0)) not in ("0", None):
+        if rec and rec.get("exit") not in (0, None):
             try:
-                if int(rec.get("exit", 0)) != 0:
+                if int(rec.get("exit")) != 0:
                     reasons.append("%s:runner_exit=%s" % (arm, rec["exit"]))
             except (TypeError, ValueError):
                 pass
         if data.get("oom_kill_events"):
             reasons.append("%s:oom_kill" % arm)
-        if data.get("heartbeat_gap_ms"):
-            reasons.append("%s:heartbeat_gap" % arm)
+        gap = data.get("heartbeat_gap_ms")
+        if gap and gap > r4_limit_ms:
+            reasons.append("%s:heartbeat_gap_%.1fs_limit_%.1fs"
+                           % (arm, gap / 1000.0, r4_limit_ms / 1000.0))
     return (len(reasons) == 0, reasons)
 
 
@@ -847,18 +864,19 @@ class CalibRun:
                                           start_ms, end_ms)
             oom = max((pre["events"] or {}).get("oom_kill", 0),
                       (post["events"] or {}).get("oom_kill", 0))
-            # Data integrity: loadgen heartbeat gaps (>2 s) overlapping this
-            # round's window (spawn-offset converted, same as r7).
+            # Data integrity (r7 R4, ambient-aware): the loadgen heartbeat
+            # gaps (>2 s recorded) overlapping this round's window; the
+            # ambient-aware limit is applied in round_validity.
             gaps = [g for g in r7.d2il.heartbeat_gap_windows(
                         self.load_reports[arm],
                         start_offset_ms=self._spawn_ms.get(arm, 0))
                     if g[1] >= start_ms and g[0] <= end_ms]
+            max_gap = max((int(g[1] - g[0]) for g in gaps), default=0)
             entry = {
                 "pre": {"current": pre["current"]},
                 "runner": runner_rec,
                 "oom_kill_events": oom,
-                "heartbeat_gap_ms": (int(gaps[-1][1] - gaps[-1][0])
-                                     if gaps else 0),
+                "heartbeat_gap_ms": max_gap,
                 "metrics": build_round_metrics(
                     pre, post, settle, runner_rec, machine, lat,
                     window_s=(end_ms - start_ms) / 1000.0),
@@ -958,6 +976,8 @@ class CalibRun:
                     rounds.append(rnd)
                     if rnd["valid"]:
                         valid_count[arm] += 1
+                    else:
+                        log("  invalid: %r" % (rnd["invalid_reasons"],))
                     m = rnd["arms"][arm]["metrics"]
                     log("  req=%s acc=%s stop=%s settled30=%s valid=%s"
                         % (m["requested"], m["accepted"], m["stop"],
@@ -1042,6 +1062,8 @@ class CalibRun:
                     rounds.append(rnd)
                     if rnd["valid"]:
                         completed += 1
+                    else:
+                        log("  invalid: %r" % (rnd["invalid_reasons"],))
                     for arm in order[1:]:
                         m = rnd["arms"][arm]["metrics"]
                         log("  %s: req=%s acc=%s settled30=%s valid=%s"

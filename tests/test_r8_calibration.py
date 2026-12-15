@@ -160,8 +160,15 @@ class TestRoundValidity(unittest.TestCase):
         v, _ = r8.round_validity(rnd)
         self.assertFalse(v)
 
-    def test_heartbeat_gap_invalid(self):
+    def test_heartbeat_gap_ambient_aware(self):
+        # r7's preregistered R4: limit = 10 s + 2 s per ambient PSI point.
+        # At 3% PSI the limit is 16 s; a 3.5 s reclaim-induced stall of the
+        # loadgen (which lives inside the reclaimed cgroup) is WITHIN it.
         rnd = make_round({"a": 0}, gap_ms=3500)
+        v, _ = r8.round_validity(rnd)
+        self.assertTrue(v)
+        # A 60 s stall is beyond any plausible ambient allowance.
+        rnd = make_round({"a": 0}, gap_ms=60000)
         v, reasons = r8.round_validity(rnd)
         self.assertFalse(v)
         self.assertTrue(any("heartbeat_gap" in r for r in reasons))
