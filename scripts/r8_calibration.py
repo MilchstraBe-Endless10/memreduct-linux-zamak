@@ -733,6 +733,16 @@ class CalibRun:
     # -- lifecycle ------------------------------------------------------
 
     def setup(self, arms):
+        # Per-phase state reset: a previous phase's cgroup handles, report
+        # paths and child processes MUST NOT leak into the next phase (they
+        # point at torn-down cgroups after teardown).
+        self.cgs = {}
+        self.procs = []
+        self.lat_reports = {}
+        self.load_reports = {}
+        self._spawn_ms = {}
+        self._timeline = None
+        self.ramp_stable = {}
         os.makedirs(self.workdir, exist_ok=True)
         os.makedirs(self.parent)
         with open(os.path.join(self.parent, "cgroup.subtree_control"),
@@ -870,6 +880,14 @@ class CalibRun:
 
     # -- phases ---------------------------------------------------------
 
+    def workload_duration_s(self, n_rounds_upper, extra_s=600):
+        """Loadgen lifetime must cover the rounds AND every calm-gate wait
+        (a gate can block for round-calm-max-wait per skipped attempt);
+        an expired workload mid-phase would invalidate the tail."""
+        gate_slack = self.args.calm_max_wait_s \
+            + n_rounds_upper * 3 * self.args.round_calm_max_wait_s
+        return n_rounds_upper * 200 + gate_slack + extra_s
+
     def round_gate(self):
         """Per-round calm gate. When it times out the round is SKIPPED — no
         reclaim attempt is made under pressure (the 10% global PSI hard
@@ -895,8 +913,8 @@ class CalibRun:
             self.start_workloads(
                 {"anon_mib": self.args.arm_anon_mib,
                  "file_mib": self.args.arm_file_mib, "interval_s": 1},
-                duration_s=self.args.screen_attempts * 180
-                           * len(SCREEN_ARMS) + 900)
+                duration_s=self.workload_duration_s(
+                    self.args.screen_attempts * len(SCREEN_ARMS)))
             time.sleep(self.args.ramp_s)
 
             def run():
@@ -987,7 +1005,7 @@ class CalibRun:
             self.start_workloads(
                 {"anon_mib": self.args.arm_anon_mib,
                  "file_mib": self.args.arm_file_mib, "interval_s": 1},
-                duration_s=self.args.pairs * 240 + 300)
+                duration_s=self.workload_duration_s(self.args.pairs * 2))
             time.sleep(self.args.ramp_s)
 
             def run():
@@ -1068,7 +1086,8 @@ class CalibRun:
             rounds = []
             skipped = []
             try:
-                duration = 240 * self.args.condition_pairs + 300
+                duration = self.workload_duration_s(
+                    self.args.condition_pairs * 2)
                 press_proc = None
                 if profile.get("press_level"):
                     press_cg = os.path.join(self.parent, "press")
@@ -1153,7 +1172,8 @@ class CalibRun:
             self.start_workloads(
                 {"anon_mib": self.args.arm_anon_mib,
                  "file_mib": self.args.arm_file_mib, "interval_s": 3600},
-                duration_s=n_rounds * 420 + 300)
+                duration_s=self.workload_duration_s(
+                    n_rounds, extra_s=n_rounds * 300))
             time.sleep(self.args.ramp_s)
 
             def run():
@@ -1249,11 +1269,11 @@ def main():
     parser.add_argument("--arm-file-mib", type=int, default=512)
     parser.add_argument("--ramp-s", type=int, default=10)
     parser.add_argument("--settle-s", type=int, default=30)
-    parser.add_argument("--calm-max-wait-s", type=int, default=900,
+    parser.add_argument("--calm-max-wait-s", type=int, default=1800,
                         help="phase-entry calm gate budget")
     parser.add_argument("--round-calm-max-wait-s", type=int, default=300,
                         help="per-round calm gate budget")
-    parser.add_argument("--max-consecutive-skips", type=int, default=4,
+    parser.add_argument("--max-consecutive-skips", type=int, default=6,
                         help="stop a phase after this many consecutive "
                              "calm-gate timeouts (honest partial result)")
     args = parser.parse_args()
