@@ -138,7 +138,8 @@ int main(int argc, char **argv)
     if (argc < 5) {
         fprintf(stderr, "usage: %s <scope> a <budget> <batch> <max>\n"
                "       %s <scope> b <budget> <start> <min> <max> <psi-stop>"
-               " <psi-rise> <refault-pages> <min-yield>\n", argv[0], argv[0]);
+               " <psi-rise> <refault-pages> <min-yield> [probe-bytes]\n",
+               argv[0], argv[0]);
         return 2;
     }
     int fd = open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -159,7 +160,14 @@ int main(int argc, char **argv)
         cfg.psi_stop_centi = 0; /* strategy A as shipped: no PSI guard here */
         rc = mr_bal_reclaim_run(fd, &cfg, &result);
     } else if (strcmp(argv[2], "b") == 0) {
-        if (argc != 11) { fprintf(stderr, "strategy b needs 10 args\n"); return 2; }
+        /* R8: an OPTIONAL 11th argument appends probe_bytes (dynamic-start
+         * probe size, 0 = batch_min = the pre-R8 behaviour). The existing
+         * 10-argument contract is untouched — the C-line experiment
+         * scripts keep their exact argv. */
+        if (argc != 11 && argc != 12) {
+            fprintf(stderr, "strategy b needs 10 args (+optional probe-bytes)\n");
+            return 2;
+        }
         struct mr_bal_adaptive_config cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.budget_bytes = strtoull(argv[3], NULL, 10);
@@ -170,6 +178,7 @@ int main(int argc, char **argv)
         cfg.psi_rise_centi = (uint32_t)strtoul(argv[8], NULL, 10);
         cfg.refault_limit_bytes = strtoull(argv[9], NULL, 10) * 4096ull;
         cfg.min_yield_centi = (uint32_t)strtoul(argv[10], NULL, 10);
+        if (argc == 12) cfg.probe_bytes = strtoull(argv[11], NULL, 10);
         rc = mr_bal_reclaim_run_adaptive(fd, &cfg, &result);
     } else {
         fprintf(stderr, "strategy must be a or b\n");
@@ -194,6 +203,12 @@ int main(int argc, char **argv)
     printf("error_code=%d\n", (int)result.error_code);
     printf("stopped_early=%d\n", (int)result.stopped_early);
     printf("duration_ms=%llu\n", (unsigned long long)(t1 - t0));
+    /* R8 (additive, stated runner contract): the scoped file+anon charge
+     * drop across the rejected (EAGAIN) batch window, in bytes;
+     * -1 = unverifiable. Same field and shape r7_runner.c already prints
+     * (eagain_delta_bytes there, eagain_observed_delta_bytes here). */
+    printf("eagain_observed_delta_bytes=%lld\n",
+           (long long)result.eagain_observed_delta_bytes);
     printf("file_before=%llu\n", (unsigned long long)file_before);
     printf("file_before_readable=%d\n", file_before != (uint64_t)-1);
     printf("file_after_runner=%llu\n", (unsigned long long)file_after);
@@ -214,6 +229,27 @@ int main(int argc, char **argv)
                (long long)(refault_after - refault_before));
     } else {
         printf("refault_delta_runner=unreadable\n");
+    }
+    /* R8 (additive): the probe's measured acceptance and every write the
+     * seam saw, as the requested byte count parsed from the write text
+     * itself. The capability probe's "0" request is included first so
+     * callers can skip it; this is how the A1 calibration observes the
+     * probe batch and the amplification (first real batch) that
+     * followed it. */
+    printf("probe_accept_centi=%lld\n",
+           (long long)result.probe_accept_centi);
+    printf("writes=");
+    {
+        long count = mr_bal_write_log_count();
+        long start = count > 64 ? count - 64 : 0;
+        for (long i = start; i < count; i++) {
+            const char *text = mr_bal_write_log_text(i);
+            unsigned long long bytes = 0;
+            if (sscanf(text, "%llu", &bytes) == 1) {
+                printf("%s%llu", i > start ? "," : "", bytes);
+            }
+        }
+        printf("\n");
     }
     print_psi_telemetry(&result);
     return 0;

@@ -177,10 +177,14 @@ enum mr_workingset_pressure_reason {
 /* ---------------------------------------------------------------------------
  * MGLRU read-only age estimate — OPTIONAL, PROBE-ONLY
  *
- * Lived experience on this machine (2026-11-26): /sys/kernel/mm/mglru does NOT
- * exist, so the interface must report "unsupported" rather than guessing. It is
- * declared here so a future kernel that exposes it can be used without changing
- * the request layout.
+ * Lived experience: pre-5.19 kernels or kernels with MGLRU disabled have no
+ * /sys/kernel/mm/lru_gen, so the interface must report "unsupported" rather
+ * than guessing. Where the directory DOES exist (measured on this machine:
+ * kernel 7.2.15-omarchy, CONFIG_LRU_GEN=y, min_ttl_ms=1000), sysfs exposes
+ * only `enabled` and `min_ttl_ms` — no per-generation age readout — so the
+ * probe answers UNREADABLE even though the path exists. It is declared here so
+ * a future kernel that exposes a read-only generations channel can be used
+ * without changing the request layout.
  *
  * This is an ESTIMATE for the GUI to display next to a candidate. It must never
  * be used to widen what the helper will touch: the reclaim set stays the one the
@@ -210,7 +214,7 @@ struct mr_workingset_mglru_age {
  * ------------------------------------------------------------------------- */
 
 /* Read the MGLRU age estimate. Pure read; safe to call unprivileged. Implementers
- * must return MR_WS_MGLRU_UNSUPPORTED when /sys/kernel/mm/mglru is absent, and
+ * must return MR_WS_MGLRU_UNSUPPORTED when /sys/kernel/mm/lru_gen is absent, and
  * must not fall back to debugfs or any other source. */
 int mr_workingset_mglru_probe(struct mr_workingset_mglru_age *out);
 

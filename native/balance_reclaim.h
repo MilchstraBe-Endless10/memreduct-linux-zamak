@@ -78,7 +78,40 @@ enum mr_bal_stop {
      * to and from swap, and our next write would be a third competitor
      * for that I/O. Same fail-closed rule on /proc/vmstat reads. */
     MR_BAL_STOP_ZRAM_COST = 9,
-    MR_BAL_STOP_SWAP_IO = 10
+    MR_BAL_STOP_SWAP_IO = 10,
+    /* R8 executor fixes, appended only (the R7 contract: consumers map
+     * stops by name, never by number; existing values 0..10 keep their
+     * meaning exactly).
+     *
+     * MEASUREMENT_UNAVAILABLE: a counter the run needs to judge its own
+     * work (the scoped file charge, or workingset_refault_file while the
+     * refault guard is armed) became unreadable mid-round or was unreadable
+     * before the first batch. Fail closed: no zero is fabricated, no batch
+     * is sized on an invisible yield, and no further request is submitted
+     * after the one already in flight — the same discipline as the armed
+     * but unreadable cost guards.
+     *
+     * The three EAGAIN states replace nothing: EAGAIN was and still is
+     * "the ask was not met in full, stop, never retry". What is new is
+     * that the report says which of the three things actually happened,
+     * instead of folding all of them into no_cold_pages:
+     *   EAGAIN_ASK_UNMET        the request was refused and the target
+     *                           counters did not drop by the observed
+     *                           threshold — nothing measurable moved;
+     *   EAGAIN_PARTIAL_RECLAIMED the request was refused but the target
+     *                           file+anon charge still dropped by at least
+     *                           MR_BAL_EAGAIN_DELTA_MIN_BYTES across the
+     *                           batch window — a partial reclaim happened
+     *                           and is reported as one, not as success;
+     *   EAGAIN_UNVERIFIABLE     the counters needed to tell the two apart
+     *                           could not be read — the honest answer is
+     *                           "unknown", never a fabricated either.
+     * All three are terminal for the round exactly as no_cold_pages was:
+     * the stop is sticky, no automatic retry follows. */
+    MR_BAL_STOP_MEASUREMENT_UNAVAILABLE = 11,
+    MR_BAL_STOP_EAGAIN_ASK_UNMET = 12,
+    MR_BAL_STOP_EAGAIN_PARTIAL_RECLAIMED = 13,
+    MR_BAL_STOP_EAGAIN_UNVERIFIABLE = 14
 };
 
 enum mr_bal_run_status {
@@ -158,6 +191,12 @@ struct mr_bal_run_result {
     int64_t zram_compr_delta_bytes; /* round-cumulative compr growth */
     int64_t swap_io_pages_per_s;    /* peak per-batch swap rate seen */
     int64_t probe_accept_centi;     /* dynamic-start probe acceptance */
+    /* R8, appended for FFI stability. Observed reclaim of the LAST
+     * rejected (EAGAIN) batch: the scoped file+anon charge drop across
+     * that batch window, in bytes. -1 = unverifiable (the counters could
+     * not be read); 0 = readable and nothing moved. The stop reason names
+     * which of the three EAGAIN states this number belongs to. */
+    int64_t eagain_observed_delta_bytes;
 };
 
 /* Probe the scope read-only: does memory.reclaim exist, and does it accept the
@@ -339,6 +378,21 @@ struct mr_bal_adaptive_config {
      *   in pages per second. */
     uint64_t zram_cost_limit_bytes;
     uint64_t swap_io_limit_pages_per_s;
+    /* R8 (append-only, appended at the end for FFI stability): size of
+     * the dynamic-start PROBE batch, in bytes. The R7 retest measured the
+     * probe at batch_min (32 MiB) rejecting wholesale 5 of 8 rounds — a
+     * first ask that big lands on "no cold pages" before the schedule can
+     * learn anything. A probe smaller than the floor decouples that first
+     * learning ask from the shrink floor.
+     *   0 = use batch_min_bytes (the exact pre-R8 behaviour; every
+     *       existing caller keeps its numbers),
+     *   >0 = the probe batch size; MUST be <= batch_min_bytes (a probe
+     *       larger than the floor is a misconfiguration and the run
+     *       refuses with MR_BAL_RUN_BAD_REQUEST). Whatever the value, the
+     *       probe is still bounded by the remaining budget at write time,
+     *       and the first real batch it derives is still the ONE
+     *       sanctioned size-up in the loop. */
+    uint64_t probe_bytes;
 };
 
 int mr_bal_reclaim_run_adaptive(int scope_fd,
