@@ -998,6 +998,10 @@ class CalibRun:
         arm_rounds = {}
         for r in rounds:
             arm_rounds.setdefault(r["screen_arm"], []).append(r)
+            # Every round's control entry is evidence for the control arm
+            # itself; without this the control median is None and the
+            # no-effect elimination rule can never fire.
+            arm_rounds.setdefault(CONTROL_ARM, []).append(r)
         screening = screen_arms(arm_rounds,
                                 min_valid=self.args.screen_min_valid)
         result = {"calm_gate": gate, "rounds": rounds, "skipped": skipped,
@@ -1294,6 +1298,10 @@ def main():
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--condition-pairs", type=int, default=2)
     parser.add_argument("--retention-rounds", type=int, default=2)
+    parser.add_argument("--candidates", default="",
+                        help="comma-separated arm names for the pairs phase "
+                             "(default: screening ranking, falling back to "
+                             "guard_dyn)")
     parser.add_argument("--budget-mib", type=int, default=256)
     parser.add_argument("--arm-anon-mib", type=int, default=512)
     parser.add_argument("--arm-file-mib", type=int, default=512)
@@ -1330,10 +1338,16 @@ def main():
 
     run = CalibRun(out_dir, args)
     candidates = []
+    if args.candidates:
+        candidates = [c.strip() for c in args.candidates.split(",")
+                      if c.strip()]
     if args.phase in ("screen", "all"):
         screening = run.phase_screen()
-        if screening:
-            candidates = screening["ranked"][:2]
+        if screening and not candidates:
+            candidates = [a for a in screening["ranked"][:2]
+                          if a != R7_BASELINE_ARM]
+            if not candidates:
+                candidates = [GUARD_DYN_ARM]
     if args.phase in ("pairs", "all"):
         if not candidates:
             # --phase pairs standalone: the corrected policy is the
