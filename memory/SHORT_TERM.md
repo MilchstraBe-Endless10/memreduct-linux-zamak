@@ -292,3 +292,29 @@
   入口）。worktree：/tmp/mrl-r8-{adaptive,workset,calib,ui}，基线 fb4d63e。
   杂项判定：docs/index.html=zam API 文档产物、nb.log=误目录残渣，均保留不提交。
   A 拥有 native/balance_* 修改权（本轮特例）；C 不得碰 native；先 A+B。
+- **R8 Agent D（本轮，feat/r8-clean-ui-finalization @ d8d3f4a）GUI 与一键清理闭环**：
+  worktree /tmp/mrl-r8-ui，merge origin/main(583f1b5)+B(40cf72e)+A(67c0fc0) 零冲突。
+  ①智能面板停止原因映射补 R8 执行器枚举（measurement_unavailable/eagain 三态，
+  未知名兜底"未知停止原因"），planner 拒因（plenty_available/no_eligible_scope）
+  给独立文案；②智能面板新增确认页（复用 flow_refresh_risk 风险证据读，同 gate）
+  与执行页取消按钮（当前批完成即停，stop=cancelled）；③高级工作集入口（终态页
+  第 11 行，默认隐藏在 Details 行下）：范围/风险（回切延迟、ZRAM 占用）/授权
+  （pkexec+Polkit）标注页，链路就绪时移交既有 xproc picker+choose_xproc_mode(2)，
+  默认构建如实显示"此构建未启用"不灰死（CI_SMART_ADV 标记）；④wsbr 结果页
+  四数分列：requested(helper 回读)/advised/accepted/settled MemAvailable，禁合并；
+  ⑤死代码清理（逐个调用链核实，零调用者）：flow_open/flow_advance_to_scope/
+  flow_execute/draw_flow_panel/flow_view/flow_step 字段/hit+activate flow 分支/
+  ui_geometry flow_primary_rect/flow_close_rect；flow_refresh_risk、flow_row_y、
+  flow_advanced_rect 保留（智能面板引用）。⑥p2c 车道新增高级入口块；修 p3d 既有
+  缺陷：语言持久化现发 CI_LOCALE source=IDC_LANGUAGE_123（此前仅 reset 路径发，
+  车道期望已存在）。
+  验证：tests.test_smart_clean_ui 33/33 OK；unittest discover 1010 OK(skip6,xfail1)；
+  zam check OK、zam test 179/0；zam-build OK；p2c-settings-xvfb PASS（wmctrl 1.07-7
+  用户级真包装入 ~/.local/opt/wmctrl 后本机完整跑通，含新 ADV 块）；p3d 修 locale
+  标记后仍 FAIL 于 CI_SETTINGS_KEY name=Shift+Tab focus=100——本机 ISO_Left_Tab
+  到达 settings key 处理时 name 为空（p3d-client.log 行 697），fb4d63e 上代码路径
+  与 HEAD 相同=既有环境性失败，修它需动 native 键名映射（D 无所有权），报协调者；
+  m1-opt-in-candidate profile 构建一次：gate 反汇编 4/4 PASS
+  （mr_workingset_gui_enabled=1），GUI 76430044…、helper fcea4995…。
+  未决：wsbr 四列结果页真实截图需候选构建+真机 Polkit（本环境无法诚实获得，
+  依赖 CI/实机验收）；探测接受率尚未过桥（A 侧），智能面板暂无 probe 展示位。
