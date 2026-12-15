@@ -253,3 +253,10 @@
   （根因：native 探测批=batch_min=32MiB 偏大，常落 no_cold_pages 整批拒；
   C 模拟 8MiB 小批起步）。探测批与 batch_min 解耦列为 R8 议题（coordinator-only
   native 契约变更，需 Owner 批准）。30s 保持仍不超噪声。docs/R7-RETEST-NATIVE.md。
+- **第八轮启动（Agent Team 四线，2 并发槽）**：任务书来自 Owner（十节）：A 执行器
+  六缺陷修复（probe 解耦/累计序/遥测 fail-closed/PSI 优先级/EAGAIN 三态/min-yield
+  定标）、B 工作集突破（复用 crossproc/workingset 链路，MADV_PAGEOUT 端到端，
+  ZRAM 账本）、C 定标实验（4/8/16/32MiB 探测筛选）、D GUI 闭环（死代码清理+高级
+  入口）。worktree：/tmp/mrl-r8-{adaptive,workset,calib,ui}，基线 fb4d63e。
+  杂项判定：docs/index.html=zam API 文档产物、nb.log=误目录残渣，均保留不提交。
+  A 拥有 native/balance_* 修改权（本轮特例）；C 不得碰 native；先 A+B。
