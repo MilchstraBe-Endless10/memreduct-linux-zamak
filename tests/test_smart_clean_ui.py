@@ -54,6 +54,7 @@ def _zam_testSuite(filter_name: str) -> tuple[int, str]:
 class TestSmartCleanUiZamCore(unittest.TestCase):
     """The .zm panel logic, via its own zam test fixtures."""
 
+    @unittest.skipUnless(shutil.which("zam"), "zam toolchain not installed")
     def test_smart_clean_ui_zam_suite_passes(self):
         code, output = _zam_testSuite("smart_clean_ui")
         self.assertEqual(code, 0, f"zam test . smart_clean_ui failed:\n{output[-4000:]}")
