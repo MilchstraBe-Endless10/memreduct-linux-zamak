@@ -1,35 +1,3 @@
-## R8 工作集回收能力突破 — Agent B（feat/r8-workingset-reclaim，基线 fb4d63e）
-
-- B1/B3：新增 docs/R8-RECLAIM-MAP.md——七类可回收资源逐项 Linux 真实机制与状态、Windows
-  3.5.2 三档 Working Set/Standby 对照（系统级 Working Set 无等价维持原判）、冷热判断研究
-  （MGLR enabled 但无非特权年龄通道、MADV_COLD vs PAGEOUT 语义实测、pagemap/page_idle
-  权限现状）、三分类（非特权只读评估/需应用配合/需额外权限）、给 D 的 GUI 接口形状与
-  给 C 的候选评估接口。
-- B2：生产链路逐环核验全通（编译期 TU gate、运行期 arm+pkexec 双 gate、TOCTOU 五步、
-  VMA 选择、四压力门、结果回读、取消）。实测 m1-opt-in-candidate profile 反汇编 gate：
-  pagecache=0、xproc/advise/workingset=1；GUI SHA 8faaf247f145a489…82101，helper SHA
-  fcea49958e9872d5…f0a224。默认生产构建 gate=0 不变。真实修复一处：workingset helper 的
-  MGLR 探针路径 /sys/kernel/mm/mglru（不存在）→ /sys/kernel/mm/lru_gen（本机存在、enabled、
-  min_ttl_ms=1000），修复后如实报 UNREADABLE（sysfs 无年龄读数，debugfs 纪律禁用）。
-- B2 内核实测：非特权跨进程 process_madvise(MADV_PAGEOUT) 对自建 96 MiB 测试子进程
-  返回 EPERM（helper 核 TOCTOU 五步全过后第一 syscall 被拒）——CAP_SYS_NICE 是必需权限环，
-  证实 pkexec helper 的必要性。特权授权方案列于 R8-RECLAIM-MAP §5（未请求未执行）。
-- B4：本机 ZRAM 账本（2026-12-15）：mm_stat orig 6.49 GiB / compr 1.91 GiB（3.32:1）、
-  mem_used_max 6.09 GiB=高水位 41.4% disksize；swapfile2 32 GiB 已用 89.9%；zram 槽位 48.2%。
-  capacity_ledger 新增两个拒绝条件（append-only ABI）：MR_CAP_BN_ZRAM_HIGH_WATER
-  （mm_stat 列5/disksize ≥90%）、MR_CAP_BN_DISK_SWAP_NEAR_FULL（非 zram swap ≥95%），
-  触发即拒绝匿名（高级回收）预算、文件/slab 预算保留；新增 zram_max_used ledger 字段与
-  两个 budget 字段，ctypes 镜像同步。+6 回归；3 个既有用例按新语义修正（23:05 夹具
-  磁盘 swapfile 95% 满现按新门触发）。memory.high 脉冲维持死代码，压力保护零规避。
-- B5：隔离实验（fork 子进程 96 MiB touch+校验和）：自页 out 后 RSS 99,344→1,040 KiB、
-  smaps Swap 0→98,304 KiB（24,576 页）、zram swap used +99,072 KiB；MADV_COLD 对照组
-  RSS 不变（语义差实证）；回切 pswpin +25,041 页、校验和一致、子进程退出 0。未动用户进程、
-  Swap/ZRAM 配置、Polkit/sysctl。
-- 验证：python3 -m unittest discover 978+ OK（skip=6, xfail=1 基线一致）；zam test 179/179；
-  zam check OK；bash scripts/zam-build.sh OK；bash -n scripts 全过；
-  build-production-crossproc-gui.sh m1-opt-in-candidate 全链 PASS（含 gate 反汇编核验）。
-- 未 push/合并前状态见 git log；未安装任何 helper/policy，未运行 Polkit，未做 drop_caches。
-
 ## R7 智能回收 Planner 与执行守卫 — Agent B（feat/r7-smart-reclaim-engine）
 
 - 新增 src/planner.zm（R7 契约 §2 纯决策核）：plan(SysSummary, [ScopeSummary], Config) → Plan
@@ -292,29 +260,17 @@
   入口）。worktree：/tmp/mrl-r8-{adaptive,workset,calib,ui}，基线 fb4d63e。
   杂项判定：docs/index.html=zam API 文档产物、nb.log=误目录残渣，均保留不提交。
   A 拥有 native/balance_* 修改权（本轮特例）；C 不得碰 native；先 A+B。
-- **R8 Agent D（本轮，feat/r8-clean-ui-finalization @ d8d3f4a）GUI 与一键清理闭环**：
-  worktree /tmp/mrl-r8-ui，merge origin/main(583f1b5)+B(40cf72e)+A(67c0fc0) 零冲突。
-  ①智能面板停止原因映射补 R8 执行器枚举（measurement_unavailable/eagain 三态，
-  未知名兜底"未知停止原因"），planner 拒因（plenty_available/no_eligible_scope）
-  给独立文案；②智能面板新增确认页（复用 flow_refresh_risk 风险证据读，同 gate）
-  与执行页取消按钮（当前批完成即停，stop=cancelled）；③高级工作集入口（终态页
-  第 11 行，默认隐藏在 Details 行下）：范围/风险（回切延迟、ZRAM 占用）/授权
-  （pkexec+Polkit）标注页，链路就绪时移交既有 xproc picker+choose_xproc_mode(2)，
-  默认构建如实显示"此构建未启用"不灰死（CI_SMART_ADV 标记）；④wsbr 结果页
-  四数分列：requested(helper 回读)/advised/accepted/settled MemAvailable，禁合并；
-  ⑤死代码清理（逐个调用链核实，零调用者）：flow_open/flow_advance_to_scope/
-  flow_execute/draw_flow_panel/flow_view/flow_step 字段/hit+activate flow 分支/
-  ui_geometry flow_primary_rect/flow_close_rect；flow_refresh_risk、flow_row_y、
-  flow_advanced_rect 保留（智能面板引用）。⑥p2c 车道新增高级入口块；修 p3d 既有
-  缺陷：语言持久化现发 CI_LOCALE source=IDC_LANGUAGE_123（此前仅 reset 路径发，
-  车道期望已存在）。
-  验证：tests.test_smart_clean_ui 33/33 OK；unittest discover 1010 OK(skip6,xfail1)；
-  zam check OK、zam test 179/0；zam-build OK；p2c-settings-xvfb PASS（wmctrl 1.07-7
-  用户级真包装入 ~/.local/opt/wmctrl 后本机完整跑通，含新 ADV 块）；p3d 修 locale
-  标记后仍 FAIL 于 CI_SETTINGS_KEY name=Shift+Tab focus=100——本机 ISO_Left_Tab
-  到达 settings key 处理时 name 为空（p3d-client.log 行 697），fb4d63e 上代码路径
-  与 HEAD 相同=既有环境性失败，修它需动 native 键名映射（D 无所有权），报协调者；
-  m1-opt-in-candidate profile 构建一次：gate 反汇编 4/4 PASS
-  （mr_workingset_gui_enabled=1），GUI 76430044…、helper fcea4995…。
-  未决：wsbr 四列结果页真实截图需候选构建+真机 Polkit（本环境无法诚实获得，
-  依赖 CI/实机验收）；探测接受率尚未过桥（A 侧），智能面板暂无 probe 展示位。
+- **R8 A/B 交付，C/D 运行中**：A @20032ab（feat/r8-adaptive-reclaim）六项全修：
+  probe_bytes 解耦（0=兼容=batch_min，>min=bad_request）、A2 先 size 后累计
+  （虚报≤batch_min-1 修复）、A3 写前后计数器不可读零写停止+枚举 11、A4
+  batch_ceiling（缩批下调上限，探测推导 min(next,ceiling)，回归"高产出+PSI 升"
+  最终批 1MiB）、A5 EAGAIN 三态枚举 12-14+eagain_observed_delta_bytes、A6
+  min-yield 占位保留（11 有效轮 <40% 出现 0 次，最低 57.47%）。定标：4-16MiB
+  零整批拒、8MiB 有部分接受样本→建议 C 显式 8MiB 起步。991 discover OK、
+  zam 179/0。docs/R8-EXECUTOR-FIXES.md。协调者复核 A2/A4 通过。
+  B @40cf72e（feat/r8-workingset-reclaim）：R8-RECLAIM-MAP 七资源地图、
+  process_madvise 链路 EPERM 实证（CAP_SYS_NICE 必需）、M1 opt-in candidate
+  profile gate 反汇编实证、ZRAM 拒绝门 MR_CAP_BN_ZRAM_HIGH_WATER(1<<5)/
+  DISK_SWAP_NEAR_FULL(1<<6) 只拒匿名预算、端到端 PAGEOUT 99344→1040KiB 校验和
+  一致。换出 33.9GiB 磁盘+6.5GiB zram=过去回执永不计入可释放。
+  C（r8-calib，定标筛选→8 配对）与 D（r8-ui，merge B 分支）运行中。
