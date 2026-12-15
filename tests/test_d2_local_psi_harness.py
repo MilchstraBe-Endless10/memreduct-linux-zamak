@@ -270,10 +270,13 @@ class LocalPsiHarnessTest(unittest.TestCase):
 
     # ---- the other stop reasons keep their names ------------------------
 
-    def test_eagain_keeps_no_cold_pages_name(self):
+    def test_eagain_reports_ask_unmet(self):
+        # R8 A5: EAGAIN no longer folds into no_cold_pages; with the
+        # counters readable and nothing moved the honest name is
+        # eagain_ask_unmet. Policy unchanged: stopped, never retried.
         out = self.run_scenario("eagain", "300,300", psi_rise=0)
         self.assertEqual(out["status"], "stopped")
-        self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["stop"], "eagain_ask_unmet")
         self.assertEqual(out["stop_batch_index"], "1")
 
     def test_refault_keeps_name(self):

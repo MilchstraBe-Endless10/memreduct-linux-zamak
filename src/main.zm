@@ -335,6 +335,11 @@ extern fn mr_wsbr_result_mem_available_before_kib() -> i64
 extern fn mr_wsbr_result_mem_available_after_kib() -> i64
 extern fn mr_wsbr_result_psi_before_centi() -> i64
 extern fn mr_wsbr_result_psi_after_centi() -> i64
+# R8 result-page contract (docs/R8-RECLAIM-MAP.md §6.1): requested (the
+# clamped ask echoed back), advised (pages handed to MADV_PAGEOUT) and
+# accepted (what the syscall reported) are three DIFFERENT numbers and are
+# shown as three; never merged into one "released" figure.
+extern fn mr_wsbr_result_requested_bytes() -> i64
 extern fn mr_wsbr_result_stopped_by_pressure() -> i64
 extern fn mr_wsbr_result_pressure_reason() -> i64
 extern fn mr_wsbr_result_error_code() -> i64
@@ -510,6 +515,10 @@ struct MainWindow:
     xproc_wsbr_preflight: i64
     xproc_after_wsbr_mem_before: i64
     xproc_after_wsbr_mem_after: i64
+    # R8: what the syscall reported as accepted — distinct from advised and
+    # from requested; the result page shows all three plus the settled
+    # MemAvailable pair.
+    xproc_after_wsbr_accepted: i64
     xproc_after_wsbr_psi_before: i64
     xproc_after_wsbr_psi_after: i64
     xproc_after_wsbr_pressure: i64
@@ -574,14 +583,12 @@ struct MainWindow:
     # measured: the deep worker does not settle for 30 s, so its panel cannot
     # present a settled number it never took.
     pulse_source: i64
-    # Q18-D four-step main-button flow. flow_step: 0 none, 1 plan, 2
-    # scope-and-risk, 3 executing, 4 feedback (the pulse panel carries the
-    # numbers; flow_step returns to 0 when it closes). The flow shows the
-    # machine's own readings in step 2 and never widens the configured scope;
-    # the advanced targets (whole session / anonymous / global) live behind a
-    # separate confirmation layer and are NOT wired in this view.
-    flow_view: i64
-    flow_step: i64
+    # Q18-D four-step main-button flow, R8: the flow PANEL is retired (the
+    # one-click smart panel owns the entry point since R7); what survived is
+    # the risk/scope evidence refresh (flow_refresh_risk), now reused by the
+    # smart panel's confirmation page. flow_risk_ok is the same honest gate
+    # arithmetic as before: under real pressure with too few file pages the
+    # run is not offered.
     flow_risk_ok: bool
     flow_psi_centi: i64
     flow_cap_class: i64
@@ -628,6 +635,15 @@ struct MainWindow:
     smart_done30: bool
     smart_done60: bool
     smart_telemetry_path: string
+    # R8: the smart panel's advanced entry (advanced working-set recycle via
+    # the Q18-F wsbr bridge, one own-user process, pkexec/Polkit each run).
+    # 0 = hidden sub-page closed, 1 = the scope/risk/authorization page is
+    # open. The entry itself stays reachable even when this build compiled
+    # the gate out: the page explains that honestly instead of grey-dying.
+    smart_adv_view: i64
+    # R8: set by the executing page's Cancel button; the tick-paced batch
+    # loop stops issuing batches and closes the round with stop "cancelled".
+    smart_cancel_requested: bool
     # PRD F-06 phase 1: the ZRAM read-only row. The fields below are filled from
     # one mr_zram_gui_refresh() per tick and read only by draw_zram_rows, so the
     # row always describes the tick being drawn. No field here is a user action
@@ -1699,6 +1715,7 @@ fn xproc_local_failure(s: &mut MainWindow, state: i64):
     s.xproc_after_available = -1
     s.xproc_advised_bytes = 0
     s.xproc_requested_bytes = 0
+    s.xproc_after_wsbr_accepted = -1
     s.xproc_regions = 0
     s.xproc_error_code = 0
     s.xproc_call_count = 0
@@ -1718,8 +1735,13 @@ fn xproc_finish(s: &mut MainWindow, result: i64):
     # Q18-F: on a workingset run the numbers come from the helper's own reply
     # struct; the xproc result block belongs to the other protocol.
     if s.xproc_mode_choice == 2 and not s.xproc_simulation:
+        # R8 four-number contract: requested (clamped ask echoed back),
+        # advised (pages handed to MADV_PAGEOUT), accepted (what the syscall
+        # reported). Three different numbers, shown as three; the settled
+        # observation is the MemAvailable pair below, never merged here.
         s.xproc_advised_bytes = mr_wsbr_result_advised_bytes()
-        s.xproc_requested_bytes = s.xproc_target_bytes
+        s.xproc_requested_bytes = mr_wsbr_result_requested_bytes()
+        s.xproc_after_wsbr_accepted = mr_wsbr_result_accepted_bytes()
         s.xproc_regions = 0
         s.xproc_call_count = 0
         s.xproc_after_wsbr_mem_before = mr_wsbr_result_mem_available_before_kib()
@@ -2105,18 +2127,29 @@ fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
     # not be silently replaced because a click slipped through to the list
     # behind it. Only the close button answers while it is open.
     if s.smart_view == 1:
-        # The smart panel is modal too; only its two controls answer.
+        # The smart panel is modal too; only its own controls answer.
         let smart_panel = ui_geometry.pulse_panel_rect(s.width, s.height)
         if ui_geometry.pulse_close_rect(&smart_panel).contains(x, y): return 960.0
+        if s.smart_adv_view == 1:
+            # Advanced sub-page: open-picker and back; nothing else answers.
+            if smart_adv_picker_rect(&smart_panel).contains(x, y): return 964.0
+            if smart_adv_back_rect(&smart_panel).contains(x, y): return 963.0
+            return 0.0
+        if s.smart_phase == smart_clean_ui.PHASE_CONFIRM:
+            # The confirmation page replaces the details fold with its own
+            # action buttons in the same bottom-row slots.
+            if smart_confirm_cancel_rect(&smart_panel).contains(x, y): return 967.0
+            if smart_confirm_execute_rect(&smart_panel).contains(x, y): return 966.0
+            return 0.0
+        if s.smart_phase == smart_clean_ui.PHASE_EXECUTING:
+            # While executing the fold slot is the Cancel button.
+            if smart_cancel_rect(&smart_panel).contains(x, y): return 965.0
+            return 0.0
         if smart_fold_rect(&smart_panel).contains(x, y): return 961.0
+        if smart_adv_entry_visible(s) and smart_adv_entry_rect(&smart_panel).contains(x, y): return 962.0
         return 0.0
     if s.pulse_view == 1:
         if ui_geometry.pulse_close_rect(&ui_geometry.pulse_panel_rect(s.width, s.height)).contains(x, y): return 930.0
-        return 0.0
-    if s.flow_view == 1:
-        let panel = ui_geometry.pulse_panel_rect(s.width, s.height)
-        if ui_geometry.flow_close_rect(&panel).contains(x, y): return 940.0
-        if (s.flow_step == 1 or s.flow_step == 2) and ui_geometry.flow_primary_rect(&panel).contains(x, y): return 941.0
         return 0.0
     if s.bal_view == 1: return bal_hit(s, x, y)
     if s.xproc_view != 0: return xproc_hit(s, x, y)
@@ -2484,19 +2517,22 @@ fn draw_xproc(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Colo
         p.text(panel.x + 9.0, panel.y + 27.0, xproc_result_text(s.zh, s.xproc_state, s.xproc_simulation, s.xproc_mode_choice), fg, size=8.0)
         p.text(panel.x + 9.0, panel.y + 49.0, label(s.zh, f"Target PID {s.xproc_target_pid} · UID {s.xproc_target_uid}", f"目标 PID {s.xproc_target_pid} · UID {s.xproc_target_uid}"), secondary, size=8.0)
         if s.xproc_mode_choice == 2 and not s.xproc_simulation:
-            # Q18-F workingset result page: the helper's own before/after
-            # snapshots, its pressure verdict and its honesty line.
-            p.text(panel.x + 9.0, panel.y + 68.0, label(s.zh, f"Helper advised: {xproc_bytes(s.xproc_advised_bytes)} of {xproc_budget_label(xproc_budget_limit(s.xproc_budget_choice))}", f"helper 建议量：{xproc_bytes(s.xproc_advised_bytes)} / {xproc_budget_label(xproc_budget_limit(s.xproc_budget_choice))}"), fg, size=8.0)
-            p.text(panel.x + 9.0, panel.y + 84.0, label(s.zh, f"MemAvailable KiB (helper): {s.xproc_after_wsbr_mem_before} → {s.xproc_after_wsbr_mem_after}", f"MemAvailable（KiB，helper 实测）：{s.xproc_after_wsbr_mem_before} → {s.xproc_after_wsbr_mem_after}"), secondary, size=7.0)
-            p.text(panel.x + 9.0, panel.y + 100.0, label(s.zh, f"PSI some avg300 centi: {s.xproc_after_wsbr_psi_before} → {s.xproc_after_wsbr_psi_after}", f"PSI some avg300（厘）：{s.xproc_after_wsbr_psi_before} → {s.xproc_after_wsbr_psi_after}"), secondary, size=7.0)
+            # Q18-F workingset result page. R8 contract: requested / advised /
+            # accepted are three different numbers on their own lines (never
+            # one merged "released" figure), and the settled observation is
+            # the helper's own MemAvailable pair.
+            p.text(panel.x + 9.0, panel.y + 68.0, label(s.zh, f"Requested (clamped ask): {xproc_bytes(s.xproc_requested_bytes)}", f"请求（限幅后）：{xproc_bytes(s.xproc_requested_bytes)}"), fg, size=8.0)
+            p.text(panel.x + 9.0, panel.y + 84.0, label(s.zh, f"Advised (handed to MADV_PAGEOUT): {xproc_bytes(s.xproc_advised_bytes)}", f"建议（交给 MADV_PAGEOUT）：{xproc_bytes(s.xproc_advised_bytes)}"), fg, size=8.0)
+            p.text(panel.x + 9.0, panel.y + 100.0, label(s.zh, f"Accepted (syscall reported): {xproc_bytes(s.xproc_after_wsbr_accepted)}", f"接受（syscall 上报）：{xproc_bytes(s.xproc_after_wsbr_accepted)}"), fg, size=8.0)
+            p.text(panel.x + 9.0, panel.y + 116.0, label(s.zh, f"Settled MemAvailable KiB (helper): {s.xproc_after_wsbr_mem_before} → {s.xproc_after_wsbr_mem_after}", f"稳态 MemAvailable（KiB，helper 实测）：{s.xproc_after_wsbr_mem_before} → {s.xproc_after_wsbr_mem_after}"), secondary, size=7.0)
+            p.text(panel.x + 9.0, panel.y + 130.0, label(s.zh, f"PSI some avg300 centi: {s.xproc_after_wsbr_psi_before} → {s.xproc_after_wsbr_psi_after}", f"PSI some avg300（厘）：{s.xproc_after_wsbr_psi_before} → {s.xproc_after_wsbr_psi_after}"), secondary, size=7.0)
             if s.xproc_after_wsbr_pressure != 0:
-                p.text(panel.x + 9.0, panel.y + 116.0, label(s.zh, f"Stopped by a pressure gate (reason {s.xproc_after_wsbr_pressure_reason}).", f"因压力门停止（原因 {s.xproc_after_wsbr_pressure_reason}）。"), secondary, size=7.0)
+                p.text(panel.x + 9.0, panel.y + 144.0, label(s.zh, f"Stopped by a pressure gate (reason {s.xproc_after_wsbr_pressure_reason}).", f"因压力门停止（原因 {s.xproc_after_wsbr_pressure_reason}）。"), secondary, size=7.0)
             let ws_exit = xproc_exit_detail(s.zh, s.xproc_after_wsbr_exit, s.xproc_after_wsbr_signal)
             if ws_exit != "" and (s.xproc_state == 19 or s.xproc_state == 24 or s.xproc_state == 25 or s.xproc_state == 27):
-                p.text(panel.x + 9.0, panel.y + 132.0, ws_exit, secondary, size=7.0)
-            p.text(panel.x + 9.0, panel.y + 148.0, label(s.zh, f"errno {s.xproc_error_code}", f"errno {s.xproc_error_code}"), secondary, size=7.0)
-            p.text(panel.x + 9.0, panel.y + 164.0, label(s.zh, "Advised bytes are what MADV_PAGEOUT accepted, not memory freed.", "建议量是 MADV_PAGEOUT 接受的量，不等于释放的内存。"), secondary, size=7.0)
-            p.text(panel.x + 9.0, panel.y + 178.0, label(s.zh, "MemAvailable moved for many reasons; the helper's pair is one observation.", "MemAvailable 受多因素影响；helper 的前后对只是其中一次观测。"), secondary, size=7.0)
+                p.text(panel.x + 9.0, panel.y + 158.0, ws_exit, secondary, size=7.0)
+            p.text(panel.x + 9.0, panel.y + 172.0, label(s.zh, f"errno {s.xproc_error_code} · requested/advised/accepted are not bytes freed.", f"errno {s.xproc_error_code} · 请求/建议/接受量都不是释放量。"), secondary, size=7.0)
+            p.text(panel.x + 9.0, panel.y + 186.0, label(s.zh, "The MemAvailable pair is one observation; it moved for many reasons.", "MemAvailable 前后对只是一次观测；它受多因素影响。"), secondary, size=7.0)
         elif s.xproc_mode_choice == 0:
             p.text(panel.x + 9.0, panel.y + 68.0, label(s.zh, f"Helper selected: {xproc_bytes(s.xproc_requested_bytes)} of {xproc_budget_label(xproc_budget_limit(s.xproc_budget_choice))}", f"helper 选定：{xproc_bytes(s.xproc_requested_bytes)} / {xproc_budget_label(xproc_budget_limit(s.xproc_budget_choice))}"), fg, size=8.0)
             p.text(panel.x + 9.0, panel.y + 84.0, f"{xproc_advised_bytes_label(s.zh, s.xproc_simulation)} {xproc_bytes(s.xproc_advised_bytes)}", fg, size=8.0)
@@ -2649,8 +2685,6 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_smart_panel(s, p, &fg, &secondary, &disabled, &border, &surface, &hot)
     if s.pulse_view == 1:
         draw_pulse_panel(s, p, &fg, &secondary, &border, &surface, &hot)
-    if s.flow_view == 1:
-        draw_flow_panel(s, p, &fg, &secondary, &border, &surface, &hot)
 
 # Whatever the status line says, it is one line tall. Trimming at a measured
 # width keeps the sentence readable instead of painting across the border; the
@@ -2768,23 +2802,11 @@ fn draw_pulse_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
         secondary, size=7.0)
     xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
 
-# ---- Q18-D four-step main-button flow -------------------------------------
-# Steps: 1 plan -> 2 scope-and-risk -> 3 execute -> 4 feedback. The scope is
-# whatever the user already configured (the balanced policy's enrolled set);
-# nothing here widens it. Step 2 reads the machine's own pressure evidence and
-# shows it verbatim: a high PSI with few reclaimable pages is reported as "the
-# machine says do not press", which is information, not a scolding. The
-# advanced targets (whole session / anonymous / global) are only named, behind
-# a separate confirmation that this view does not implement yet — pressing
-# Advanced explains that instead of silently running something bigger.
-fn flow_open(s: &mut MainWindow):
-    s.flow_view = 1
-    s.flow_step = 1
-    s.popup = 0
-    s.menu = 0
-    if s.test_mode: mr_runtime_emit("CI_FLOW open=true step=1")
-    s.canvas.redraw()
-
+# R8: the four-step flow PANEL is retired (flow_open had no callers after R7;
+# the one-click smart panel owns the entry point and its confirmation page
+# reuses this evidence refresh verbatim). What survives here is the risk/
+# scope evidence read: PSI, MemAvailable, file pages, the capacity-ledger
+# verdict, and the honest run_offered gate arithmetic.
 fn flow_refresh_risk(s: &mut MainWindow):
     # Read the machine once, here, when the user is looking at the risk page.
     # PSI unknown (-1) is shown as unknown, never as "no pressure".
@@ -2820,131 +2842,6 @@ fn flow_refresh_risk(s: &mut MainWindow):
     if s.test_mode:
         let ok = if s.flow_risk_ok: "true" else: "false"
         mr_runtime_emit(f"CI_FLOW_RISK psi_centi={psi} avail_kib={s.flow_avail_kib} file_kib={s.flow_file_kib} run_offered={ok} cap_class={s.flow_cap_class} cap_total_bytes={s.flow_cap_total_bytes} cap_reason_bits={s.flow_cap_reason_bits}")
-
-fn flow_advance_to_scope(s: &mut MainWindow):
-    flow_refresh_risk(s)
-    s.flow_step = 2
-    if s.test_mode: mr_runtime_emit("CI_FLOW step=2")
-    s.canvas.redraw()
-
-fn flow_execute(s: &mut MainWindow):
-    if not s.flow_risk_ok:
-        # The gate said no; saying it again and doing nothing is the feature.
-        if s.test_mode: mr_runtime_emit("CI_FLOW execute=refused reason=risk_gate")
-        return
-    s.flow_step = 3
-    if s.test_mode: mr_runtime_emit("CI_FLOW step=3 backend=balanced-policy scope=enrolled-only")
-    # Step 3 runs exactly the configured balanced policy: same enrollment, same
-    # file-only writes, same target range as the menu row. No widening.
-    bal_refresh(s)
-    bal_rescan(s)
-    mr_bal_bridge_policy_enroll_clear()
-    let mut enrolled = 0
-    let count = s.bal_scope_count
-    for i in 0..count:
-        if mr_bal_bridge_scope_refresh(i) == 1 and mr_bal_bridge_scope_eligible() == 1:
-            enrolled += mr_bal_bridge_policy_enroll(i)
-    mr_bal_bridge_action_begin()
-    if enrolled == 0:
-        mr_bal_bridge_action_close_auto()
-        s.flow_step = 0
-        s.flow_view = 0
-        s.status = label(s.zh, "No application in the configured scope: nothing was submitted.", "已配置范围内没有应用：未提交任何请求。")
-        if s.test_mode: mr_runtime_emit("CI_FLOW outcome=no-eligible-target enrolled=0")
-        s.canvas.redraw()
-        return
-    let started = mr_bal_bridge_policy_plan() == 1
-    if started:
-        let mut guard = 0
-        while guard < 32:
-            if mr_bal_bridge_policy_run_batch() != 1: break
-            guard += 1
-            if mr_bal_bridge_policy_continue() != 1: break
-    mr_bal_bridge_policy_finish()
-    mr_bal_bridge_action_close_auto()
-    s.bal_result_status = 0
-    s.bal_result_stop = mr_bal_bridge_policy_stop()
-    s.bal_result_requested = mr_bal_bridge_policy_requested_total()
-    s.bal_result_accepted = mr_bal_bridge_policy_observed_bytes()
-    s.flow_step = 4
-    # Step 4 is the pulse panel with the four-way outcome classification.
-    let headline = bal_policy_result_text(s)
-    pulse_open_panel(s, 1, headline)
-    s.flow_view = 0
-    if s.test_mode:
-        let outcome = if not started: "not-run" else: "executed"
-        mr_runtime_emit(f"CI_FLOW outcome={outcome} enrolled={enrolled} requested={s.bal_result_requested} accepted={s.bal_result_accepted}")
-
-fn draw_flow_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
-    let panel = ui_geometry.pulse_panel_rect(s.width, s.height)
-    p.fill_rect(&panel, surface)
-    draw_outline(p, &panel, border)
-    let steps = if s.zh: "1 计划 · 2 范围与风险 · 3 执行 · 4 反馈" else: "1 Plan · 2 Scope & risk · 3 Execute · 4 Feedback"
-    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 0), steps, fg, size=8.0)
-    if s.flow_step == 1:
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 2),
-            label(s.zh, "Plan: file-page reclaim inside the scope you configured.", "计划：在你已配置的范围内回收文件页。"), fg, size=8.0)
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 3),
-            label(s.zh, "No anonymous pages, no other users, no silent widening.", "不动匿名页、不碰其他用户、不静默扩大范围。"), secondary, size=8.0)
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 4),
-            label(s.zh, "Next step shows what the machine would give up right now.", "下一步显示此刻机器实际能给出多少。"), secondary, size=7.0)
-    elif s.flow_step == 2:
-        let psi_text = if s.flow_psi_centi < 0: "—" else: f"{s.flow_psi_centi // 100}.{s.flow_psi_centi % 100}%"
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 2),
-            label(s.zh, f"Scope: your configured applications only ({bal_scope_label(s.bal_scope_index)}).", f"范围：仅你已配置的应用（{bal_scope_label(s.bal_scope_index)}）。"), fg, size=8.0)
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 3),
-            label(s.zh, f"MemAvailable now: {bal_mib_short(s.flow_avail_kib * 1024)} · file pages: {bal_mib_short(s.flow_file_kib * 1024)}", f"当前可用内存：{bal_mib_short(s.flow_avail_kib * 1024)} · 文件页：{bal_mib_short(s.flow_file_kib * 1024)}"), secondary, size=8.0)
-        let risk_line = if s.flow_psi_centi >= 1500:
-            label(s.zh, f"System pressure is HIGH now ({psi_text}); the machine is busy.", f"系统压力当前偏高（{psi_text}）；机器正忙。")
-        elif s.flow_psi_centi >= 0:
-            label(s.zh, f"System pressure: {psi_text} (low).", f"系统压力：{psi_text}（低位）。")
-        else:
-            label(s.zh, "System pressure: unknown (unreadable).", "系统压力：未知（无法读取）。")
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 4), risk_line, secondary, size=8.0)
-        # Second evidence source: the capacity ledger's verdict (task t16),
-        # sampled in the same refresh as the rows above. Unknown is never
-        # shown as allow.
-        let cap_zh = if s.zh: 1 else: 0
-        let cap_line = if s.flow_cap_class == 0:
-            label(s.zh, "Budget gate: refuse", "预算门：拒绝")
-        elif s.flow_cap_class == 1:
-            label(s.zh, "Budget gate: throttle (file pages only)", "预算门：限流（仅文件页）")
-        elif s.flow_cap_class == 2:
-            label(s.zh, "Budget gate: allow", "预算门：允许")
-        else:
-            label(s.zh, "Budget gate: verdict unavailable", "预算门：判定不可用")
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 5), cap_line, secondary, size=8.0)
-        if s.flow_cap_class == 0:
-            let reasons = mr_cap_gui_refuse_reason_text(cap_zh)
-            let shown = if reasons == "": label(s.zh, "Reason: unstated by the gate.", "原因：预算门未给出。") else: reasons
-            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 6), shown, fg, size=8.0)
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7),
-            label(s.zh, f"Safe budget now: {bal_mib_short(s.flow_cap_total_bytes)} (file {bal_mib_short(s.flow_cap_file_bytes)} + slab {bal_mib_short(s.flow_cap_slab_bytes)}).",
-                f"当前安全预算：{bal_mib_short(s.flow_cap_total_bytes)}（文件页 {bal_mib_short(s.flow_cap_file_bytes)} + slab {bal_mib_short(s.flow_cap_slab_bytes)}）。"),
-            secondary, size=7.0)
-        if not s.flow_risk_ok:
-            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8),
-                label(s.zh, "Under this pressure with so few file pages, a run is not offered.", "在此压力下且文件页这么少，不提供执行。"),
-                fg, size=8.0)
-        else:
-            p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8),
-                label(s.zh, "Observations, not promises: other programs allocate meanwhile.", "这是观测值，不是承诺；其他程序同时在分配。"),
-                secondary, size=7.0)
-    elif s.flow_step == 3:
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 2),
-            label(s.zh, "Executing against the enrolled scope only…", "仅对已纳入范围执行……"), fg, size=8.0)
-    if s.test_mode:
-        let pr = ui_geometry.flow_primary_rect(&panel)
-        mr_runtime_emit(f"CI_FLOW_PRIMARY step={s.flow_step} x={pr.x} y={pr.y} w={pr.w} h={pr.h}")
-    if s.flow_step == 1:
-        xproc_button(p, ui_geometry.flow_primary_rect(&panel), label(s.zh, "Next: scope & risk", "下一步：范围与风险"), false, true, fg, fg, border, surface, hot)
-    elif s.flow_step == 2:
-        let exec_label = if s.flow_risk_ok: label(s.zh, "Execute", "执行") else: label(s.zh, "Not offered now", "当前不提供执行")
-        xproc_button(p, ui_geometry.flow_primary_rect(&panel), exec_label, false, s.flow_risk_ok, fg, fg, border, surface, hot)
-    elif s.flow_step == 4:
-        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 2),
-            label(s.zh, "Done. The result panel carries the measured outcome.", "完成。结果面板承载实测结果。"), fg, size=8.0)
-    xproc_button(p, ui_geometry.flow_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
 
 # ---- R7 smart clean (Agent D): the one-click flow -------------------------
 #
@@ -2990,13 +2887,15 @@ fn smart_mmstat_compr_kib(text: &string) -> i64:
     value // 1024
 
 fn smart_open(s: &mut MainWindow):
-    # The clean button's new entry point (R7). The four-step flow and the
-    # balanced picker remain untouched for the menu paths.
+    # The clean button's entry point. The advanced (working-set) entry and
+    # the balanced picker remain reachable from the panel itself.
     s.pulse_view = 0
     s.smart_view = 1
     s.smart_phase = smart_clean_ui.PHASE_ANALYZING
     s.smart_step = 0
     s.smart_mock = s.test_mode
+    s.smart_adv_view = 0
+    s.smart_cancel_requested = false
     s.smart_folded = smart_clean_ui.fold_default()
     s.smart_plan = smart_clean_ui.mock_declined_plan()
     s.smart_sys = diagnostics.empty_sys()
@@ -3027,8 +2926,10 @@ fn smart_open(s: &mut MainWindow):
 fn smart_close(s: &mut MainWindow):
     # Closing only hides the panel. An EXECUTING round finishes in the tick
     # and writes its telemetry either way; a closed-and-finished round moves
-    # to CLOSED there.
+    # to CLOSED there. A pending user cancel survives the close so the tick
+    # still honors it.
     s.smart_view = 0
+    s.smart_adv_view = 0
     if s.smart_phase != smart_clean_ui.PHASE_EXECUTING and s.smart_phase != smart_clean_ui.PHASE_RESULT:
         s.smart_phase = smart_clean_ui.PHASE_CLOSED
     if s.test_mode: mr_runtime_emit("CI_SMART_FLOW phase=closed")
@@ -3103,7 +3004,56 @@ fn smart_analyze_step(s: &mut MainWindow):
             let decline_reason = smart_clean_ui.refusal_reason(&s.smart_plan)
             smart_decline(s, decline_reason)
         else:
-            smart_execute_start(s)
+            # R8: the plan is worth something, but nothing is enrolled yet —
+            # the user confirms scope and risk first (the four-step flow's
+            # step 2, carried over; execution still goes through
+            # smart_execute_start's unchanged enrollment sequence).
+            smart_confirm_start(s)
+
+fn smart_confirm_start(s: &mut MainWindow):
+    # R8 confirmation page (the four-step flow's step 2, carried over): the
+    # same flow_refresh_risk evidence read — PSI, MemAvailable, file pages,
+    # the capacity-ledger verdict — and the same honest run_offered gate.
+    # Nothing is enrolled and nothing is executed on this page.
+    flow_refresh_risk(s)
+    s.smart_phase = smart_clean_ui.PHASE_CONFIRM
+    s.smart_adv_view = 0
+    if s.test_mode:
+        let ok = if s.flow_risk_ok: "true" else: "false"
+        mr_runtime_emit(f"CI_SMART_FLOW phase=confirm risk_ok={ok} cap_class={s.flow_cap_class} cap_total_bytes={s.flow_cap_total_bytes}")
+    s.canvas.redraw()
+
+fn smart_confirm_execute(s: &mut MainWindow):
+    # Same gate the four-step flow's Execute button had: when the risk
+    # arithmetic says no, saying so and doing nothing is the feature.
+    if s.smart_phase != smart_clean_ui.PHASE_CONFIRM: return
+    if not s.flow_risk_ok:
+        if s.test_mode: mr_runtime_emit("CI_SMART_FLOW execute=refused reason=risk_gate")
+        s.canvas.redraw()
+        return
+    smart_execute_start(s)
+
+fn smart_confirm_cancel(s: &mut MainWindow):
+    # Back out before anything is enrolled: nothing was executed, nothing
+    # was written anywhere.
+    if s.smart_phase != smart_clean_ui.PHASE_CONFIRM: return
+    s.smart_phase = smart_clean_ui.PHASE_CLOSED
+    s.smart_view = 0
+    s.smart_adv_view = 0
+    if s.test_mode: mr_runtime_emit("CI_SMART_FLOW phase=cancelled-before-exec requested=0 accepted=0")
+    s.status = label(s.zh, "Smart clean cancelled before execution; nothing was changed.", "智能清理在执行前已取消；未改动任何内容。")
+    s.canvas.redraw()
+
+fn smart_execute_cancel(s: &mut MainWindow):
+    # The executing page's Cancel button: the CURRENT batch finishes (it is
+    # one bounded batch inside this tick), no further batch is issued, and
+    # the round closes with the honest stop reason "cancelled".
+    if s.smart_phase != smart_clean_ui.PHASE_EXECUTING: return
+    if s.smart_cancel_requested: return
+    s.smart_cancel_requested = true
+    if s.test_mode: mr_runtime_emit(f"CI_SMART_CANCEL requested=true batches_done={s.smart_batches}")
+    s.status = label(s.zh, "Cancel requested: the current batch finishes, no further batch is issued.", "已请求取消：当前批次完成后不再提交后续批次。")
+    s.canvas.redraw()
 
 fn smart_decline(s: &mut MainWindow, reason: string):
     # worth_cleaning=false or nothing eligible: show WHY, execute nothing.
@@ -3169,7 +3119,12 @@ fn smart_execute_step(s: &mut MainWindow):
     # One batch per tick: the same run_batch/continue sequence the existing
     # flow runs in a tight loop, paced by the GUI timer. The C-side guards
     # (PSI, refault, swap cost) are consulted by continue() exactly as
-    # before — only the pacing differs.
+    # before — only the pacing differs. A user cancel stops issuing batches
+    # immediately: the round closes with stop "cancelled".
+    if s.smart_cancel_requested:
+        s.smart_cancel_requested = false
+        smart_finish_run(s)
+        return
     if s.smart_batches < 32 and mr_bal_bridge_policy_run_batch() == 1:
         s.smart_batches += 1
         if s.test_mode:
@@ -3184,6 +3139,11 @@ fn smart_finish_run(s: &mut MainWindow):
     s.smart_accepted = mr_bal_bridge_policy_observed_bytes()
     s.smart_target_delta = s.smart_accepted
     s.smart_stop = mr_bal_bridge_policy_stop_name()
+    if s.smart_cancel_requested:
+        # The user asked to stop; the policy's own stop name describes the
+        # last batch, the record must say what the user did.
+        s.smart_cancel_requested = false
+        s.smart_stop = "cancelled"
     s.smart_verdict = mr_bal_bridge_policy_verdict_name()
     smart_open_result(s)
 
@@ -3282,11 +3242,84 @@ fn smart_fit(s: &MainWindow, text: string, panel: &ui.Rect) -> string:
 fn smart_fold_rect(panel: &ui.Rect) -> ui.Rect:
     ui_geometry.flow_advanced_rect(panel)
 
+# R8 advanced entry: the last row of the panel, above the Close/Fold row.
+fn smart_adv_entry_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 9.0, ui_geometry.flow_row_y(panel, 11), 170.0, 13.0)
+
+fn smart_adv_picker_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 9.0, panel.bottom() - 44.0, 120.0, 18.0)
+
+fn smart_adv_back_rect(panel: &ui.Rect) -> ui.Rect:
+    ui_geometry.flow_advanced_rect(panel)
+
+fn smart_cancel_rect(panel: &ui.Rect) -> ui.Rect:
+    # While executing the fold slot becomes the Cancel button.
+    ui_geometry.flow_advanced_rect(panel)
+
+fn smart_confirm_execute_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 9.0, panel.bottom() - 44.0, 120.0, 18.0)
+
+fn smart_confirm_cancel_rect(panel: &ui.Rect) -> ui.Rect:
+    ui_geometry.flow_advanced_rect(panel)
+
+# The entry is offered on the terminal pages only: nothing may start the
+# advanced path while a round is analyzing, confirming or executing.
+fn smart_adv_entry_visible(s: &MainWindow) -> bool:
+    if s.smart_adv_view == 1: return false
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return true
+    if s.smart_phase == smart_clean_ui.PHASE_RESULT: return true
+    return false
+
+# The wsbr chain's own preflight verdict (workingset_bridge.h mr_wsbr_preflight).
+fn smart_adv_preflight_text(zh: bool, preflight: i64) -> string:
+    if preflight == 0: return label(zh, "ready", "就绪")
+    if preflight == 1: return label(zh, "helper not installed", "helper 未安装")
+    if preflight == 2: return label(zh, "helper protocol mismatch", "helper 协议不匹配")
+    if preflight == 3: return label(zh, "pkexec unavailable", "pkexec 不可用")
+    return label(zh, "unknown", "未知")
+
+fn smart_adv_open(s: &mut MainWindow):
+    # The advanced entry is always reachable — a build without the wsbr gate
+    # gets an honest explanation, never a dead grey button.
+    s.smart_adv_view = 1
+    if s.test_mode:
+        let enabled = mr_wsbr_enabled()
+        let pf = if enabled != 0: mr_wsbr_preflight() else: -1
+        let picker = if s.xproc_simulation or (enabled != 0 and mr_wsbr_preflight() == 0 and s.main_close_guard_ready): 1 else: 0
+        mr_runtime_emit(f"CI_SMART_ADV open=true enabled={enabled} preflight={pf} picker_offered={picker}")
+    s.canvas.redraw()
+
+fn smart_adv_back(s: &mut MainWindow):
+    s.smart_adv_view = 0
+    if s.test_mode: mr_runtime_emit("CI_SMART_ADV open=false")
+    s.canvas.redraw()
+
+fn smart_adv_open_picker(s: &mut MainWindow):
+    # Hands off to the EXISTING advanced flow: the cross-process picker,
+    # its confirmation page, its pkexec/Polkit authorization, its running
+    # Cancel button and its result page are all reused as-is; the workingset
+    # mode is preselected when this build's chain is ready.
+    let offered = s.xproc_simulation or (mr_wsbr_enabled() != 0 and mr_wsbr_preflight() == 0 and s.main_close_guard_ready)
+    if not offered:
+        if s.test_mode: mr_runtime_emit("CI_SMART_ADV picker=refused enabled=0")
+        s.canvas.redraw()
+        return
+    s.smart_view = 0
+    s.smart_adv_view = 0
+    # A RESULT round keeps settling in the background (its telemetry is
+    # written either way); DECLINED has nothing pending and closes.
+    if s.smart_phase != smart_clean_ui.PHASE_RESULT:
+        s.smart_phase = smart_clean_ui.PHASE_CLOSED
+    xproc_scan(s)
+    if not s.xproc_simulation and xproc_workingset_available(s):
+        choose_xproc_mode(s, 2)
+
 fn smart_phase_title(s: &MainWindow, phase: i64) -> string:
     if phase == smart_clean_ui.PHASE_ANALYZING: return label(s.zh, "Analyzing", "分析中")
     if phase == smart_clean_ui.PHASE_EXECUTING: return label(s.zh, "Executing", "执行中")
     if phase == smart_clean_ui.PHASE_RESULT: return label(s.zh, "Result", "结果")
     if phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Nothing to do", "无需清理")
+    if phase == smart_clean_ui.PHASE_CONFIRM: return label(s.zh, "Confirm scope", "确认范围")
     return label(s.zh, "Closed", "已关闭")
 
 fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
@@ -3306,6 +3339,9 @@ fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 5),
             label(s.zh, "Sampling writes nothing anywhere.", "采样不写入任何文件。"), secondary, size=7.0)
         xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, disabled, border, surface, hot)
+        return
+    if s.smart_adv_view == 1:
+        draw_smart_adv_page(s, p, &panel, fg, secondary, disabled, border, surface, hot)
         return
     # The state rows: the machine's memory, bound to the SysSnapshot.
     let split = smart_clean_ui.classify_memory(&s.smart_sys)
@@ -3335,6 +3371,30 @@ fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
     let estimate_tail = label(s.zh, " (estimate, not a promise)", "（估算，非承诺）")
     let estimate = label(s.zh, "Reclaimable estimate: ", "可回收估算：") + smart_clean_ui.kib_text(estimate_kib) + estimate_tail
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 6), smart_fit(s, estimate, &panel), secondary, size=7.0)
+    if s.smart_phase == smart_clean_ui.PHASE_CONFIRM:
+        # R8 confirmation page (the four-step flow's step 2, carried over):
+        # the state rows above are the same machine readings; this page names
+        # the scope, repeats the risk arithmetic and lets the user decide.
+        let scope_line = label(s.zh, f"Scope: your configured applications only ({bal_scope_label(s.bal_scope_index)}); file pages only.",
+            f"范围：仅你已配置的应用（{bal_scope_label(s.bal_scope_index)}）；仅文件页。")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7), smart_fit(s, scope_line, &panel), fg, size=8.0)
+        let avail_line = label(s.zh, f"MemAvailable now: {bal_mib_short(s.flow_avail_kib * 1024)} · file pages: {bal_mib_short(s.flow_file_kib * 1024)}",
+            f"当前可用内存：{bal_mib_short(s.flow_avail_kib * 1024)} · 文件页：{bal_mib_short(s.flow_file_kib * 1024)}")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8), smart_fit(s, avail_line, &panel), secondary, size=7.0)
+        let cap_line = if s.flow_cap_class == 0:
+            label(s.zh, "Budget gate: refuse", "预算门：拒绝")
+        elif s.flow_cap_class == 1:
+            label(s.zh, "Budget gate: throttle (file pages only)", "预算门：限流（仅文件页）")
+        elif s.flow_cap_class == 2:
+            label(s.zh, "Budget gate: allow", "预算门：允许")
+        else:
+            label(s.zh, "Budget gate: verdict unavailable", "预算门：判定不可用")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 9), smart_fit(s, cap_line, &panel), secondary, size=7.0)
+        let exec_label = if s.flow_risk_ok: label(s.zh, "Execute", "执行") else: label(s.zh, "Not offered now", "当前不提供执行")
+        xproc_button(p, smart_confirm_execute_rect(&panel), exec_label, false, s.flow_risk_ok, fg, disabled, border, surface, hot)
+        xproc_button(p, smart_confirm_cancel_rect(&panel), label(s.zh, "Cancel", "取消"), false, true, fg, disabled, border, surface, hot)
+        xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, disabled, border, surface, hot)
+        return
     if s.smart_phase == smart_clean_ui.PHASE_DECLINED:
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7),
             label(s.zh, "Nothing was executed.", "未执行任何清理。"), fg, size=8.0)
@@ -3358,13 +3418,22 @@ fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8), smart_fit(s, so_far, &panel), secondary, size=8.0)
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 9),
             label(s.zh, "The kernel-side guards may stop after any batch.", "内核侧守卫可在任何批次后停止。"), secondary, size=7.0)
+        # R8: cancel replaces the details fold while executing — the current
+        # batch finishes, no further batch is issued (stop "cancelled").
+        let cancel_label = if s.smart_cancel_requested: label(s.zh, "Cancelling…", "取消中…") else: label(s.zh, "Cancel", "取消")
+        xproc_button(p, smart_cancel_rect(&panel), cancel_label, false, not s.smart_cancel_requested, fg, disabled, border, surface, hot)
     elif s.smart_phase == smart_clean_ui.PHASE_RESULT:
         smart_draw_result(s, p, &panel, fg, secondary)
-    # Controls: advanced-info fold (default COLLAPSED) and close.
+    # Controls: advanced-info fold (default COLLAPSED) and close. The
+    # CONFIRM and EXECUTING pages returned above with their own action
+    # buttons instead of the fold.
     let mut fold_label = label(s.zh, "Details v", "详细信息 v")
     if s.smart_folded: fold_label = label(s.zh, "Details >", "详细信息 >")
     xproc_button(p, smart_fold_rect(&panel), fold_label, false, true, fg, fg, border, surface, hot)
     xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
+    if smart_adv_entry_visible(s):
+        let entry = label(s.zh, "Advanced: working-set recycle (one process)…", "高级：工作集回收（单进程）…")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 11), smart_fit(s, entry, &panel), fg, size=7.0)
 
 fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color):
     # HEADLINE: the settled observation, never the transient peak — the
@@ -3383,9 +3452,12 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
                     " MemAvailable（观测值；其他程序同时也在分配）")
         let headline = which + sign + bal_mib_short(settled) + tail
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7), smart_fit(s, headline, panel), fg, size=8.0)
-    let tail1 = label(s.zh, " · left the scopes: ", " · 离开目标范围：") + bal_mib_short(s.smart_accepted)
+    # The three numbers stay three: requested (what we asked), accepted
+    # (what the kernel took), settled (the headline above, an observed
+    # delta). Never one merged "released" figure.
+    let tail1 = label(s.zh, " · accepted: ", " · 已接受：") + bal_mib_short(s.smart_accepted)
     let tail2 = label(s.zh, f" · {s.smart_batches} batch(es)", f" · {s.smart_batches} 批")
-    let counts = label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2
+    let counts = label(s.zh, "Requested ", "已请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 8), smart_fit(s, counts, panel), secondary, size=7.0)
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 9), smart_fit(s, smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh), panel), secondary, size=7.0)
     if s.smart_folded:
@@ -3397,22 +3469,58 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
 fn smart_draw_advanced(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, start_row: i64, secondary: &ui.Color):
     # Expanded advanced information: cgroup paths, per-scope detail, the
     # full rationale. Default state is FOLDED; nothing here is required to
-    # use the flow.
+    # use the flow. R8: rows stop at 10 — row 11 is the advanced-entry line.
     let mut row = start_row
-    if row > 11: return
+    if row > 10: return
     for scope in s.smart_scopes:
-        if row > 11: break
+        if row > 10: break
         let tail = " · " + scope.scope_path
         let line = scope.app_name + ": " + bal_mib_short(scope.memory_current_bytes) + tail
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, line, panel), secondary, size=7.0)
         row += 1
     for line in s.smart_plan.rationale:
-        if row > 11: break
+        if row > 10: break
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, "· " + line, panel), secondary, size=7.0)
         row += 1
-    if row <= 11:
+    if row <= 10:
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row),
             label(s.zh, "Telemetry: ", "遥测：") + smart_clean_ui.TELEMETRY_FILE, secondary, size=7.0)
+
+fn draw_smart_adv_page(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    # R8 advanced sub-page: scope / risk / authorization of the advanced
+    # working-set recycle, and the honest gate state of THIS build. The page
+    # only explains and hands off — it starts nothing by itself.
+    let enabled = mr_wsbr_enabled()
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 2), smart_fit(s,
+        label(s.zh, "Advanced recycle — working set (PAGEOUT)", "高级回收 — 工作集（PAGEOUT）"), panel), fg, size=8.0)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 3), smart_fit(s,
+        label(s.zh, "Scope: ONE of your own user-app processes, picked next; the helper re-verifies its identity.",
+            "范围：你自己的用户应用进程中的【一个】，下一步选择；helper 执行前会再次核验身份。"), panel), secondary, size=7.0)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 4), smart_fit(s,
+        label(s.zh, "Action: MADV_PAGEOUT swaps that process's private anon pages out to ZRAM/swap.",
+            "动作：MADV_PAGEOUT 把该进程的私有匿名页换出到 ZRAM/swap。"), panel), secondary, size=7.0)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 5), smart_fit(s,
+        label(s.zh, "Risk: swapped-back-in latency (the app may hiccup); the swap-out occupies ZRAM pool space.",
+            "风险：被换出的页再次访问时有回切延迟（应用可能短暂卡顿）；换出会占用 ZRAM 池空间。"), panel), secondary, size=7.0)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 6), smart_fit(s,
+        label(s.zh, "Authorization: pkexec runs the root helper; Polkit asks you in a SYSTEM dialog every run.",
+            "授权：需要 pkexec 以 root 运行 helper；每次执行都会弹出系统 Polkit 认证窗口。"), panel), secondary, size=7.0)
+    if enabled != 0:
+        let gate = label(s.zh, "This build HAS the advanced recycle; chain preflight: ", "本构建已启用高级回收；链路自检：") + smart_adv_preflight_text(s.zh, mr_wsbr_preflight()) + label(s.zh, ".", "。")
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7), smart_fit(s, gate, panel), fg, size=7.0)
+    else:
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7), smart_fit(s,
+            label(s.zh, "This build does NOT include the advanced recycle (default production profile).", "此构建未启用高级工作集回收（默认生产 profile 不编入）。"), panel), fg, size=8.0)
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 8), smart_fit(s,
+            label(s.zh, "It ships only in the m1-opt-in-candidate profile (build-production-crossproc-gui.sh).", "仅在 m1-opt-in-candidate 候选 profile 中编入（build-production-crossproc-gui.sh）。"), panel), secondary, size=7.0)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 9), smart_fit(s,
+        label(s.zh, "The result page shows requested / advised / accepted / settled separately — never one \"freed\" number.",
+            "结果页分别显示请求 / 建议 / 接受 / 稳态观测，绝不合并成“释放 N MB”。"), panel), secondary, size=7.0)
+    let offered = s.xproc_simulation or (enabled != 0 and mr_wsbr_preflight() == 0 and s.main_close_guard_ready)
+    if offered:
+        xproc_button(p, smart_adv_picker_rect(&panel), label(s.zh, "Pick a process…", "选择进程…"), false, true, fg, disabled, border, surface, hot)
+    xproc_button(p, smart_adv_back_rect(&panel), label(s.zh, "Back", "返回"), false, true, fg, disabled, border, surface, hot)
+    xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, disabled, border, surface, hot)
 
 fn value(kib: i64, available: bool) -> string:
     if not available: return "—"
@@ -4089,23 +4197,6 @@ fn begin_clean(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit(f"CI_CLEAN result=start-failed start_state={start_result} automatic_retry=false")
 
 fn activate(s: &mut MainWindow, target: f64):
-    if s.flow_view == 1:
-        if target == 940.0:
-            s.flow_view = 0
-            s.flow_step = 0
-            if s.test_mode: mr_runtime_emit("CI_FLOW open=false")
-            s.canvas.redraw()
-        elif target == 941.0:
-            # The primary button routes by step: 1 advances to scope-and-risk,
-            # 2 asks for execution (the risk gate decides whether that happens).
-            if s.flow_step == 1:
-                flow_advance_to_scope(s)
-            elif s.flow_risk_ok:
-                flow_execute(s)
-            else:
-                if s.test_mode: mr_runtime_emit("CI_FLOW execute=refused reason=risk_gate")
-                s.canvas.redraw()
-        return
     if s.pulse_view == 1:
         if target == 930.0:
             s.pulse_view = 0
@@ -4217,6 +4308,18 @@ fn activate(s: &mut MainWindow, target: f64):
             let state = if s.smart_folded: "folded" else: "expanded"
             mr_runtime_emit(f"CI_SMART_FOLD state={state}")
         s.canvas.redraw()
+    elif target == 962.0:
+        smart_adv_open(s)
+    elif target == 963.0:
+        smart_adv_back(s)
+    elif target == 964.0:
+        smart_adv_open_picker(s)
+    elif target == 965.0:
+        smart_execute_cancel(s)
+    elif target == 966.0:
+        smart_confirm_execute(s)
+    elif target == 967.0:
+        smart_confirm_cancel(s)
     elif target == 710.0 and s.clean_state == 1:
         begin_clean(s)
     elif target == 711.0 and s.clean_state == 1:
@@ -4642,9 +4745,13 @@ fn key(s: &mut MainWindow, event: &ui.Key):
     if s.test_mode: mr_runtime_emit(f"CI_KEY name={name}")
     if s.smart_view == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b":
-            smart_close(s)
+            # The advanced sub-page steps back first; the panel itself closes
+            # from any of its pages.
+            if s.smart_adv_view == 1: smart_adv_back(s) else: smart_close(s)
         elif name == "space" or name == " " or name == "Enter" or name == "Return" or name == "\r" or name == "\n":
-            activate(s, 961.0)
+            if s.smart_adv_view == 1: activate(s, 963.0)
+            elif s.smart_phase == smart_clean_ui.PHASE_CONFIRM: activate(s, 966.0)
+            else: activate(s, 961.0)
         s.canvas.redraw()
         return
     if s.xproc_view != 0:
@@ -4833,8 +4940,10 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         set_settings_open(s, false)
     elif action == 10:
         persist_language(s, 0)
+        if s.test_mode: mr_runtime_emit("CI_LOCALE locale=en source=IDC_LANGUAGE_123")
     elif action == 11:
         persist_language(s, 1)
+        if s.test_mode: mr_runtime_emit("CI_LOCALE locale=zh-CN source=IDC_LANGUAGE_123")
     elif action == 12:
         reset_preferences(s)
         if s.test_mode:
@@ -4990,6 +5099,7 @@ fn main():
         xproc_wsbr_preflight: 0,
         xproc_after_wsbr_mem_before: -1,
         xproc_after_wsbr_mem_after: -1,
+        xproc_after_wsbr_accepted: -1,
         xproc_after_wsbr_psi_before: 0,
         xproc_after_wsbr_psi_after: 0,
         xproc_after_wsbr_pressure: 0,
@@ -5011,12 +5121,13 @@ fn main():
         auto_last_reason: "disabled", auto_ticks: 0, auto_runs: 0, auto_trace_last: "",
         settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, preferences_status),
         pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
-        flow_view: 0, flow_step: 0, flow_risk_ok: false,
+        flow_risk_ok: false,
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,
         flow_cap_class: -2, flow_cap_reason_bits: 0, flow_cap_total_bytes: 0,
         flow_cap_file_bytes: 0, flow_cap_slab_bytes: 0,
         smart_view: 0, smart_phase: smart_clean_ui.PHASE_CLOSED, smart_step: 0,
         smart_mock: false, smart_folded: smart_clean_ui.fold_default(),
+        smart_adv_view: 0, smart_cancel_requested: false,
         smart_plan: smart_clean_ui.mock_declined_plan(),
         smart_sys: diagnostics.empty_sys(), smart_scopes: [],
         smart_vmstat_text: "",

@@ -1210,19 +1210,20 @@ int mr_workingset_mglru_probe(struct mr_workingset_mglru_age *out)
     }
     memset(out, 0, sizeof(*out));
     char path[MR_WS_PATH_MAX];
-    if (snprintf(path, sizeof(path), "%s/kernel/mm/mglru", sys_root()) >= (int)sizeof(path)) {
+    if (snprintf(path, sizeof(path), "%s/kernel/mm/lru_gen", sys_root()) >= (int)sizeof(path)) {
         return MR_WS_MGLRU_UNSUPPORTED;
     }
     struct stat info;
     if (stat(path, &info) != 0 || !S_ISDIR(info.st_mode)) {
-        /* Absent on this machine (measured 2026-11-26): report that, and do
+        /* Absent (pre-5.19 kernels or MGLR disabled): report that, and do
          * NOT fall back to any other speculative source. */
         return MR_WS_MGLRU_UNSUPPORTED;
     }
-    /* Present, but the only documented generations interface would need the
-     * kernel's debug filesystem, which this implementation must never touch
-     * (design §7). With no read-only generations channel the estimate stays
-     * unusable. */
+    /* Present — the sysfs directory exposes only `enabled` and `min_ttl_ms`.
+     * The per-generation age readout lives in the kernel's debug filesystem,
+     * which is root-only and a testing interface this implementation must
+     * never touch (design §7). With no read-only generations channel the
+     * estimate stays unusable. */
     return MR_WS_MGLRU_UNREADABLE;
 }
 
