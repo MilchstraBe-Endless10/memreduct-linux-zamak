@@ -127,6 +127,19 @@ wait_marker() {
   cat "$artifact_dir/p2c-client.log" >&2
   return 1
 }
+# Regex variant (grep -E) for prefix assertions like 'CI_SMART_PLAN worth=false'
+# where the trailing reason may vary with the machine.
+wait_marker_re() {
+  local marker="$1" i
+  for i in {1..120}; do
+    grep -Eq -- "$marker" "$artifact_dir/p2c-client.log" && return 0
+    kill -0 "$app_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  printf 'Missing production settings event (re): %s\n' "$marker" >&2
+  cat "$artifact_dir/p2c-client.log" >&2
+}
+
 wait_new_marker() {
   local marker="$1" count_before="$2" count
   for _ in {1..120}; do
@@ -355,31 +368,21 @@ capture "$window_id" 'production-menu-language-zh.png' "337x${main_h}" light zh-
 before="$(grep -Fc -- 'CI_LOCALE locale=en' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Return
 wait_new_marker 'CI_LOCALE locale=en' "$before"
-# Q18-D: the big Clean button (body and arrow alike) now enters the four-step
-# flow (plan -> scope/risk -> execute -> feedback); the old ten-row clean
-# dropdown no longer exists. The lane opens the plan step, captures it, and
-# closes the flow through its own Close command, located from the rects the
-# application publishes (CI_DRAW canvas width + CI_FLOW_PRIMARY). The
-# primary/advanced buttons are never clicked, so no execution is requested.
-flow_marker='CI_FLOW open=true step=1'
+# R7: the big Clean button (body and arrow alike) now enters the one-click
+# smart flow (analyze -> plan -> declined-or-execute). In test_mode the panel
+# runs on the MOCK snapshot source (zero real sampling decisions, zero
+# writes), the planner declines deterministically on the mock machine, and
+# the lane asserts the declined RESULT prefix rather than pinning the reason
+# string. The panel closes with Escape (smart_view keyboard contract).
+flow_marker='CI_SMART_FLOW phase=analyzing source=mock'
 flow_before="$(grep -Fc -- "$flow_marker" "$artifact_dir/p2c-client.log" || true)"
 click "$window_id" 320 345
 wait_new_marker "$flow_marker" "$flow_before"
 capture "$window_id" 'production-clean-flow-en.png' "337x${main_h}"
-read -r flow_primary_x flow_primary_y < <(grep -Fm1 'CI_FLOW_PRIMARY step=1' "$artifact_dir/p2c-client.log" \
-  | awk '{for (i = 1; i <= NF; i++) { if ($i ~ /^x=/) x = substr($i, 3); if ($i ~ /^y=/) y = substr($i, 3) }} END { print x, y }')
-flow_canvas_w="$(grep -Fm1 'CI_DRAW width=' "$artifact_dir/p2c-client.log" | sed -n 's/.*width=\([0-9.]*\).*/\1/p')"
-# flow_close_rect() over pulse_panel_rect(): the close button is 54x18 at
-# (panel.right - inset - 62, panel.bottom - 24); the published primary rect
-# is (panel.x + 9, panel.bottom - 44, 120, 18) and the panel is
-# min(309, canvas_w - 12) wide. Client x/y add the 5px holder border; the
-# click helper adds the header-bar height on top.
-read -r flow_close_x flow_close_y < <(awk -v px="$flow_primary_x" -v py="$flow_primary_y" -v cw="$flow_canvas_w" 'BEGIN {
-  panel_w = (309 < cw - 12) ? 309 : cw - 12
-  printf "%.0f %.0f\n", (px - 9) + panel_w - 2 - 62 + 27 + 5, py + 44 - 24 + 9 + 5
-}')
-click "$window_id" "$flow_close_x" "$flow_close_y"
-wait_marker 'CI_FLOW open=false'
+wait_marker_re 'CI_SMART_PLAN worth=false'
+wait_marker_re 'CI_SMART_RESULT outcome=declined'
+xdotool key --clearmodifiers Escape
+wait_marker 'CI_SMART_FLOW phase=closed'
 
 # Open through the actual File > Settings command and verify a separate native top-level.
 menu_marker='CI_MENU root=1 open=true'
