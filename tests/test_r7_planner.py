@@ -47,6 +47,7 @@ class PolicyLib(ctypes.Structure):
 class TestPlannerZamCore(unittest.TestCase):
     """The .zm decision core, via its own zam test fixtures."""
 
+    @unittest.skipUnless(shutil.which("zam"), "zam toolchain not installed")
     def test_planner_zam_suite_passes(self):
         cache = tempfile.mkdtemp(prefix="zamak-planner-")
         try:
