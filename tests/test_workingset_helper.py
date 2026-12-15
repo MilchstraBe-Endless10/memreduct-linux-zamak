@@ -744,7 +744,9 @@ class TestBatchStops(WorkingSetTestCase):
 
 
 class TestMglruProbe(WorkingSetTestCase):
-    """No /sys/kernel/mm/mglru on this machine: the probe says exactly that."""
+    """The sysfs probe: absent path -> UNSUPPORTED; present-but-featureless
+    (real machine: /sys/kernel/mm/lru_gen with only enabled/min_ttl_ms) ->
+    UNREADABLE, never a faked age."""
 
     def setUp(self):
         self.proc = MockProc(self.work / f'ws-{self.id()}')
@@ -765,7 +767,7 @@ class TestMglruProbe(WorkingSetTestCase):
         self.assertEqual(age.oldest_ts_ms, 0)
 
     def test_present_but_featureless_mglru_is_unreadable_not_faked(self):
-        (self.proc.sys / 'kernel' / 'mm' / 'mglru').mkdir(parents=True)
+        (self.proc.sys / 'kernel' / 'mm' / 'lru_gen').mkdir(parents=True)
         library = self.library
         library.mr_workingset_mglru_probe.argtypes = [ctypes.c_void_p]
         library.mr_workingset_mglru_probe.restype = ctypes.c_int

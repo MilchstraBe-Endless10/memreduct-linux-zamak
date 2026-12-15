@@ -39,6 +39,8 @@ BN_ZRAM_SLOTS = 1 << 1
 BN_AVAIL_FLOOR = 1 << 2
 BN_DIRTY = 1 << 3
 BN_ZRAM_RATIO = 1 << 4
+BN_ZRAM_HIGH_WATER = 1 << 5      # R8 (B4)
+BN_DISK_SWAP_NEAR_FULL = 1 << 6  # R8 (B4)
 
 RR_PSI_HIGH = 1 << 0
 RR_MISSING = 1 << 1
@@ -98,6 +100,8 @@ class Ledger(ctypes.Structure):
         ("cgroup_user_current", ctypes.c_uint64),
         ("cgroup_init_current", ctypes.c_uint64),
         ("missing", ctypes.c_uint32),
+        # R8 (B4), append-only: mm_stat column 5 (mem_used_max, bytes).
+        ("zram_max_used", ctypes.c_uint64),
     ]
 
 
@@ -112,6 +116,8 @@ class Config(ctypes.Structure):
         ("anon_cold_fraction_centi", ctypes.c_uint32),
         ("throttle_max_bytes", ctypes.c_uint64),
         ("dirty_flag_bytes", ctypes.c_uint64),
+        # R8 (B4), append-only.
+        ("zram_high_water_gate_centi", ctypes.c_uint32),
     ]
 
 
@@ -130,6 +136,9 @@ class Budget(ctypes.Structure):
         ("psi_some_centi", ctypes.c_uint32),
         ("zram_slots_used_centi", ctypes.c_uint32),
         ("avail_floor_bytes", ctypes.c_uint64),
+        # R8 (B4), append-only.
+        ("zram_high_water_centi", ctypes.c_uint32),
+        ("disk_swap_full_centi", ctypes.c_uint32),
     ]
 
 
@@ -350,6 +359,14 @@ class LedgerParserTest(unittest.TestCase):
         self.assertEqual(led.psi_some_total_us, 19438460104)
         self.assertEqual(led.missing & MISSING_PSI, 0)
 
+    def test_mm_stat_max_used_parsed(self):
+        """R8 (B4): mm_stat column 5 (mem_used_max) is the zram pool's
+        high-water mark; the ledger must carry it, not just the current pool."""
+        led = self._read()
+        self.assertEqual(led.zram_max_used, 6150242304)
+        self.assertEqual(led.zram_orig_data, SAMPLE_ZRAM_ORIG)
+        self.assertEqual(led.zram_mem_used, SAMPLE_ZRAM_MEM_USED)
+
     def test_swaps_two_devices(self):
         led = self._read()
         self.assertEqual(led.swap_devices, 2)
@@ -478,6 +495,10 @@ class BudgetLogicTest(unittest.TestCase):
         led = make_sample_ledger()
         led.psi_some_avg10_centi = 900  # 9.0%: throttle band (8%..12%)
         led.available = 2 * GIB
+        # R8 (B4): the 23:05 fixture's disk swapfile is 95% full, which now
+        # trips BN_DISK_SWAP_NEAR_FULL and refuses the anon budget. This test
+        # is about the throttle cap, so give disk swap headroom first.
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB // 10
         bud = self._query(led)
         self.assertEqual(bud.cls, CLS_THROTTLE)
         self.assertEqual(bud.total_safe_bytes, self.cfg.throttle_max_bytes)
@@ -488,6 +509,7 @@ class BudgetLogicTest(unittest.TestCase):
         led = make_sample_ledger()
         led.psi_some_avg10_centi = 900
         led.available = 2 * GIB
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB // 10  # R8 (B4): see above
         cfg = Config()
         self.lib.mr_cap_config_default(ctypes.byref(cfg))
         cfg.throttle_max_bytes = 100 * MIB
@@ -545,12 +567,86 @@ class BudgetLogicTest(unittest.TestCase):
         self.assertEqual(bud.total_safe_bytes,
                          bud.file_safe_bytes + bud.slab_safe_bytes)
 
+    def test_zram_high_water_refuses_anon(self):
+        """R8 (B4): mm_stat mem_used_max ≥ 90% of disksize — the pool has
+        already proven it can grow back to capacity, so the anonymous
+        (advanced-reclaim) budget is refused. File/slab stay eligible."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        led.inactive_anon = 1 * GIB
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB // 10  # disk swap healthy
+        led.swap[1].used = SAMPLE_ZRAM_SWAP_SIZE_KIB // 2  # slots free
+        led.zram_max_used = SAMPLE_ZRAM_DISKSIZE * 9 // 10  # exactly 90%
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_ALLOW)
+        self.assertNotEqual(bud.bottleneck_bits & BN_ZRAM_HIGH_WATER, 0)
+        self.assertEqual(bud.zram_high_water_centi, 9000)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes)
+
+    def test_zram_high_water_below_gate_allows_anon(self):
+        """R8 (B4): 40% high water (this machine today) must not trip the
+        gate; the anon budget survives."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        led.inactive_anon = 1 * GIB
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB // 10
+        led.swap[1].used = SAMPLE_ZRAM_SWAP_SIZE_KIB // 2
+        led.zram_max_used = SAMPLE_ZRAM_DISKSIZE * 4 // 10  # exactly 40%
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_ALLOW)
+        self.assertEqual(bud.bottleneck_bits & BN_ZRAM_HIGH_WATER, 0)
+        self.assertEqual(bud.zram_high_water_centi, 4000)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes
+                         + bud.anon_cold_bytes)
+
+    def test_disk_swap_near_full_refuses_anon(self):
+        """R8 (B4): a non-zram swap device ≥95% full — no disk-swap headroom,
+        so extra swap-out pressure risks thrash. The anon budget is refused;
+        file-page reclaim never lands on swap and stays."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        led.inactive_anon = 1 * GIB
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB * 9500 // 10000  # 95%
+        led.swap[1].used = SAMPLE_ZRAM_SWAP_SIZE_KIB // 2
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_ALLOW)
+        self.assertNotEqual(bud.bottleneck_bits & BN_DISK_SWAP_NEAR_FULL, 0)
+        self.assertEqual(bud.disk_swap_full_centi, 9500)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes)
+
+    def test_disk_swap_headroom_keeps_anon(self):
+        """R8 (B4): disk swap 33% full (this machine's swapfile today) is not
+        a risk by itself; the anon budget survives when zram is also healthy."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        led.inactive_anon = 1 * GIB
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB // 3
+        led.swap[1].used = SAMPLE_ZRAM_SWAP_SIZE_KIB // 2
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_ALLOW)
+        self.assertEqual(bud.bottleneck_bits & BN_DISK_SWAP_NEAR_FULL, 0)
+        self.assertEqual(bud.disk_swap_full_centi, 3333)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes
+                         + bud.anon_cold_bytes)
+
     def test_zram_free_slots_allow_anon(self):
         led = make_sample_ledger()
         led.psi_some_avg10_centi = 100
         led.available = 4 * GIB
         led.inactive_anon = 1 * GIB
         led.swap[1].used = SAMPLE_ZRAM_SWAP_SIZE_KIB // 2  # ~50% slots
+        # R8 (B4): the 23:05 fixture's disk swapfile is 95% full, which now
+        # trips BN_DISK_SWAP_NEAR_FULL and refuses the anon budget. This test
+        # is about free zram slots, so give disk swap headroom first.
+        led.swap[0].used = SAMPLE_SWAPFILE_SIZE_KIB // 10
         bud = self._query(led)
         self.assertEqual(bud.cls, CLS_ALLOW)
         self.assertEqual(bud.bottleneck_bits & BN_ZRAM_SLOTS, 0)
