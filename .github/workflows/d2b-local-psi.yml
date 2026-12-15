@@ -50,6 +50,7 @@ jobs:
       - name: Build the D2 adaptive harness and strategy runner
         run: |
           gcc tests/d2_adaptive_harness.c native/balance_reclaim.c \
+              native/balance_policy.c \
               -o /tmp/d2_adaptive_harness -I. -Inative -Wall -Wextra -Werror
           gcc tests/d2_strategy_runner.c native/balance_reclaim.c native/balance_policy.c \
               -o /tmp/d2_strategy_runner -I. -Inative -Wall -Wextra -Werror
