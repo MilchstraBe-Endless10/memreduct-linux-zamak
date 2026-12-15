@@ -928,9 +928,17 @@ class CalibRun:
         rounds = []
         skipped = []
         try:
+            # Screening runs a LIGHTER arm profile: seven concurrent
+            # loadgens cannot sustain the R7 512/512 per-second iteration
+            # rate on a busy desktop, and a slow iteration reads as a
+            # heartbeat gap (R4), invalidating nearly every round. The
+            # screening COMPARISON is internal (all arms share the
+            # profile), so ranking stays valid; the pairs phase re-runs
+            # the survivors at the R7-standard profile with only 2-3
+            # arms, where the +37.2 MiB benchmark stays comparable.
             self.start_workloads(
-                {"anon_mib": self.args.arm_anon_mib,
-                 "file_mib": self.args.arm_file_mib, "interval_s": 1},
+                {"anon_mib": self.args.screen_arm_anon_mib,
+                 "file_mib": self.args.screen_arm_file_mib, "interval_s": 1},
                 duration_s=self.workload_duration_s(
                     self.args.screen_attempts * len(SCREEN_ARMS)))
             time.sleep(self.args.ramp_s)
@@ -1289,6 +1297,10 @@ def main():
     parser.add_argument("--budget-mib", type=int, default=256)
     parser.add_argument("--arm-anon-mib", type=int, default=512)
     parser.add_argument("--arm-file-mib", type=int, default=512)
+    parser.add_argument("--screen-arm-anon-mib", type=int, default=128,
+                        help="screening-only lighter profile (7 concurrent "
+                             "loadgens; see phase_screen docstring)")
+    parser.add_argument("--screen-arm-file-mib", type=int, default=256)
     parser.add_argument("--ramp-s", type=int, default=10)
     parser.add_argument("--settle-s", type=int, default=30)
     parser.add_argument("--calm-max-wait-s", type=int, default=1800,
