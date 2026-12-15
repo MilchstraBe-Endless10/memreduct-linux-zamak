@@ -285,3 +285,24 @@
   （根因：native 探测批=batch_min=32MiB 偏大，常落 no_cold_pages 整批拒；
   C 模拟 8MiB 小批起步）。探测批与 batch_min 解耦列为 R8 议题（coordinator-only
   native 契约变更，需 Owner 批准）。30s 保持仍不超噪声。docs/R7-RETEST-NATIVE.md。
+- **第八轮启动（Agent Team 四线，2 并发槽）**：任务书来自 Owner（十节）：A 执行器
+  六缺陷修复（probe 解耦/累计序/遥测 fail-closed/PSI 优先级/EAGAIN 三态/min-yield
+  定标）、B 工作集突破（复用 crossproc/workingset 链路，MADV_PAGEOUT 端到端，
+  ZRAM 账本）、C 定标实验（4/8/16/32MiB 探测筛选）、D GUI 闭环（死代码清理+高级
+  入口）。worktree：/tmp/mrl-r8-{adaptive,workset,calib,ui}，基线 fb4d63e。
+  杂项判定：docs/index.html=zam API 文档产物、nb.log=误目录残渣，均保留不提交。
+  A 拥有 native/balance_* 修改权（本轮特例）；C 不得碰 native；先 A+B。
+- **R8 A/B 交付，C/D 运行中**：A @20032ab（feat/r8-adaptive-reclaim）六项全修：
+  probe_bytes 解耦（0=兼容=batch_min，>min=bad_request）、A2 先 size 后累计
+  （虚报≤batch_min-1 修复）、A3 写前后计数器不可读零写停止+枚举 11、A4
+  batch_ceiling（缩批下调上限，探测推导 min(next,ceiling)，回归"高产出+PSI 升"
+  最终批 1MiB）、A5 EAGAIN 三态枚举 12-14+eagain_observed_delta_bytes、A6
+  min-yield 占位保留（11 有效轮 <40% 出现 0 次，最低 57.47%）。定标：4-16MiB
+  零整批拒、8MiB 有部分接受样本→建议 C 显式 8MiB 起步。991 discover OK、
+  zam 179/0。docs/R8-EXECUTOR-FIXES.md。协调者复核 A2/A4 通过。
+  B @40cf72e（feat/r8-workingset-reclaim）：R8-RECLAIM-MAP 七资源地图、
+  process_madvise 链路 EPERM 实证（CAP_SYS_NICE 必需）、M1 opt-in candidate
+  profile gate 反汇编实证、ZRAM 拒绝门 MR_CAP_BN_ZRAM_HIGH_WATER(1<<5)/
+  DISK_SWAP_NEAR_FULL(1<<6) 只拒匿名预算、端到端 PAGEOUT 99344→1040KiB 校验和
+  一致。换出 33.9GiB 磁盘+6.5GiB zram=过去回执永不计入可释放。
+  C（r8-calib，定标筛选→8 配对）与 D（r8-ui，merge B 分支）运行中。
