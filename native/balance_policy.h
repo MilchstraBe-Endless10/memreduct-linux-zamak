@@ -311,4 +311,67 @@ int mr_pol_adaptive_review(const struct mr_pol_adaptive_step *step,
 
 const char *mr_pol_adapt_name(int64_t verdict);
 
+/* ---- R7: cost-guard reviews and the dynamic batch-start table (pure) ---
+ *
+ * Like mr_pol_adaptive_review, these are pure functions the executor's
+ * batch loop calls with measured values; no file, no clock, no cgroup.
+ * Every one of them can only STOP a run or leave it alone — none can
+ * start a run, enlarge a batch or widen any existing gate.
+ *
+ * Verdicts:
+ *   MR_POL_GUARD_OK          within limit, or the guard is disabled (0)
+ *   MR_POL_GUARD_STOP        over the limit: the run ends, named
+ *   MR_POL_GUARD_UNAVAILABLE the reading is missing while the guard is
+ *                            armed: fail closed, the run ends, named.
+ *                            A missing reading is unknown, never 0 —
+ *                            the R5 local-PSI discipline, extended to
+ *                            the two cost signals. */
+enum mr_pol_guard {
+    MR_POL_GUARD_OK = 0,
+    MR_POL_GUARD_STOP = 1,
+    MR_POL_GUARD_UNAVAILABLE = 2
+};
+
+/* zram cost guard: is the round's cumulative compr_data_size growth over
+ * the configured cap? `compr_delta_bytes` of exactly -1 means the reading
+ * was unavailable (the sentinel the executor passes through); any other
+ * negative delta is a real answer — compression can SHRINK during a run
+ * — and is within limits by definition. limit 0 disables the guard. */
+int mr_pol_zram_cost_review(int64_t compr_delta_bytes,
+                            uint64_t limit_bytes);
+
+/* swap I/O guard: is the swap-in+out page rate over the configured cap?
+ * `pages_delta` is the pswpin+pswpout delta across the batch window;
+ * -1 means the reading was unavailable. A window the clock could not
+ * resolve (<= 0) is rated against one millisecond: conservative, since
+ * a sub-millisecond window inflates the rate and can only stop sooner. */
+int mr_pol_swap_io_review(int64_t pages_delta, int64_t window_ms,
+                          uint64_t limit_pages_per_s);
+
+/* Dynamic batch start (contract §2.2): derive the first REAL batch size
+ * from the probe batch's measured acceptance. The probe ran at
+ * batch_min_bytes and moved `probe_moved_bytes` of file charge (the
+ * honest kernel-observed measure, not the byte count the write took).
+ *
+ *   acceptance >= 80%%  -> next batch = 4 x batch_min
+ *   40%%..80%%          -> next batch = 2 x batch_min
+ *   < 40%%              -> next batch = batch_min, and *tightened = 1:
+ *                            the caller must run STRICTER from here on
+ *                            (the executor doubles its effective
+ *                            min-yield floor, capped at 100%%; a
+ *                            disabled floor stays disabled).
+ *
+ * Batches still never grow after this one derivation — the probe is the
+ * single sanctioned size-up in the whole loop. Returns 0 with the next
+ * size in *next_batch_bytes, or -1 on a malformed probe (zero request,
+ * zero floor). An unreadable counter is NOT -1 here: the executor
+ * reports unknown acceptance and applies the conservative <40%% row. */
+int mr_pol_batch_start_probe(uint64_t probe_requested_bytes,
+                             uint64_t probe_moved_bytes,
+                             uint64_t batch_min_bytes,
+                             uint64_t *next_batch_bytes,
+                             int32_t *tightened);
+
+const char *mr_pol_guard_name(int64_t verdict);
+
 #endif /* MEMREDUCT_BALANCE_POLICY_H */

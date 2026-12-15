@@ -27,11 +27,13 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "balance_reclaim.h"
+#include "balance_policy.h"
 
 #define MIB (1024ull * 1024ull)
 
@@ -692,6 +694,10 @@ int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
     out->local_psi_round_start_centi = -1;
     out->local_psi_last_centi = -1;
     out->psi_local_round_start_centi = -1;
+    /* R7 cost telemetry: not observed is -1, never 0. */
+    out->zram_compr_delta_bytes = -1;
+    out->swap_io_pages_per_s = -1;
+    out->probe_accept_centi = -1;
     if (scope_fd < 0 || config->budget_bytes == 0 || config->batch_bytes == 0 ||
         config->batch_bytes > config->budget_bytes || config->max_batches == 0) {
         return 0;
@@ -808,6 +814,8 @@ const char *mr_bal_stop_name(int64_t stop)
     case MR_BAL_STOP_LOW_YIELD: return "low_yield";
     case MR_BAL_STOP_GLOBAL_PSI_ABSOLUTE: return "global_psi_absolute";
     case MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE: return "local_psi_unavailable";
+    case MR_BAL_STOP_ZRAM_COST: return "zram_cost";
+    case MR_BAL_STOP_SWAP_IO: return "swap_io";
     default: return "invalid";
     }
 }
@@ -861,6 +869,88 @@ uint32_t mr_bal_psi_some_centi(void)
     return psi_some_centi();
 }
 
+/* ---- R7 cost-guard readers -------------------------------------------- *
+ *
+ * The two cost signals, read the same way the local-PSI seam reads its
+ * file: opened once, parsed strictly, and UNAVAILABLE on any failure —
+ * a missing reading is never folded into 0, because "cost unknown" and
+ * "cost zero" are opposite answers and only one of them is honest.
+ * An override installed by the test harness takes precedence, exactly
+ * like the PSI and local-PSI seams. */
+
+static mr_bal_zram_reader zram_reader_override;
+static mr_bal_swap_reader swap_reader_override;
+
+void mr_bal_test_set_zram_reader(mr_bal_zram_reader reader)
+{
+    zram_reader_override = reader;
+}
+
+void mr_bal_test_set_swap_reader(mr_bal_swap_reader reader)
+{
+    swap_reader_override = reader;
+}
+
+/* /sys/block/zram0/mm_stat: "orig_data_size compr_data_size
+ * mem_used_total ..." — the second field is the compressed store, in
+ * bytes. That is the number a reclaim run COSTS when file pressure
+ * pushes anon into zram; the first and third are different calibres and
+ * are deliberately not exported here. */
+int mr_bal_zram_compr_bytes(int64_t *compr_bytes)
+{
+    if (zram_reader_override != NULL)
+        return zram_reader_override(compr_bytes);
+    if (compr_bytes == NULL) return -1;
+    int fd = open("/sys/block/zram0/mm_stat", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char text[512];
+    ssize_t got = read(fd, text, sizeof(text) - 1);
+    (void)close(fd);
+    if (got <= 0) return -1;
+    text[got] = '\0';
+    long long orig = 0, compr = 0, used = 0;
+    if (sscanf(text, "%lld %lld %lld", &orig, &compr, &used) != 3) return -1;
+    if (compr < 0) return -1;
+    *compr_bytes = (int64_t)compr;
+    return 0;
+}
+
+/* /proc/vmstat: pswpin and pswpout, cumulative page counts. Both must be
+ * present or the answer is "unavailable": half a swap reading is not a
+ * reading. */
+int mr_bal_swap_pages(int64_t *pswpin_pages, int64_t *pswpout_pages)
+{
+    if (swap_reader_override != NULL)
+        return swap_reader_override(pswpin_pages, pswpout_pages);
+    if (pswpin_pages == NULL || pswpout_pages == NULL) return -1;
+    int fd = open("/proc/vmstat", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char text[8192];
+    ssize_t got = read(fd, text, sizeof(text) - 1);
+    (void)close(fd);
+    if (got <= 0) return -1;
+    text[got] = '\0';
+    int have_in = 0, have_out = 0;
+    long long in = 0, out = 0;
+    for (char *line = text; *line != '\0';) {
+        char *nl = strchr(line, '\n');
+        if (nl == NULL) nl = line + strlen(line);
+        if (strncmp(line, "pswpin ", 7) == 0) {
+            in = strtoll(line + 7, NULL, 10);
+            have_in = 1;
+        } else if (strncmp(line, "pswpout ", 8) == 0) {
+            out = strtoll(line + 8, NULL, 10);
+            have_out = 1;
+        }
+        if (*nl == '\0') break;
+        line = nl + 1;
+    }
+    if (!have_in || !have_out || in < 0 || out < 0) return -1;
+    *pswpin_pages = (int64_t)in;
+    *pswpout_pages = (int64_t)out;
+    return 0;
+}
+
 /* Refault counter of the scope, in bytes, or 0 when the kernel does not
  * expose workingset_refault_file. Absence is recorded as 0 with the caller
  * warned by config: a limit of 0 also disables the refault stop, so a
@@ -885,10 +975,18 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
     out->local_psi_round_start_centi = -1;
     out->local_psi_last_centi = -1;
     out->psi_local_round_start_centi = -1;
+    /* R7 cost telemetry: not observed is -1, never 0. */
+    out->zram_compr_delta_bytes = -1;
+    out->swap_io_pages_per_s = -1;
+    out->probe_accept_centi = -1;
+    /* batch_start_bytes == 0 is now the DYNAMIC entry: the first batch is
+     * a probe at batch_min, and the first real batch size is derived from
+     * the probe's measured acceptance. A positive value keeps the exact
+     * pre-R7 behaviour. */
     if (scope_fd < 0 || config->budget_bytes == 0 ||
-        config->batch_start_bytes == 0 || config->batch_min_bytes == 0 ||
-        config->batch_min_bytes > config->batch_start_bytes ||
-        config->max_batches == 0) {
+        config->batch_min_bytes == 0 || config->max_batches == 0 ||
+        (config->batch_start_bytes != 0 &&
+         config->batch_min_bytes > config->batch_start_bytes)) {
         return 0;
     }
 
@@ -923,6 +1021,34 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         out->psi_local_available = 1;
     }
 
+    /* R7 cost-guard baselines, under the same discipline as the local-PSI
+     * baseline above: taken BEFORE the capability probe, so a guard that
+     * is armed but cannot see refuses the whole round with ZERO writes
+     * of any kind — not even the probe's zero-byte one. A missing
+     * baseline reading is unknown, never a zero cost. */
+    int64_t zram_base = -1;
+    if (config->zram_cost_limit_bytes > 0) {
+        if (mr_bal_zram_compr_bytes(&zram_base) != 0) {
+            out->status = MR_BAL_RUN_STOPPED;
+            out->stopped_early = 1;
+            out->stop_reason = MR_BAL_STOP_ZRAM_COST;
+            out->stop_batch_index = 0;
+            return 0;
+        }
+        out->zram_compr_delta_bytes = 0;
+    }
+    int64_t swap_in_base = -1, swap_out_base = -1;
+    if (config->swap_io_limit_pages_per_s > 0) {
+        if (mr_bal_swap_pages(&swap_in_base, &swap_out_base) != 0) {
+            out->status = MR_BAL_RUN_STOPPED;
+            out->stopped_early = 1;
+            out->stop_reason = MR_BAL_STOP_SWAP_IO;
+            out->stop_batch_index = 0;
+            return 0;
+        }
+        out->swap_io_pages_per_s = 0;
+    }
+
     /* The capability gate is the SAME one strategy A passes: no file-only
      * path, no run. Never widened, never bypassed. */
     enum mr_bal_caps caps = MR_BAL_CAPS_UNKNOWN;
@@ -937,7 +1063,15 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
     }
 
     uint64_t remaining = config->budget_bytes;
-    uint64_t batch = config->batch_start_bytes;
+    /* Dynamic start: the probe batch opens at the floor; the derivation
+     * after the probe is the ONE sanctioned size-up in the loop, and
+     * every later change is a shrink (floored at batch_min). */
+    uint64_t batch = config->batch_start_bytes > 0
+                         ? config->batch_start_bytes
+                         : config->batch_min_bytes;
+    int dynamic_start = config->batch_start_bytes == 0;
+    int probe_done = 0;
+    int32_t tightened = 0;
     int stopped = 0;
     int64_t stop_reason = MR_BAL_STOP_NONE;
 
@@ -969,8 +1103,30 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         }
 
         uint64_t file_before = 0, refault_before = 0;
-        (void)read_scope_stat(scope_fd, "file", &file_before);
+        int file_before_ok =
+            read_scope_stat(scope_fd, "file", &file_before) == 0;
         refault_before = scope_refault_file_bytes(scope_fd);
+
+        /* R7 cost-guard window: the swap rate is measured across the
+         * batch (before the write .. after the post-write reads), so the
+         * pre-write sample and the window clock are taken here. The zram
+         * guard needs no pre-write sample: it judges the ROUND-CUMULATIVE
+         * growth from the round baseline. */
+        /* Effective min-yield floor: a <40% probe tightened the round
+         * from the NEXT batch on (doubling the floor, capped at 100%).
+         * A disabled floor (0) stays disabled — 0 is the documented
+         * gap, never a passed check. Only ever stops a run SOONER. */
+        uint32_t min_yield_effective = config->min_yield_centi;
+        if (tightened && min_yield_effective > 0) {
+            min_yield_effective = config->min_yield_centi > 5000u
+                                      ? 10000u
+                                      : config->min_yield_centi * 2u;
+        }
+
+        int64_t swap_in_before = -1, swap_out_before = -1;
+        if (config->swap_io_limit_pages_per_s > 0)
+            (void)mr_bal_swap_pages(&swap_in_before, &swap_out_before);
+        unsigned long long cost_t0 = mr_bal_reclaim_mono_ms();
 
         out->batches_attempted++;
         out->requested_bytes += batch;
@@ -984,8 +1140,10 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
          * scoped file-charge delta. Reclaim makes the charge DROP, so the
          * moved amount is before - after; a growing charge moved nothing. */
         uint64_t file_after = 0, refault_after = 0;
-        (void)read_scope_stat(scope_fd, "file", &file_after);
+        int file_after_ok =
+            read_scope_stat(scope_fd, "file", &file_after) == 0;
         refault_after = scope_refault_file_bytes(scope_fd);
+        unsigned long long cost_ms = mr_bal_reclaim_mono_ms() - cost_t0;
         uint64_t moved = file_before < file_after ? 0 : file_before - file_after;
         uint64_t refault = refault_after < refault_before
                                ? 0 : refault_after - refault_before;
@@ -1007,12 +1165,15 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         out->accepted_bytes += size;
         remaining -= size;
 
+
         /* Review the step. A batch that took longer than the clock can
          * express (never, in practice) or one that moved nothing yields
          * zero cost-adjusted progress; the review decides whether the next
          * batch is issued at all. */
         if (config->psi_stop_centi > 0 || config->refault_limit_bytes > 0 ||
-            config->min_yield_centi > 0 || config->psi_rise_centi > 0) {
+            config->min_yield_centi > 0 || config->psi_rise_centi > 0 ||
+            config->zram_cost_limit_bytes > 0 ||
+            config->swap_io_limit_pages_per_s > 0) {
             uint32_t psi_now = psi_some_centi();
             out->global_psi_last_centi = psi_now;
             psi_log_push("global", (long long)psi_now,
@@ -1038,11 +1199,53 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
                 stopped = 1;
                 stop_reason = MR_BAL_STOP_REFAULT;
             } else if (config->min_yield_centi > 0 &&
-                       moved * 10000ull < size * (uint64_t)config->min_yield_centi) {
+                       moved * 10000ull < size * (uint64_t)min_yield_effective) {
                 psi_stop_record(out, (uint32_t)i + 1u, 0, 0, 0);
                 stopped = 1;
                 stop_reason = MR_BAL_STOP_LOW_YIELD;
             }
+        /* ---- R7 cost guards. STOP-ONLY: each can end the run sooner,
+         * never start one, never enlarge a batch, never widen an
+         * existing gate. They sit AFTER the PSI/refault/yield stops
+         * (those judge the work; these judge the cost) and BEFORE the
+         * local rise shrink. Armed but unreadable fails CLOSED under
+         * the guard's own name — the R5 local-PSI discipline. */
+        if (!stopped && config->zram_cost_limit_bytes > 0) {
+            int64_t compr_now = -1;
+            int64_t delta = -1;
+            if (mr_bal_zram_compr_bytes(&compr_now) == 0 && zram_base >= 0)
+                delta = compr_now - zram_base;
+            int verdict = mr_pol_zram_cost_review(
+                delta, config->zram_cost_limit_bytes);
+            if (delta >= 0)
+                out->zram_compr_delta_bytes = delta;
+            if (verdict != MR_POL_GUARD_OK) {
+                psi_stop_record(out, (uint32_t)i + 1u, 0, 0, 0);
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_ZRAM_COST;
+            }
+        }
+        if (!stopped && config->swap_io_limit_pages_per_s > 0) {
+            int64_t pin = -1, pout = -1;
+            int64_t delta = -1;
+            if (swap_in_before >= 0 && swap_out_before >= 0 &&
+                mr_bal_swap_pages(&pin, &pout) == 0)
+                delta = (pin - swap_in_before) + (pout - swap_out_before);
+            int verdict = mr_pol_swap_io_review(
+                delta, (int64_t)cost_ms,
+                config->swap_io_limit_pages_per_s);
+            if (delta >= 0) {
+                int64_t ms = cost_ms == 0 ? 1 : (int64_t)cost_ms;
+                int64_t rate = delta * 1000 / ms;
+                if (rate > out->swap_io_pages_per_s)
+                    out->swap_io_pages_per_s = rate;
+            }
+            if (verdict != MR_POL_GUARD_OK) {
+                psi_stop_record(out, (uint32_t)i + 1u, 0, 0, 0);
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_SWAP_IO;
+            }
+        }
             /* LOCAL rise (issue #33): judged on the target cgroup's own
              * memory.pressure against the round-start baseline, never on
              * the machine-wide file. Two outcomes and neither stops the
@@ -1083,6 +1286,34 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
                             batch = config->batch_min_bytes;
                     }
                 }
+            }
+        }
+
+        /* ---- R7 dynamic start, judged LAST so the probe batch is
+         * reviewed against the floor it started with and the tightening
+         * binds only the batches that follow. The FIRST batch is the
+         * probe; its measured acceptance (the honest file-charge delta,
+         * the same measure the yield guard uses) sizes the first real
+         * batch — the one sanctioned size-up in the loop; every later
+         * change is a shrink. Acceptance unknown (unreadable counters)
+         * takes the conservative <40% row: floor size, round runs
+         * strict. */
+        if (dynamic_start && !probe_done) {
+            probe_done = 1;
+            uint64_t next = batch;
+            int32_t probe_tightened = 0;
+            if (file_before_ok && file_after_ok &&
+                mr_pol_batch_start_probe(size, moved, config->batch_min_bytes,
+                                         &next, &probe_tightened) == 0) {
+                batch = next;
+                tightened = probe_tightened;
+                uint64_t capped = moved < size ? moved : size;
+                out->probe_accept_centi =
+                    (int64_t)(capped * 10000ull / size);
+            } else {
+                batch = config->batch_min_bytes;
+                tightened = 1;
+                out->probe_accept_centi = -1;
             }
         }
         (void)step_ms; /* recorded via the write seam timestamps */
