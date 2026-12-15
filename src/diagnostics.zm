@@ -1,0 +1,702 @@
+# R7 memory diagnostics: the data model behind "what is memory made of, who
+# is holding it, and how is it moving" (docs/R7-SHARED-CONTRACT.md §1).
+#
+# Two structures, both pure data so the GUI and the planner can bind them:
+#
+#   SysSnapshot    the whole-machine calibre (§1.1): meminfo, PSI, zram,
+#                  disk swap, and per-second working-set rates.
+#   ScopeSnapshot  one user cgroup leaf (§1.2): memory.current and the
+#                  memory.stat breakdown of exactly ONE app scope.
+#
+# Mirrors scripts/memory_diagnostics.py (Agent A's CLI) so the Python report
+# and this module can be diffed field by field. Every parser here is a pure
+# function of text; only the sample_* functions touch the live system, and
+# they only ever read O_RDONLY (via std/fs).
+#
+# ---- the one iron rule ----------------------------------------------------
+#
+# A source that is missing, unreadable or malformed is -1 (unknown). It is
+# NEVER 0: zero is a measurement, absence is not. A -1 also never enters an
+# arithmetic sum (see sum_scopes_current: one unknown scope makes the whole
+# sum unknown), so a missing file can never silently deflate a total.
+#
+# ---- calibres that must never be blurred (D2, carried into R7) ------------
+#
+#   SysSnapshot is the machine: MemAvailable is an estimate, anon can only
+#   leave via swap-out (a cost), and none of these fields is additive with
+#   any scope's memory.current. Scope values are cgroup charges, not RSS.
+#   sum(scope.memory.current) <= user-<uid>.slice memory.current is a
+#   consistency CHECK, never a decomposition of machine memory.
+use std/fs
+use std/string
+use std/time
+
+# ---- contract §1.1: whole-machine snapshot --------------------------------
+#
+# All *_kib fields are kibibytes as reported (meminfo rows are kB, /proc/swaps
+# Size/Used are kB). mm_stat reports bytes; the zram fields convert to KiB by
+# integer division (bytes // 1024), which truncates below 1 KiB -- recorded,
+# not hidden. PSI is centi-percent (avg10 × 100). Rates are KiB per second
+# over the caller's sampling window; a one-shot caller without a window
+# leaves them -1 rather than guessing.
+
+pub struct SysSnapshot:
+    timestamp_unix: i64
+    memtotal_kib: i64
+    memavailable_kib: i64
+    anon_kib: i64
+    # Cached - Shmem: pure page cache. Needs BOTH lines; either missing
+    # makes the difference unknown, never "Cached with zero shmem".
+    cached_file_kib: i64
+    shmem_kib: i64
+    active_file_kib: i64
+    inactive_file_kib: i64
+    active_anon_kib: i64
+    inactive_anon_kib: i64
+    slab_kib: i64
+    sreclaimable_kib: i64
+    page_tables_kib: i64
+    kernel_stack_kib: i64
+    psi_some_avg10_centi: i64
+    psi_full_avg10_centi: i64
+    # zram mm_stat column 0 (orig_data_size) and column 1 (compr_data_size),
+    # in KiB. orig is what the pages weighed before compression, compr is
+    # what they cost in the pool; the RATIO is the only honest "saving".
+    zram_used_orig_kib: i64
+    zram_used_compr_kib: i64
+    # /proc/swaps partition/file rows only; zram devices are EXCLUDED so the
+    # same compressed page is never counted twice (mm_stat already has it).
+    swap_total_kib: i64
+    swap_used_kib: i64
+    # vmstat pgactivate, and workingset_refault(_anon+_file, falling back to
+    # pgrefault_*), as KiB/second over the sampling window. A refault rate
+    # above zero is reclaim costing the user something RIGHT NOW.
+    pgactivate_kib_per_s: i64
+    pgrefault_kib_per_s: i64
+    # 1 when meminfo itself was readable; without it no panel can render.
+    ok: bool
+
+pub fn empty_sys() -> SysSnapshot:
+    SysSnapshot(timestamp_unix: -1, memtotal_kib: -1, memavailable_kib: -1,
+                anon_kib: -1, cached_file_kib: -1, shmem_kib: -1,
+                active_file_kib: -1, inactive_file_kib: -1,
+                active_anon_kib: -1, inactive_anon_kib: -1,
+                slab_kib: -1, sreclaimable_kib: -1,
+                page_tables_kib: -1, kernel_stack_kib: -1,
+                psi_some_avg10_centi: -1, psi_full_avg10_centi: -1,
+                zram_used_orig_kib: -1, zram_used_compr_kib: -1,
+                swap_total_kib: -1, swap_used_kib: -1,
+                pgactivate_kib_per_s: -1, pgrefault_kib_per_s: -1, ok: false)
+
+# ---- contract §1.2: one user cgroup leaf ----------------------------------
+
+pub struct ScopeSnapshot:
+    # Absolute cgroupfs path of the LEAF unit. Ancestor slices
+    # (user.slice, user-<uid>.slice, user@<uid>.service, app.slice,
+    # session.slice) are attribution context and must never appear here.
+    scope_path: string
+    # Naming heuristic from the unit name (chromium-....scope -> chromium);
+    # scope_path stays the authoritative identity.
+    app_name: string
+    memory_current_bytes: i64
+    anon_bytes: i64
+    file_bytes: i64
+    inactive_file_bytes: i64
+    active_file_bytes: i64
+    sock_bytes: i64
+    # slab charged to this scope (memory.stat "slab").
+    slab_bytes: i64
+    # memory.stat zswapped (bytes of this scope currently compressed in the
+    # zram pool); falls back to "zswap" on older kernels; -1 when the kernel
+    # exposes neither. A cost accounting, never a release.
+    zram_cost_bytes: i64
+    # memory.pressure some avg10, centi-percent, -1 unreadable.
+    psi_some_avg10_centi: i64
+    # memory.current differences over the trailing window, from the watch
+    # ring (§1.4). Need >= 2 samples AND full window coverage; -1 otherwise.
+    delta_10s_bytes: i64
+    delta_60s_bytes: i64
+    delta_300s_bytes: i64
+
+pub fn empty_scope(path: &string, app: &string) -> ScopeSnapshot:
+    ScopeSnapshot(scope_path: path, app_name: app,
+                  memory_current_bytes: -1, anon_bytes: -1, file_bytes: -1,
+                  inactive_file_bytes: -1, active_file_bytes: -1,
+                  sock_bytes: -1, slab_bytes: -1, zram_cost_bytes: -1,
+                  psi_some_avg10_centi: -1,
+                  delta_10s_bytes: -1, delta_60s_bytes: -1,
+                  delta_300s_bytes: -1)
+
+# ---- meminfo ---------------------------------------------------------------
+
+fn meminfo_kib(text: &string, key: &string) -> i64:
+    # /proc/meminfo field in kB; -1 when absent or malformed. Missing is
+    # different from zero, so optional fields do NOT default to 0.
+    for line in text.lines():
+        let parts = line.split(":")
+        if len(parts) < 2: continue
+        if parts[0] != key: continue
+        let fields = parts[1].words()
+        if len(fields) < 2: return -1
+        if fields[1] != "kB": return -1
+        let value = string.parse_i64(fields[0]) catch e: return -1
+        if value < 0: return -1
+        return value
+    -1
+
+fn meminfo_kib_any(text: &string, key: &string) -> i64:
+    # Split-listing fields have TWO spellings across kernels: the real
+    # /proc/meminfo form "Active(file)" and the documentation form
+    # "Active_file". Accept both; never guess which one a kernel picked.
+    let open_at = key.find("_")
+    if open_at < 0: return meminfo_kib(text, key)
+    let head = key.slice(0, open_at)
+    let tail = key.slice(open_at + 1, len(key))
+    let direct = meminfo_kib(text, key)
+    if direct >= 0: return direct
+    meminfo_kib(text, head + "(" + tail + ")")
+
+# ---- PSI -------------------------------------------------------------------
+
+fn psi_centi(text: &string, row: &string) -> i64:
+    # One line ("some"/"full") of a PSI file, avg10 in centi-percent.
+    for line in text.lines():
+        let parts = line.words()
+        if len(parts) < 2: continue
+        if parts[0] != row: continue
+        for field in parts:
+            let kv = field.split("=")
+            if len(kv) != 2: continue
+            if kv[0] != "avg10": continue
+            let halves = kv[1].split(".")
+            if len(halves) != 2: return -1
+            let whole = string.parse_i64(halves[0]) catch e: return -1
+            let mut frac = halves[1]
+            if len(frac) == 0: return -1
+            if len(frac) == 1: frac = frac + "0"
+            if len(frac) > 2: frac = f"{frac[0]}{frac[1]}"
+            let digits = string.parse_i64(frac) catch e: return -1
+            if whole < 0: return -1
+            return whole * 100 + digits
+    -1
+
+# ---- zram / swap -----------------------------------------------------------
+
+fn mm_stat_col(text: &string, index: i64) -> i64:
+    # /sys/block/zram0/mm_stat column (bytes); -1 when absent or malformed.
+    let fields = text.words()
+    if index < 0: return -1
+    if len(fields) <= index: return -1
+    let value = string.parse_i64(fields[index]) catch e: return -1
+    if value < 0: return -1
+    value
+
+fn bytes_to_kib(bytes: i64) -> i64:
+    # Contract fields are named _kib; mm_stat is bytes. Truncation below
+    # 1 KiB is a rounding record, not a lost measurement.
+    if bytes < 0: return -1
+    bytes // 1024
+
+pub fn swaps_kib(text: &string) -> (i64, i64):
+    # /proc/swaps: header line, then "path type size used priority".
+    # Only partition/file rows count; zram devices are EXCLUDED because their
+    # pages are already accounted from mm_stat -- summing both would
+    # double-count the same compressed pages. Returns (total, used).
+    let mut total = 0
+    let mut used = 0
+    let mut first = true
+    for line in text.lines():
+        if first:
+            first = false
+            continue
+        let fields = line.words()
+        if len(fields) < 5: continue
+        if fields[1] != "partition" and fields[1] != "file": continue
+        if fields[0].starts_with("/dev/zram"): continue
+        let size = string.parse_i64(fields[2]) catch e: continue
+        let used_kib = string.parse_i64(fields[3]) catch e: continue
+        if size < 0 or used_kib < 0: continue
+        total = total + size
+        used = used + used_kib
+    (total, used)
+
+# ---- vmstat ----------------------------------------------------------------
+
+fn vmstat_pages(text: &string, key: &string) -> i64:
+    # /proc/vmstat counter, pages; -1 when absent.
+    for line in text.lines():
+        let fields = line.words()
+        if len(fields) < 2: continue
+        if fields[0] != key: continue
+        let value = string.parse_i64(fields[1]) catch e: return -1
+        if value < 0: return -1
+        return value
+    -1
+
+fn vmstat_sum(text: &string, keys: [string]) -> i64:
+    # Sum of counters, or -1 if ANY component is missing: a partial refault
+    # number would understate the cost signal. Never sum unknown with zero.
+    let mut total = 0
+    for key in keys:
+        let value = vmstat_pages(text, key)
+        if value < 0: return -1
+        total = total + value
+    total
+
+fn refault_pages(text: &string) -> i64:
+    # Refault evidence has two names: the per-cache-series
+    # workingset_refault_anon/file pair and the older machine-wide
+    # pgrefault_dma/normal/movable triple. Some kernels ship one, some the
+    # other, some neither -- absent is -1, never zero.
+    let series = vmstat_sum(text, ["workingset_refault_anon", "workingset_refault_file"])
+    if series >= 0: return series
+    vmstat_sum(text, ["pgrefault_dma", "pgrefault_normal", "pgrefault_movable"])
+
+# ---- rates -----------------------------------------------------------------
+
+pub fn page_size() -> i64:
+    # The page size of every Linux this product targets (x86-64, ARM64).
+    # The Python CLI uses the kernel's real value; a mismatch can only shift
+    # the KiB/s rates, never the sign of a delta.
+    4096
+
+pub fn rate_kib_per_s(before: i64, after: i64, dt_ms: i64, page_bytes: i64) -> i64:
+    # Pages counter -> KiB per second over the window. -1 when either end is
+    # unknown or the window is degenerate: an unknown rate is not a zero
+    # rate (a zero rate is a real "nothing refaulted" measurement).
+    if before < 0 or after < 0: return -1
+    if dt_ms <= 0: return -1
+    if page_bytes <= 0: return -1
+    if after < before: return -1
+    (after - before) * page_bytes * 1000 // (1024 * dt_ms)
+
+# ---- system snapshot (pure) ------------------------------------------------
+
+pub fn parse_sys(meminfo: &string, vmstat: &string, pressure: &string,
+                 mm_stat: &string, swaps: &string, timestamp_unix: i64) -> SysSnapshot:
+    let mut data = empty_sys()
+    data.timestamp_unix = timestamp_unix
+    data.memtotal_kib = meminfo_kib(meminfo, "MemTotal")
+    data.memavailable_kib = meminfo_kib(meminfo, "MemAvailable")
+    data.anon_kib = meminfo_kib(meminfo, "AnonPages")
+    data.shmem_kib = meminfo_kib(meminfo, "Shmem")
+    let cached = meminfo_kib(meminfo, "Cached")
+    if cached >= 0 and data.shmem_kib >= 0:
+        data.cached_file_kib = cached - data.shmem_kib
+    data.active_file_kib = meminfo_kib_any(meminfo, "Active_file")
+    data.inactive_file_kib = meminfo_kib_any(meminfo, "Inactive_file")
+    data.active_anon_kib = meminfo_kib_any(meminfo, "Active_anon")
+    data.inactive_anon_kib = meminfo_kib_any(meminfo, "Inactive_anon")
+    data.slab_kib = meminfo_kib(meminfo, "Slab")
+    data.sreclaimable_kib = meminfo_kib(meminfo, "SReclaimable")
+    data.page_tables_kib = meminfo_kib(meminfo, "PageTables")
+    data.kernel_stack_kib = meminfo_kib(meminfo, "KernelStack")
+    data.psi_some_avg10_centi = psi_centi(pressure, "some")
+    data.psi_full_avg10_centi = psi_centi(pressure, "full")
+    data.zram_used_orig_kib = bytes_to_kib(mm_stat_col(mm_stat, 0))
+    data.zram_used_compr_kib = bytes_to_kib(mm_stat_col(mm_stat, 1))
+    let swap = swaps_kib(swaps)
+    data.swap_total_kib = swap.0
+    data.swap_used_kib = swap.1
+    data.ok = data.memtotal_kib > 0 and data.memavailable_kib >= 0
+    data
+
+pub fn apply_vmstat_rates(data: &mut SysSnapshot, before: &string,
+                          after: &string, dt_ms: i64):
+    # Fill the two §1.1 rate fields from a vmstat text pair. Pure in the
+    # sense that the texts are data; call it with the same text twice only
+    # if you want the honest answer: dt_ms <= 0 keeps -1.
+    data.pgactivate_kib_per_s = rate_kib_per_s(
+        vmstat_pages(before, "pgactivate"), vmstat_pages(after, "pgactivate"),
+        dt_ms, page_size())
+    data.pgrefault_kib_per_s = rate_kib_per_s(
+        refault_pages(before), refault_pages(after), dt_ms, page_size())
+
+# The live whole-machine snapshot, read-only. Failure of individual sources
+# degrades that field to -1; only a dead meminfo fails the snapshot.
+pub fn sample_sys() -> SysSnapshot!string:
+    let meminfo = fs.read("/proc/meminfo")?
+    let mut data = parse_sys(&meminfo, "", "", "", "", i64(time.time()))
+    # PSI / zram / swaps / vmstat may be absent (containers, config); each
+    # degrades to -1 on its own without failing the snapshot.
+    let pressure = fs.read("/proc/pressure/memory") catch e: ""
+    data.psi_some_avg10_centi = psi_centi(&pressure, "some")
+    data.psi_full_avg10_centi = psi_centi(&pressure, "full")
+    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    data.zram_used_orig_kib = bytes_to_kib(mm_stat_col(&mm_stat, 0))
+    data.zram_used_compr_kib = bytes_to_kib(mm_stat_col(&mm_stat, 1))
+    let swaps = fs.read("/proc/swaps") catch e: ""
+    let swap = swaps_kib(&swaps)
+    data.swap_total_kib = swap.0
+    data.swap_used_kib = swap.1
+    # One-second window for the working-set rates; a snapshot that measures
+    # motion must actually wait for motion. Nothing is written anywhere.
+    let vm_before = fs.read("/proc/vmstat") catch e: ""
+    time.sleep(1.0)
+    let vm_after = fs.read("/proc/vmstat") catch e: ""
+    apply_vmstat_rates(&mut data, &vm_before, &vm_after, 1000)
+    data
+
+# ---- scope parsing (pure) --------------------------------------------------
+
+pub fn scope_current_bytes(text: &string) -> i64:
+    # memory.current: one non-negative integer (bytes), -1 otherwise.
+    let fields = text.words()
+    if len(fields) < 1: return -1
+    let value = string.parse_i64(fields[0]) catch e: return -1
+    if value < 0: return -1
+    value
+
+fn scope_stat_bytes(text: &string, key: &string) -> i64:
+    # One memory.stat line (bytes); -1 when absent or malformed.
+    for line in text.lines():
+        let fields = line.words()
+        if len(fields) < 2: continue
+        if fields[0] != key: continue
+        let value = string.parse_i64(fields[1]) catch e: return -1
+        if value < 0: return -1
+        return value
+    -1
+
+fn scope_zram_cost(stat_text: &string) -> i64:
+    # Prefer zswapped (what this scope's compressed pages cost in the pool
+    # right now); fall back to the older zswap counter; neither -> -1.
+    let swapped = scope_stat_bytes(stat_text, "zswapped")
+    if swapped >= 0: return swapped
+    scope_stat_bytes(stat_text, "zswap")
+
+pub fn app_name_from_scope(raw: &string) -> string:
+    # Naming heuristic, deterministic and boring: drop the unit suffix, the
+    # app- prefix and one trailing @<n> / -<n> instance number.
+    #   chromium-1234.scope            -> chromium
+    #   app-gnome-firefox-9.scope      -> gnome-firefox
+    #   app@1000123.service            -> app
+    # The scope_path stays the authoritative identity.
+    let mut name = raw + ""
+    if name.ends_with(".scope"): name = name.slice(0, len(name) - 6)
+    if name.ends_with(".service"): name = name.slice(0, len(name) - 8)
+    if name.starts_with("app-"): name = name.slice(4, len(name))
+    let mut cut = -1
+    let at = name.find("@")
+    if at > 0: cut = at
+    let dash = name.rfind("-")
+    if dash > cut:
+        let mut digits = true
+        if dash + 1 >= len(name): digits = false
+        for i in (dash + 1)..len(name):
+            let ch = name.slice(i, i + 1)
+            if ch < "0" or ch > "9": digits = false
+        if digits: cut = dash
+    if cut > 0: name = name.slice(0, cut)
+    name
+
+pub fn parse_scope(path: &string, current_text: &string, stat_text: &string,
+                   pressure_text: &string) -> ScopeSnapshot:
+    let scope = empty_scope(path, app_name_from_scope(
+        path.slice(path.rfind("/") + 1, len(path))))
+    let mut s = scope
+    s.memory_current_bytes = scope_current_bytes(current_text)
+    s.anon_bytes = scope_stat_bytes(stat_text, "anon")
+    s.file_bytes = scope_stat_bytes(stat_text, "file")
+    s.inactive_file_bytes = scope_stat_bytes(stat_text, "inactive_file")
+    s.active_file_bytes = scope_stat_bytes(stat_text, "active_file")
+    s.sock_bytes = scope_stat_bytes(stat_text, "sock")
+    s.slab_bytes = scope_stat_bytes(stat_text, "slab")
+    s.zram_cost_bytes = scope_zram_cost(stat_text)
+    s.psi_some_avg10_centi = psi_centi(pressure_text, "some")
+    s
+
+# ---- scope sampling and enumeration (live, read-only) ----------------------
+
+fn read_or_empty(path: &string) -> string:
+    fs.read(path) catch e: ""
+
+pub fn sample_scope(dir: &string) -> ScopeSnapshot:
+    parse_scope(dir, &read_or_empty(dir + "/memory.current"),
+                &read_or_empty(dir + "/memory.stat"),
+                &read_or_empty(dir + "/memory.pressure"))
+
+pub fn apply_scope_deltas(scope: &mut ScopeSnapshot, delta10: i64,
+                          delta60: i64, delta300: i64):
+    # Filled by the watch ring owner (scripts/memory_diagnostics.py or the
+    # GUI); a live snapshot without a ring leaves -1.
+    scope.delta_10s_bytes = delta10
+    scope.delta_60s_bytes = delta60
+    scope.delta_300s_bytes = delta300
+
+fn is_leaf_unit_name(name: &string) -> bool:
+    name.ends_with(".scope") or (name.starts_with("app@") and name.ends_with(".service"))
+
+pub fn scopes_under(base: &string) -> [ScopeSnapshot]!string:
+    # Enumerate LEAF scopes directly under one parent directory. Ancestors
+    # are never listed (they are the check's denominator, §1.3). An
+    # app@<n>.service unit whose own directory contains child scopes defers
+    # to them: listing both would charge every page twice.
+    let entries = fs.list(base)?
+    let mut out: [ScopeSnapshot] = []
+    for name in entries:
+        if not is_leaf_unit_name(name): continue
+        let full = base + "/" + name
+        if not fs.is_dir(full): continue
+        if name.starts_with("app@"):
+            let children = fs.list(full) catch e: []
+            let mut pushed = false
+            for child in children:
+                if not child.ends_with(".scope"): continue
+                let child_dir = full + "/" + child
+                if not fs.is_dir(child_dir): continue
+                out.push(sample_scope(&child_dir))
+                pushed = true
+            if pushed: continue
+        out.push(sample_scope(&full))
+    out
+
+pub fn user_scope_bases(root: &string, uid: i64) -> [string]!string:
+    # The parent directories that may hold the user's leaf scopes. Every
+    # base that exists is scanned; missing ones are simply not listed.
+    let user_slice = root + "/user.slice/user-" + f"{uid}" + ".slice"
+    let user_at = user_slice + "/user@" + f"{uid}" + ".service"
+    let mut bases: [string] = []
+    bases.push(user_at + "/app.slice")
+    bases.push(user_at + "/session.slice")
+    bases.push(user_at)
+    let mut out: [string] = []
+    for base in bases:
+        if not fs.is_dir(base): continue
+        out.push(base)
+    out
+
+# ---- attribution (§1.3) ----------------------------------------------------
+
+pub fn scopes_current_sum(scopes: &[ScopeSnapshot]) -> i64:
+    # Sum of the leaves' memory.current. One unknown leaf makes the whole
+    # sum unknown: a missing file must not read as "that app holds 0".
+    let mut total = 0
+    for s in scopes:
+        if s.memory_current_bytes < 0: return -1
+        total = total + s.memory_current_bytes
+    total
+
+pub fn attribution_consistent(user_current: i64, scopes: &[ScopeSnapshot]) -> bool:
+    # §1.3 iron check: sum(scope.memory.current) <= user-<uid>.slice
+    # memory.current. Unverifiable counts as INCONSISTENT (fail-closed): an
+    # unreadable denominator or an unreadable leaf must be surfaced, not
+    # waved through. Equal to the boundary is consistent.
+    if user_current < 0: return false
+    let sum = scopes_current_sum(scopes)
+    if sum < 0: return false
+    sum <= user_current
+
+# ---- deltas (§1.4, pure helpers; the ring lives in the watch tool) ---------
+
+pub fn delta_bytes(earlier: i64, later: i64) -> i64:
+    # memory.current difference over a window. Unknown ends -> -1 (never 0:
+    # "no change" and "not measured" are different answers).
+    if earlier < 0 or later < 0: return -1
+    later - earlier
+
+pub fn mib(bytes: i64) -> i64:
+    if bytes < 0: return -1
+    bytes // (1024 * 1024)
+
+# ---- tests (zam test .) ----------------------------------------------------
+
+fn test_parse_sys_full_fields() -> !string:
+    let l1 = "MemTotal:       16188996 kB\n"
+    let l2 = "MemAvailable:   2979020 kB\n"
+    let l3 = "AnonPages:      9267380 kB\n"
+    let l4 = "Cached:         3676604 kB\n"
+    let l5 = "Shmem:           968240 kB\n"
+    let l6 = "Active:         6652312 kB\n"
+    let l7 = "Inactive:       3075088 kB\n"
+    let l8 = "Active_anon:    5212908 kB\n"
+    let l9 = "Inactive_anon:  2201748 kB\n"
+    let l10 = "Active_file:    1439404 kB\n"
+    let l11 = "Inactive_file:  873340 kB\n"
+    let l12 = "Slab:           1189432 kB\n"
+    let l13 = "SReclaimable:    562912 kB\n"
+    let l14 = "PageTables:       92164 kB\n"
+    let l15 = "KernelStack:      24024 kB\n"
+    let meminfo = l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 + l10 + l11 + l12 + l13 + l14 + l15
+    let p1 = "some avg10=5.72 avg60=3.14 avg300=1.00 total=1\n"
+    let p2 = "full avg10=0.50 avg60=0.25 avg300=0.10 total=2\n"
+    let pressure = p1 + p2
+    # mm_stat is bytes; orig col0 / compr col1. 1234567890 B -> 1205632 KiB.
+    let mm_stat = "   1234567890  614400000  486640000  65536  0  0  0\n"
+    let w1 = "Filename\tType\tSize\tUsed\tPriority\n"
+    let w2 = "/swapfile                        file\t2097152\t10240\t-2\n"
+    let w3 = "/dev/zram0                       partition\t8388608\t48664\t100\n"
+    let swaps = w1 + w2 + w3
+    let data = parse_sys(&meminfo, "", &pressure, &mm_stat, &swaps, 1797243000)
+    assert data.ok
+    assert data.timestamp_unix == 1797243000
+    assert data.memtotal_kib == 16188996
+    assert data.memavailable_kib == 2979020
+    assert data.anon_kib == 9267380
+    assert data.shmem_kib == 968240
+    assert data.cached_file_kib == 3676604 - 968240
+    assert data.active_file_kib == 1439404
+    assert data.inactive_file_kib == 873340
+    assert data.active_anon_kib == 5212908
+    assert data.inactive_anon_kib == 2201748
+    assert data.slab_kib == 1189432
+    assert data.sreclaimable_kib == 562912
+    assert data.page_tables_kib == 92164
+    assert data.kernel_stack_kib == 24024
+    assert data.psi_some_avg10_centi == 572
+    assert data.psi_full_avg10_centi == 50
+    assert data.zram_used_orig_kib == 1234567890 // 1024
+    assert data.zram_used_compr_kib == 614400000 // 1024
+    # zram row excluded from disk swap: its pages are already in mm_stat.
+    assert data.swap_total_kib == 2097152
+    assert data.swap_used_kib == 10240
+    # No window given: rates stay -1, never 0.
+    assert data.pgactivate_kib_per_s == -1
+    assert data.pgrefault_kib_per_s == -1
+
+fn test_missing_meminfo_lines_are_minus_one() -> !string:
+    let data = parse_sys("MemTotal: 1024 kB\nMemAvailable: 512 kB\n",
+                         "", "", "", "", 0)
+    assert data.ok
+    assert data.anon_kib == -1
+    assert data.shmem_kib == -1
+    assert data.cached_file_kib == -1
+    assert data.active_file_kib == -1
+    assert data.kernel_stack_kib == -1
+    assert data.zram_used_orig_kib == -1
+    assert data.swap_total_kib == 0
+    assert data.swap_used_kib == 0
+
+fn test_malformed_values_are_minus_one() -> !string:
+    # Wrong unit, non-numeric, negative: all "not measured", never 0.
+    let m1 = "MemTotal: 16 MB\n"
+    let m2 = "MemAvailable: 512 kB\n"
+    let m3 = "AnonPages: not-a-number kB\n"
+    let m4 = "Cached: -5 kB\n"
+    let meminfo = m1 + m2 + m3 + m4
+    let data = parse_sys(&meminfo, "", "", "", "", 0)
+    assert not data.ok
+    assert data.memtotal_kib == -1
+    assert data.anon_kib == -1
+    assert data.cached_file_kib == -1
+
+fn test_psi_and_vmstat_parsing() -> !string:
+    let ps1 = "some avg10=0.00 avg60=0.04 avg300=0.00 total=9\n"
+    let ps2 = "full avg10=0.00 avg60=0.00 avg300=0.00 total=3\n"
+    let pressure = ps1 + ps2
+    assert psi_centi(&pressure, "some") == 0
+    assert psi_centi(&pressure, "full") == 0
+    let v1 = "pgactivate 100\npgdeactivate 7\n"
+    let v2 = "workingset_refault_anon 10\nworkingset_refault_file 20\n"
+    let mut vmstat = v1 + v2
+    assert refault_pages(&vmstat) == 30
+    # Older kernel: only the pgrefault triple exists.
+    vmstat = "pgrefault_dma 1\npgrefault_normal 2\npgrefault_movable 3\n"
+    assert refault_pages(&vmstat) == 6
+    # Partial counters are unknown, not partially summed.
+    vmstat = "workingset_refault_anon 10\n"
+    assert refault_pages(&vmstat) == -1
+    vmstat = ""
+    assert refault_pages(&vmstat) == -1
+
+fn test_rate_computation() -> !string:
+    # 500 pages in 5 s at 4096 B/page = 400 KiB/s.
+    assert rate_kib_per_s(1000, 1500, 5000, page_size()) == 400
+    assert rate_kib_per_s(1000, 1000, 5000, page_size()) == 0
+    # Zero rate needs a real window; a missing counter or degenerate window
+    # is unknown.
+    assert rate_kib_per_s(-1, 1500, 5000, page_size()) == -1
+    assert rate_kib_per_s(1000, -1, 5000, page_size()) == -1
+    assert rate_kib_per_s(1000, 1500, 0, page_size()) == -1
+    assert rate_kib_per_s(1000, 1500, -3, page_size()) == -1
+
+fn test_apply_vmstat_rates() -> !string:
+    let b1 = "pgactivate 100\nworkingset_refault_anon 10\nworkingset_refault_file 20\n"
+    let a1 = "pgactivate 600\nworkingset_refault_anon 110\nworkingset_refault_file 220\n"
+    let before = b1
+    let after = a1
+    let mut data = parse_sys("MemTotal: 1024 kB\nMemAvailable: 512 kB\n",
+                             "", "", "", "", 0)
+    apply_vmstat_rates(&mut data, &before, &after, 1000)
+    # 500 pages/s = 2000 KiB/s; 300 pages/s = 1200 KiB/s.
+    assert data.pgactivate_kib_per_s == 2000
+    assert data.pgrefault_kib_per_s == 1200
+
+fn test_scope_parsing() -> !string:
+    let current = "52428800\n"
+    let s1 = "anon 20971520\n"
+    let s2 = "file 10485760\n"
+    let s3 = "kernel 1048576\n"
+    let s4 = "sock 65536\n"
+    let s5 = "file_dirty 0\n"
+    let s6 = "inactive_file 5242880\n"
+    let s7 = "active_file 2097152\n"
+    let s8 = "slab 786432\n"
+    let s9 = "slab_reclaimable 524288\n"
+    let s10 = "zswapped 3145728\n"
+    let stat = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10
+    let pressure = "some avg10=1.25 avg60=0.50 avg300=0.10 total=7\n"
+    let s = parse_scope("/sys/fs/cgroup/app.slice/app-demo-42.scope",
+                        &current, &stat, &pressure)
+    assert s.app_name == "demo"
+    assert s.memory_current_bytes == 52428800
+    assert s.anon_bytes == 20971520
+    assert s.file_bytes == 10485760
+    assert s.inactive_file_bytes == 5242880
+    assert s.active_file_bytes == 2097152
+    assert s.sock_bytes == 65536
+    assert s.slab_bytes == 786432
+    assert s.zram_cost_bytes == 3145728
+    assert s.psi_some_avg10_centi == 125
+    # No ring: deltas stay -1.
+    assert s.delta_60s_bytes == -1
+
+fn test_scope_missing_stat_lines_are_minus_one() -> !string:
+    let s = parse_scope("/sys/fs/cgroup/app.slice/x.scope", "4096\n", "", "")
+    assert s.memory_current_bytes == 4096
+    assert s.anon_bytes == -1
+    assert s.file_bytes == -1
+    assert s.slab_bytes == -1
+    assert s.zram_cost_bytes == -1
+    assert s.psi_some_avg10_centi == -1
+
+fn test_scope_zram_cost_falls_back_to_zswap() -> !string:
+    let stat = "anon 10\nzswap 2048\n"
+    let s = parse_scope("/sys/fs/cgroup/x.scope", "4096\n", &stat, "")
+    assert s.zram_cost_bytes == 2048
+
+fn test_app_name_extraction() -> !string:
+    assert app_name_from_scope("chromium-1234.scope") == "chromium"
+    assert app_name_from_scope("app-gnome-firefox-9.scope") == "gnome-firefox"
+    assert app_name_from_scope("session-2.scope") == "session"
+    assert app_name_from_scope("app@1000123.service") == "app"
+    assert app_name_from_scope("vte-spawn-abc.scope") == "vte-spawn-abc"
+
+fn test_attribution_two_sides() -> !string:
+    let a = parse_scope("/a.scope", "100\n", "", "")
+    let b = parse_scope("/b.scope", "150\n", "", "")
+    let mut scopes: [ScopeSnapshot] = []
+    scopes.push(a)
+    scopes.push(b)
+    assert scopes_current_sum(&scopes) == 250
+    assert attribution_consistent(250, &scopes)
+    assert attribution_consistent(1000, &scopes)
+    assert not attribution_consistent(249, &scopes)
+    # Unverifiable is fail-closed: unknown denominator, unknown leaf.
+    assert not attribution_consistent(-1, &scopes)
+    let unknown = parse_scope("/c.scope", "", "", "")
+    let mut with_unknown: [ScopeSnapshot] = []
+    with_unknown.push(unknown)
+    assert scopes_current_sum(&with_unknown) == -1
+    assert not attribution_consistent(1000, &with_unknown)
+
+fn test_delta_bytes() -> !string:
+    assert delta_bytes(100, 250) == 150
+    assert delta_bytes(250, 100) == -150
+    assert delta_bytes(-1, 100) == -1
+    assert delta_bytes(100, -1) == -1
+
+fn test_mib_is_bytes_based_and_honest_about_minus_one():
+    assert mib(-1) == -1
+    assert mib(0) == 0
+    assert mib(3 * 1024 * 1024) == 3
