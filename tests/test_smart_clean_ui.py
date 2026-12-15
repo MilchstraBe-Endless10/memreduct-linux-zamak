@@ -30,12 +30,22 @@ SMART_ZM = ROOT / "src" / "smart_clean_ui.zm"
 MAIN_ZM = ROOT / "src" / "main.zm"
 DIAG_ZM = ROOT / "src" / "diagnostics.zm"
 
-# The full stop-name set of the executor (native/balance_policy.c,
-# mr_pol_stop_name). The .zm mapping must cover every one of them.
+# The stop-name sets the mapping must cover: the policy layer
+# (native/balance_policy.c mr_pol_stop_name) and the executor layer
+# (native/balance_reclaim.c mr_bal_stop_name, R8 appended values). The .zm
+# mapping is by NAME, never by number, so both sets live here.
 EXECUTOR_STOP_NAMES = [
     "none", "target_met", "refault", "pressure_worse", "telemetry_missing",
     "cancelled", "cooldown", "no_trigger", "budget_spent", "no_target",
     "pressure_baseline", "pressure_peak", "swapping", "no_gain",
+]
+
+# R8 appended executor names (Agent A, append-only ABI): the fail-closed
+# measurement state and the three EAGAIN states that replace the folded
+# "no cold pages" report.
+R8_EXECUTOR_STOP_NAMES = [
+    "measurement_unavailable", "eagain_ask_unmet",
+    "eagain_partial_reclaimed", "eagain_unverifiable",
 ]
 
 
@@ -109,9 +119,16 @@ class TestStopReasonMapping(unittest.TestCase):
 
     def test_mapping_covers_every_executor_stop_name(self):
         source = SMART_ZM.read_text()
-        for name in EXECUTOR_STOP_NAMES:
+        for name in EXECUTOR_STOP_NAMES + R8_EXECUTOR_STOP_NAMES:
             self.assertIn(f'if name == "{name}"', source,
                           f"stop_reason_text misses the executor stop '{name}'")
+
+    def test_unknown_stop_name_has_an_explicit_fallback(self):
+        # R8: a stop name the UI does not know yet must render as
+        # "unknown stop reason" + the raw name, never silence.
+        source = SMART_ZM.read_text()
+        self.assertIn("Unknown stop reason", source)
+        self.assertIn("未知停止原因", source)
 
     def test_mapping_source_names_the_authoritative_switch(self):
         source = SMART_ZM.read_text()
@@ -138,17 +155,38 @@ class TestMainWindowWiring(unittest.TestCase):
 
     def test_clean_button_targets_enter_the_smart_flow(self):
         # Targets 19 and 20 (the big canvas button and its arrow) both call
-        # smart_open; flow_open stays for the menu paths.
+        # smart_open; the retired four-step flow panel is fully gone (R8
+        # dead-code removal, call-chain-audited).
         block = self.source.split("elif target == 20.0:")[1].split("elif target == 960.0:")[0]
         self.assertIn("smart_open(s)", block)
         self.assertNotIn("flow_open(s)", block)
         block19 = self.source.split("elif target == 19.0:")[1].split("elif target == 960.0:")[0]
         self.assertIn("smart_open(s)", block19)
 
+    def test_retired_flow_panel_is_dead_code_free(self):
+        # R8: flow_open had no callers after R7. The panel, its step machine
+        # and its rect functions are removed; what survives is the risk
+        # evidence read (flow_refresh_risk), reused by the confirmation page.
+        for gone in ["fn flow_open(", "fn flow_execute(",
+                     "fn flow_advance_to_scope(", "fn draw_flow_panel("]:
+            self.assertNotIn(gone, self.source)
+        self.assertNotIn("flow_view", self.source)
+        self.assertNotIn("flow_step", self.source)
+        # ui_geometry, comments stripped (the retirement note may name the
+        # removed functions in prose; the CODE may not).
+        geometry_code = "\n".join(
+            l for l in (ROOT / "src" / "ui_geometry.zm").read_text().splitlines()
+            if not l.strip().startswith("#"))
+        for gone in ["flow_primary_rect", "flow_close_rect"]:
+            self.assertNotIn(gone, geometry_code)
+        # Still alive, still used.
+        self.assertIn("fn flow_refresh_risk(s: &mut MainWindow):", self.source)
+        self.assertIn("flow_row_y", geometry_code)
+
     def test_execution_reuses_the_existing_authorized_path(self):
-        # The smart execution start mirrors flow_execute's enrollment: same
-        # refresh, eligible-only enrollment, action-record bracket. No new
-        # privilege surface, no second write path.
+        # The smart execution start mirrors the retired flow_execute's
+        # enrollment: same refresh, eligible-only enrollment, action-record
+        # bracket. No new privilege surface, no second write path.
         for call in ["bal_refresh(s)", "bal_rescan(s)",
                      "mr_bal_bridge_policy_enroll_clear()",
                      "mr_bal_bridge_scope_refresh(i) == 1",
@@ -161,8 +199,12 @@ class TestMainWindowWiring(unittest.TestCase):
                      "mr_bal_bridge_policy_continue()",
                      "mr_bal_bridge_policy_finish()"]:
             self.assertIn(call, self.source)
-        # The gates and the four-step flow are untouched.
-        self.assertIn("fn flow_execute(s: &mut MainWindow):", self.source)
+        # The confirmation page reuses the flow's risk evidence read, and the
+        # gates are untouched.
+        confirm_block = self.source.split("fn smart_confirm_start(")[1].split("fn smart_confirm_execute(")[0]
+        self.assertIn("flow_refresh_risk(s)", confirm_block)
+        self.assertNotIn("policy_enroll", confirm_block)
+        self.assertNotIn("policy_run_batch", confirm_block)
         self.assertIn("fn flow_refresh_risk(s: &mut MainWindow):", self.source)
 
     def test_gui_thread_never_sleeps_on_the_smart_path(self):
@@ -176,6 +218,31 @@ class TestMainWindowWiring(unittest.TestCase):
         self.assertIn("PHASE_DECLINED", block)
         self.assertNotIn("policy_run_batch", block)
         self.assertNotIn("policy_enroll", block)
+
+    def test_confirm_page_enrolls_and_executes_nothing(self):
+        # R8: the plan being "worth it" is not enough — the user confirms the
+        # scope first (PHASE_CONFIRM), and nothing is enrolled/executed until
+        # smart_confirm_execute passes the same risk gate.
+        source = self.source
+        self.assertIn("PHASE_CONFIRM", source)
+        start_block = source.split("fn smart_confirm_start(")[1].split("fn smart_execute_cancel(")[0]
+        self.assertNotIn("policy_enroll", start_block)
+        self.assertNotIn("policy_run_batch", start_block)
+        exec_block = source.split("fn smart_confirm_execute(")[1].split("fn smart_confirm_cancel(")[0]
+        self.assertIn("flow_risk_ok", exec_block)
+        self.assertIn("smart_execute_start(s)", exec_block)
+
+    def test_executing_page_cancel_stops_further_batches(self):
+        # R8: the executing page has a Cancel button; the current batch
+        # finishes, no further batch is issued, and the record honestly says
+        # "cancelled" instead of the last batch's policy stop.
+        source = self.source
+        cancel_fn = source.split("fn smart_execute_cancel(")[1].split("fn smart_decline(")[0]
+        self.assertIn("smart_cancel_requested = true", cancel_fn)
+        step_block = source.split("fn smart_execute_step(")[1].split("fn smart_finish_run(")[0]
+        self.assertIn("smart_cancel_requested", step_block)
+        finish_block = source.split("fn smart_finish_run(")[1].split("fn smart_open_result(")[0]
+        self.assertIn('s.smart_stop = "cancelled"', finish_block)
 
     def test_mock_source_only_in_test_mode(self):
         # The CI fixture may only feed the panel when test_mode is on: the
@@ -264,6 +331,119 @@ class TestDiagnosticsBinding(unittest.TestCase):
         self.assertIn("planner.plan(", source)
         self.assertNotIn("worth_cleaning =", source.replace(
             source[source.find("s.smart_plan.worth_cleaning"):source.find("s.smart_plan.worth_cleaning")], ""))
+
+
+class TestAdvancedWorkingsetEntry(unittest.TestCase):
+    """R8: the smart panel's advanced (working-set PAGEOUT) entry."""
+
+    def setUp(self):
+        self.source = MAIN_ZM.read_text()
+
+    def test_entry_is_wired_with_its_own_target(self):
+        # Entry line drawn on the terminal pages, target 962, sub-page with
+        # back (963) and pick-a-process (964).
+        self.assertIn("fn smart_adv_entry_visible(s: &MainWindow) -> bool:", self.source)
+        self.assertIn("fn smart_adv_entry_rect(panel: &ui.Rect) -> ui.Rect:", self.source)
+        self.assertIn("fn draw_smart_adv_page(", self.source)
+        for target in ["elif target == 962.0:", "elif target == 963.0:",
+                       "elif target == 964.0:"]:
+            self.assertIn(target, self.source)
+
+    def test_disabled_build_gets_an_honest_page_not_a_dead_button(self):
+        # mr_wsbr_enabled()==0 (default production profile): the page says
+        # the build does not include the feature and how it ships; the entry
+        # itself stays reachable (no grey-dead button).
+        adv_block = self.source.split("fn draw_smart_adv_page(")[1].split("fn smart_draw_advanced(")[0]
+        self.assertIn("mr_wsbr_enabled()", adv_block)
+        self.assertIn("此构建未启用高级工作集回收", adv_block)
+        self.assertIn("m1-opt-in-candidate", adv_block)
+
+    def test_page_labels_scope_risk_and_authorization(self):
+        adv_block = self.source.split("fn draw_smart_adv_page(")[1].split("fn smart_draw_advanced(")[0]
+        self.assertIn("MADV_PAGEOUT", adv_block)
+        self.assertIn("pkexec", adv_block)
+        self.assertIn("Polkit", adv_block)
+        self.assertIn("ZRAM", adv_block)
+
+    def test_picker_hands_off_to_the_existing_xproc_flow(self):
+        # The advanced entry reuses the cross-process picker and its whole
+        # confirm/run/cancel/result chain; nothing is duplicated.
+        block = self.source.split("fn smart_adv_open_picker(")[1].split("fn smart_phase_title(")[0]
+        self.assertIn("xproc_scan(s)", block)
+        self.assertIn("choose_xproc_mode(s, 2)", block)
+        self.assertIn("xproc_workingset_available(s)", block)
+        # The handoff must not enroll or execute anything itself.
+        self.assertNotIn("policy_enroll", block)
+        self.assertNotIn("mr_wsbr_snapshot_start", block)
+
+    def test_wsbr_ffi_contract_functions_are_called_by_the_chain(self):
+        # B's contract: the bridge calls the wsbr FFI; the GUI must not
+        # re-implement any of it.
+        for fn in ["mr_wsbr_enabled()", "mr_wsbr_preflight()",
+                   "mr_wsbr_snapshot_select(", "mr_wsbr_snapshot_start(",
+                   "mr_wsbr_poll()", "mr_wsbr_cancel()"]:
+            self.assertIn(fn, self.source)
+
+
+class TestResultPageFourNumbers(unittest.TestCase):
+    """R8: requested / advised / accepted / settled are four numbers."""
+
+    def setUp(self):
+        self.source = MAIN_ZM.read_text()
+
+    def test_wsbr_result_page_shows_four_separate_numbers(self):
+        # B's reply contract (workingset_helper.h): requested (clamped ask
+        # echoed back), advised (handed to MADV_PAGEOUT), accepted (what the
+        # syscall reported) — three different numbers, plus the settled
+        # MemAvailable pair. Never merged into one "released" figure.
+        wsbr_block = self.source.split("# Q18-F workingset result page. R8 contract:")[1].split("elif s.xproc_mode_choice == 0:")[0]
+        self.assertIn("mr_wsbr_result_requested_bytes()", self.source)
+        self.assertIn("mr_wsbr_result_advised_bytes()", self.source)
+        self.assertIn("mr_wsbr_result_accepted_bytes()", self.source)
+        # The page reads the three stored numbers (filled in xproc_finish).
+        self.assertIn("s.xproc_advised_bytes", wsbr_block)
+        self.assertIn("s.xproc_after_wsbr_accepted", wsbr_block)
+        self.assertIn("Requested", wsbr_block)
+        self.assertIn("Advised", wsbr_block)
+        self.assertIn("Accepted", wsbr_block)
+        self.assertIn("Settled", wsbr_block)
+        # The old merged line ("Helper advised: X of Y") is gone.
+        self.assertNotIn("Helper advised", wsbr_block)
+
+    def test_wsbr_requested_comes_from_the_helper_echo(self):
+        # R8 fix: the requested number is the helper's own echo, not the
+        # candidate's private-resident estimate.
+        self.assertNotIn("s.xproc_requested_bytes = s.xproc_target_bytes", self.source)
+        finish_block = self.source.split("fn xproc_finish(")[1].split("fn xproc_start_selected(")[0]
+        self.assertIn("s.xproc_requested_bytes = mr_wsbr_result_requested_bytes()", finish_block)
+
+    def test_smart_result_page_keeps_requested_accepted_settled_apart(self):
+        result_code = "\n".join(
+            l for l in self.source.split("fn smart_draw_result(")[1].split("fn smart_draw_advanced(")[0].splitlines()
+            if not l.strip().startswith("#"))
+        self.assertIn("Requested", result_code)
+        self.assertIn("accepted", result_code)
+        self.assertIn("Settled", result_code)
+        # No "released" wording anywhere on the result page.
+        self.assertNotIn("released", result_code.lower())
+
+
+class TestProductionResponsiveness(unittest.TestCase):
+    """R8: the GUI stays responsive; cancel reaches the helper."""
+
+    def test_smart_flow_runs_on_the_tick_not_a_tight_loop(self):
+        source = MAIN_ZM.read_text()
+        self.assertIn("elif s.smart_phase == smart_clean_ui.PHASE_EXECUTING: smart_execute_step(s)", source)
+        self.assertNotIn("time.sleep", source)
+
+    def test_wsbr_poll_and_cancel_stay_on_the_existing_paths(self):
+        # The advanced recycle's poll loop is the existing GLib-timeout tick
+        # (app.every), and cancel goes straight to mr_wsbr_cancel.
+        source = MAIN_ZM.read_text()
+        self.assertIn("app.every(1000, tick)", source)
+        self.assertIn("mr_wsbr_poll()", source)
+        cancel_block = source.split("fn xproc_request_cancel(")[1].split("fn clean_progress_status(")[0]
+        self.assertIn("mr_wsbr_cancel()", cancel_block)
 
 
 if __name__ == "__main__":
