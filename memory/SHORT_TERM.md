@@ -260,3 +260,17 @@
   入口）。worktree：/tmp/mrl-r8-{adaptive,workset,calib,ui}，基线 fb4d63e。
   杂项判定：docs/index.html=zam API 文档产物、nb.log=误目录残渣，均保留不提交。
   A 拥有 native/balance_* 修改权（本轮特例）；C 不得碰 native；先 A+B。
+- **R8 A/B 交付，C/D 运行中**：A @20032ab（feat/r8-adaptive-reclaim）六项全修：
+  probe_bytes 解耦（0=兼容=batch_min，>min=bad_request）、A2 先 size 后累计
+  （虚报≤batch_min-1 修复）、A3 写前后计数器不可读零写停止+枚举 11、A4
+  batch_ceiling（缩批下调上限，探测推导 min(next,ceiling)，回归"高产出+PSI 升"
+  最终批 1MiB）、A5 EAGAIN 三态枚举 12-14+eagain_observed_delta_bytes、A6
+  min-yield 占位保留（11 有效轮 <40% 出现 0 次，最低 57.47%）。定标：4-16MiB
+  零整批拒、8MiB 有部分接受样本→建议 C 显式 8MiB 起步。991 discover OK、
+  zam 179/0。docs/R8-EXECUTOR-FIXES.md。协调者复核 A2/A4 通过。
+  B @40cf72e（feat/r8-workingset-reclaim）：R8-RECLAIM-MAP 七资源地图、
+  process_madvise 链路 EPERM 实证（CAP_SYS_NICE 必需）、M1 opt-in candidate
+  profile gate 反汇编实证、ZRAM 拒绝门 MR_CAP_BN_ZRAM_HIGH_WATER(1<<5)/
+  DISK_SWAP_NEAR_FULL(1<<6) 只拒匿名预算、端到端 PAGEOUT 99344→1040KiB 校验和
+  一致。换出 33.9GiB 磁盘+6.5GiB zram=过去回执永不计入可释放。
+  C（r8-calib，定标筛选→8 配对）与 D（r8-ui，merge B 分支）运行中。
