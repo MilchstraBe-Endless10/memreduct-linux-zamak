@@ -142,11 +142,14 @@ class ReclaimTest(unittest.TestCase):
         out = self.run_harness("accept", budget=32 * MIB)
         self.assertRegex(out["last_write"], r"^33554432 swappiness=0$")
 
-    def test_eagain_is_no_cold_pages_and_stops_the_loop(self):
+    def test_eagain_is_ask_unmet_and_stops_the_loop(self):
+        # R8 A5: EAGAIN is "ask not met", reported under its own name now
+        # (readable counters, nothing moved); the stop-and-never-retry
+        # policy is unchanged.
         self.install_scope()
         out = self.run_harness("eagain", budget=256 * MIB, batch=32 * MIB, max_batches=8)
         self.assertEqual(out["status"], "stopped")
-        self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["stop"], "eagain_ask_unmet")
         self.assertEqual(out["attempted"], "1", "EAGAIN must stop the loop, not be retried")
         self.assertEqual(out["accepted"], "0")
         self.assertEqual(out["error_code"], str(errno.EAGAIN))
