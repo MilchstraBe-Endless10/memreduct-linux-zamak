@@ -253,3 +253,18 @@
   （根因：native 探测批=batch_min=32MiB 偏大，常落 no_cold_pages 整批拒；
   C 模拟 8MiB 小批起步）。探测批与 batch_min 解耦列为 R8 议题（coordinator-only
   native 契约变更，需 Owner 批准）。30s 保持仍不超噪声。docs/R7-RETEST-NATIVE.md。
+- **R8 Agent A 执行器修复完成（feat/r8-adaptive-reclaim@67c0fc0，已推送）**：
+  六项缺陷 A1-A5 修复 + A6 裁定。A1 probe_bytes 追加（0=兼容=batch_min，>min=bad_request）；
+  A2 requested_bytes 先算实际 size 再累计（旧代码最后一批虚报 ≤batch_min-1）；
+  A3 遥测 fail-closed（写前 file/refault 不可读→零写停止；写后不可读或累计 refault 回退→
+  停止下一请求；枚举 11 measurement_unavailable；R7"保守行继续跑"被有意收紧）；
+  A4 batch_ceiling（局部 PSI 缩批下调上限，探测推导 min(next,ceiling) 永不覆盖压力限制）；
+  A5 EAGAIN 三态（12 ask_unmet/13 partial_reclaimed(≥1页 delta)/14 unverifiable）+ 结果字段
+  eagain_observed_delta_bytes，strategy A 与 adaptive 双循环，stop-不重试策略不变；
+  A6 裁定=min-yield 翻倍占位保留（定标 11 有效轮 <40% 出现 0 次，最低 57.47%）。
+  真机定标（scripts/r8_probe_calibration.py，自建 d8-probe cgroup，4/8/16/32MiB ×3）：
+  探测整批拒绝 0/11（对照 R7 复测 5/8），4-16MiB 均够学习信号，建议 C 以 8MiB 起步；
+  1 轮填充未落地被 PSI 门正确拒绝（无效数据如实标注）。测试：test_r7_exec_guards 31 OK
+  （新增 13 回归）；test_r7_planner+exec_guards+balance_exec 全绿；discover 991 OK；
+  zam check OK、zam test 179/0、zam-build OK。EAGAIN 期望变更同步 3 个既有测试文件。
+  交付报告 docs/R8-EXECUTOR-FIXES.md。D 线契约：追加字段/枚举见该文档"给 D"节。
