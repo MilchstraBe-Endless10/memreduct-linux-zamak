@@ -273,15 +273,21 @@ static int parse_u64_file(const char *text, uint64_t *out)
     return 1;
 }
 
-/* mm_stat line: orig compr mem_used mem_limit mem_used_max ... (bytes). */
+/* mm_stat line: orig compr mem_used mem_limit mem_used_max ... (bytes). The
+ * R8 high-water gate needs column 5 (mem_used_max); columns 6+ (same_pages,
+ * pages_compacted, huge_pages) are ignored. */
 static void parse_mm_stat(const char *line, struct mr_cap_ledger *out)
 {
-    unsigned long long orig = 0, compr = 0, used = 0, limit = 0;
-    if (sscanf(line, "%llu %llu %llu %llu",
-               &orig, &compr, &used, &limit) >= 3) {
+    unsigned long long orig = 0, compr = 0, used = 0, limit = 0, max_used = 0;
+    int fields = sscanf(line, "%llu %llu %llu %llu %llu",
+                        &orig, &compr, &used, &limit, &max_used);
+    if (fields >= 3) {
         out->zram_orig_data = (uint64_t)orig;
         out->zram_compr_data = (uint64_t)compr;
         out->zram_mem_used = (uint64_t)used;
+    }
+    if (fields >= 5) {
+        out->zram_max_used = (uint64_t)max_used;
     }
 }
 
@@ -434,6 +440,7 @@ void mr_cap_config_default(struct mr_cap_config *cfg)
     cfg->psi_throttle_centi = 800u;         /* 8%: ADR-0009 guard threshold */
     cfg->avail_floor_bytes = 512ull * 1024ull * 1024ull;
     cfg->zram_slots_gate_centi = 9950u;     /* 99.5% of zram slots in use */
+    cfg->zram_high_water_gate_centi = 9000u; /* 90% mm_stat mem_used_max/disksize */
     cfg->file_cold_fraction_centi = 6000u;  /* 60% of cold file estimate */
     cfg->slab_reclaim_fraction_centi = 5000u;
     cfg->anon_cold_fraction_centi = 2500u;  /* only a quarter of Inact(anon) */
@@ -473,6 +480,22 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
     out->zram_slots_used_centi =
         (zram_size != 0u) ? (uint32_t)((zram_used * 10000u) / zram_size) : 0u;
     out->zram_room_bytes = sat_sub(led->zram_disksize, led->zram_mem_used);
+
+    /* R8 (B4): zram pool high-water occupancy and disk-swap headroom. Both
+     * are evidence about whether pushing MORE anonymous pages out of RAM is
+     * safe; neither is derivable from the current pool size alone. */
+    out->zram_high_water_centi =
+        (led->zram_disksize != 0u && led->zram_max_used != 0u)
+            ? (uint32_t)((led->zram_max_used * 10000u) / led->zram_disksize)
+            : 0u;
+    out->disk_swap_full_centi = 0u;
+    for (uint32_t i = 0; i < led->swap_devices; i++) {
+        if (led->swap[i].is_zram || led->swap[i].size == 0u) continue;
+        uint32_t full = (uint32_t)((led->swap[i].used * 10000u) / led->swap[i].size);
+        if (full > out->disk_swap_full_centi) {
+            out->disk_swap_full_centi = full;
+        }
+    }
 
     /* Net physical gain per logical byte pushed into zram at the observed
      * ratio: room * (orig - compr) / orig, computed in per-mille steps to
@@ -523,6 +546,18 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
     }
     if (!ratio_ok || led->zram_present == 0u) {
         bn_bits |= MR_CAP_BN_ZRAM_RATIO;
+        gate_anon = 1;
+    }
+    /* R8 (B4): zram pool high-water near disksize, or a disk swap device
+     * nearly full — both refuse the ANONYMOUS budget (advanced reclaim).
+     * File-page reclaim stays eligible: it never lands on swap. */
+    if (led->zram_present != 0u && led->zram_disksize != 0u &&
+        out->zram_high_water_centi >= cfg->zram_high_water_gate_centi) {
+        bn_bits |= MR_CAP_BN_ZRAM_HIGH_WATER;
+        gate_anon = 1;
+    }
+    if (out->disk_swap_full_centi >= 9500u) {
+        bn_bits |= MR_CAP_BN_DISK_SWAP_NEAR_FULL;
         gate_anon = 1;
     }
 
@@ -598,6 +633,8 @@ const char *mr_cap_bottleneck_name(uint32_t bit)
     case MR_CAP_BN_AVAIL_FLOOR: return "avail_floor";
     case MR_CAP_BN_DIRTY: return "dirty_inflight";
     case MR_CAP_BN_ZRAM_RATIO: return "zram_ratio_unknown";
+    case MR_CAP_BN_ZRAM_HIGH_WATER: return "zram_high_water";
+    case MR_CAP_BN_DISK_SWAP_NEAR_FULL: return "disk_swap_near_full";
     default: return "unknown";
     }
 }
