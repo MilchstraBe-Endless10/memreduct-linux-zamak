@@ -197,6 +197,10 @@ int main(int argc, char **argv)
     printf("stop=%s\n", mr_bal_stop_name(result.stop_reason));
     printf("requested=%llu\n", (unsigned long long)result.requested_bytes);
     printf("accepted=%llu\n", (unsigned long long)result.accepted_bytes);
+    /* A5 (R8) additive mirror of the r7_runner contract: the EAGAIN
+     * three-state's observed file+anon delta, -1 when unverifiable. */
+    printf("eagain_delta_bytes=%lld\n",
+           (long long)result.eagain_observed_delta_bytes);
     printf("attempted=%u\n", result.batches_attempted);
     printf("accepted_batches=%u\n", result.batches_accepted);
     printf("rejected_batches=%u\n", result.batches_rejected);
