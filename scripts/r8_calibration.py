@@ -870,6 +870,16 @@ class CalibRun:
 
     # -- phases ---------------------------------------------------------
 
+    def round_gate(self):
+        """Per-round calm gate. When it times out the round is SKIPPED — no
+        reclaim attempt is made under pressure (the 10% global PSI hard
+        line is absolute; the shipped executor's own stop is the second
+        net). Skips are recorded, never silently dropped."""
+        gate = wait_calm_window(self.args.round_calm_max_wait_s)
+        if not gate["opened"]:
+            log("round SKIPPED (calm gate timeout): %r" % gate)
+        return gate
+
     def phase_screen(self):
         gate = wait_calm_window(self.args.calm_max_wait_s)
         log("calm gate: %r" % gate)
@@ -880,6 +890,7 @@ class CalibRun:
         arms = [CONTROL_ARM] + list(SCREEN_ARMS)
         self.setup(arms)
         rounds = []
+        skipped = []
         try:
             self.start_workloads(
                 {"anon_mib": self.args.arm_anon_mib,
@@ -889,20 +900,46 @@ class CalibRun:
             time.sleep(self.args.ramp_s)
 
             def run():
-                nonlocal rounds
-                # Round-robin so ambient drift decorrelates from arm.
-                plan = [(arm, rep) for rep in range(self.args.screen_attempts)
-                        for arm in SCREEN_ARMS]
-                for i, (arm, rep) in enumerate(plan):
-                    gate_r = wait_calm_window(self.args.round_calm_max_wait_s)
+                nonlocal rounds, skipped
+                valid_count = {a: 0 for a in SCREEN_ARMS}
+                stall_budget = (self.args.screen_attempts * len(SCREEN_ARMS)
+                                * 3 + self.args.max_consecutive_skips)
+                consecutive_skips = 0
+                attempt = 0
+                while any(valid_count[a] < self.args.screen_attempts
+                          for a in SCREEN_ARMS):
+                    attempt += 1
+                    if attempt > stall_budget:
+                        log("screen stall budget exhausted; %r valid"
+                            % valid_count)
+                        break
+                    gate_r = self.round_gate()
+                    if not gate_r["opened"]:
+                        consecutive_skips += 1
+                        skipped.append({"attempt": attempt,
+                                        "calm_gate": gate_r})
+                        if consecutive_skips \
+                                >= self.args.max_consecutive_skips:
+                            log("too many consecutive calm-gate timeouts "
+                                "(%d); screening stops here, honestly "
+                                "partial" % consecutive_skips)
+                            break
+                        continue
+                    consecutive_skips = 0
+                    # Fewest-valid-rounds first (round-robin fairness).
+                    arm = min(SCREEN_ARMS,
+                              key=lambda a: (valid_count[a],
+                                             SCREEN_ARMS.index(a)))
                     order = [CONTROL_ARM, arm]
-                    log("screen %d/%d: arm=%s rep=%d calm=%r"
-                        % (i + 1, len(plan), arm, rep + 1, gate_r))
+                    log("screen %d: arm=%s valid=%d/%d calm=ok"
+                        % (attempt, arm, valid_count[arm],
+                           self.args.screen_attempts))
                     rnd = self.run_round(order, settle_s=self.args.settle_s)
-                    rnd["phase"] = "screen"
-                    rnd["screen_arm"] = arm
-                    rnd["calm_gate"] = gate_r
+                    rnd.update({"phase": "screen", "screen_arm": arm,
+                                "calm_gate": gate_r})
                     rounds.append(rnd)
+                    if rnd["valid"]:
+                        valid_count[arm] += 1
                     m = rnd["arms"][arm]["metrics"]
                     log("  req=%s acc=%s stop=%s settled30=%s valid=%s"
                         % (m["requested"], m["accepted"], m["stop"],
@@ -917,11 +954,12 @@ class CalibRun:
             arm_rounds.setdefault(r["screen_arm"], []).append(r)
         screening = screen_arms(arm_rounds,
                                 min_valid=self.args.screen_min_valid)
-        result = {"calm_gate": gate, "rounds": rounds,
+        result = {"calm_gate": gate, "rounds": rounds, "skipped": skipped,
                   "screening": screening,
                   "ramp_stable_file": getattr(self, "ramp_stable", {}),
-                  "arm_round_counts": {a: len(v) for a, v in
-                                       arm_rounds.items()}}
+                  "arm_round_counts": {a: len([r for r in rounds
+                                               if r["screen_arm"] == a])
+                                       for a in SCREEN_ARMS}}
         self.results["phases"]["screen"] = result
         self.save("screen.json", result)
         log("ranked=%s eliminated=%s" % (screening["ranked"],
@@ -944,6 +982,7 @@ class CalibRun:
         arms = [R7_BASELINE_ARM] + list(candidates)
         self.setup(arms)
         rounds = []
+        skipped = []
         try:
             self.start_workloads(
                 {"anon_mib": self.args.arm_anon_mib,
@@ -952,19 +991,39 @@ class CalibRun:
             time.sleep(self.args.ramp_s)
 
             def run():
-                nonlocal rounds
-                for r in range(self.args.pairs):
-                    gate_r = wait_calm_window(self.args.round_calm_max_wait_s)
+                nonlocal rounds, skipped
+                completed = 0
+                consecutive_skips = 0
+                r = 0
+                stall_budget = self.args.pairs * 3 \
+                    + self.args.max_consecutive_skips
+                while completed < self.args.pairs and r < stall_budget:
+                    r += 1
+                    gate_r = self.round_gate()
+                    if not gate_r["opened"]:
+                        consecutive_skips += 1
+                        skipped.append({"attempt": r, "calm_gate": gate_r})
+                        if consecutive_skips \
+                                >= self.args.max_consecutive_skips:
+                            log("pairs stall: %d consecutive calm-gate "
+                                "timeouts; stopping with %d/%d pairs"
+                                % (consecutive_skips, completed,
+                                   self.args.pairs))
+                            break
+                        continue
+                    consecutive_skips = 0
                     # Rotate action-arm order; the R7 baseline anchors.
                     rest = [a for a in arms if a != R7_BASELINE_ARM]
-                    order = ([R7_BASELINE_ARM] + rest if r % 2 == 0
+                    order = ([R7_BASELINE_ARM] + rest if completed % 2 == 0
                              else [R7_BASELINE_ARM] + list(reversed(rest)))
-                    log("pairs %d/%d: order=%s calm=%r"
-                        % (r + 1, self.args.pairs, order, gate_r))
+                    log("pairs %d/%d: order=%s calm=ok"
+                        % (completed + 1, self.args.pairs, order))
                     rnd = self.run_round(order, settle_s=self.args.settle_s)
-                    rnd.update({"phase": "pairs", "round": r,
+                    rnd.update({"phase": "pairs", "round": completed,
                                 "calm_gate": gate_r})
                     rounds.append(rnd)
+                    if rnd["valid"]:
+                        completed += 1
                     for arm in order[1:]:
                         m = rnd["arms"][arm]["metrics"]
                         log("  %s: req=%s acc=%s settled30=%s valid=%s"
@@ -984,6 +1043,8 @@ class CalibRun:
                 comp[key] = r7.paired_stats(diffs)
             comparisons["%s_vs_%s" % (cand, R7_BASELINE_ARM)] = comp
         result = {"calm_gate": gate, "ledger": ledger, "rounds": rounds,
+                  "skipped": skipped, "n_valid_pairs": len(
+                      [r for r in rounds if r.get("valid")]),
                   "ramp_stable_file": getattr(self, "ramp_stable", {}),
                   "comparisons": comparisons,
                   "r7_benchmark_mib": 37.2,
@@ -1005,6 +1066,7 @@ class CalibRun:
         for cond, profile in CONDITION_PROFILES.items():
             self.setup(arms)
             rounds = []
+            skipped = []
             try:
                 duration = 240 * self.args.condition_pairs + 300
                 press_proc = None
@@ -1031,22 +1093,41 @@ class CalibRun:
                 time.sleep(self.args.ramp_s)
 
                 def run():
-                    nonlocal rounds
-                    for r in range(self.args.condition_pairs):
-                        gate_r = wait_calm_window(
-                            self.args.round_calm_max_wait_s)
+                    nonlocal rounds, skipped
+                    completed = 0
+                    consecutive_skips = 0
+                    r = 0
+                    stall_budget = self.args.condition_pairs * 3 \
+                        + self.args.max_consecutive_skips
+                    while (completed < self.args.condition_pairs
+                           and r < stall_budget):
+                        r += 1
+                        gate_r = self.round_gate()
+                        if not gate_r["opened"]:
+                            consecutive_skips += 1
+                            skipped.append({"attempt": r,
+                                            "calm_gate": gate_r})
+                            if consecutive_skips \
+                                    >= self.args.max_consecutive_skips:
+                                break
+                            continue
+                        consecutive_skips = 0
                         order = [R7_BASELINE_ARM, candidate]
-                        rnd = self.run_round(order, settle_s=self.args.settle_s)
+                        rnd = self.run_round(order,
+                                             settle_s=self.args.settle_s)
                         rnd.update({"phase": "conditions",
-                                    "condition": cond, "round": r,
+                                    "condition": cond,
+                                    "round": completed,
                                     "calm_gate": gate_r})
                         rounds.append(rnd)
+                        if rnd["valid"]:
+                            completed += 1
                     return None
                 self.with_timeline(run)
             finally:
                 self.teardown()
             per_condition[cond] = {
-                "profile": profile, "rounds": rounds,
+                "profile": profile, "rounds": rounds, "skipped": skipped,
                 "ramp_stable_file": getattr(self, "ramp_stable", {}),
                 "stops_%s" % candidate: eagain_distribution(rounds, candidate),
                 "anon_rejection": anon_rejection_verdict(rounds, candidate),
@@ -1067,6 +1148,7 @@ class CalibRun:
         arms = [candidate]
         self.setup(arms)
         rounds = []
+        skipped = []
         try:
             self.start_workloads(
                 {"anon_mib": self.args.arm_anon_mib,
@@ -1075,15 +1157,30 @@ class CalibRun:
             time.sleep(self.args.ramp_s)
 
             def run():
-                nonlocal rounds
-                for r in range(n_rounds):
-                    gate_r = wait_calm_window(self.args.round_calm_max_wait_s)
-                    log("retention %d/%d calm=%r" % (r + 1, n_rounds, gate_r))
+                nonlocal rounds, skipped
+                completed = 0
+                consecutive_skips = 0
+                r = 0
+                stall_budget = n_rounds * 3 + self.args.max_consecutive_skips
+                while completed < n_rounds and r < stall_budget:
+                    r += 1
+                    gate_r = self.round_gate()
+                    if not gate_r["opened"]:
+                        consecutive_skips += 1
+                        skipped.append({"attempt": r, "calm_gate": gate_r})
+                        if consecutive_skips \
+                                >= self.args.max_consecutive_skips:
+                            break
+                        continue
+                    consecutive_skips = 0
+                    log("retention %d/%d calm=ok" % (completed + 1, n_rounds))
                     rnd = self.run_round([candidate], settle_s=30,
                                          tail=(60, 300))
-                    rnd.update({"phase": "retention", "round": r,
-                                "calm_gate": gate_r})
+                    rnd.update({"phase": "retention",
+                                "round": completed, "calm_gate": gate_r})
                     rounds.append(rnd)
+                    if rnd["valid"]:
+                        completed += 1
                     m = rnd["arms"][candidate]["metrics"]
                     log("  settled 30/60/300 = %s/%s/%s"
                         % (m["settled_30s"], m["settled_60s"],
@@ -1092,7 +1189,8 @@ class CalibRun:
             self.with_timeline(run)
         finally:
             self.teardown()
-        self.results["phases"]["retention"] = {"rounds": rounds}
+        self.results["phases"]["retention"] = {"rounds": rounds,
+                                               "skipped": skipped}
         self.save("retention.json", self.results["phases"]["retention"])
         return self.results["phases"]["retention"]
 
@@ -1155,6 +1253,9 @@ def main():
                         help="phase-entry calm gate budget")
     parser.add_argument("--round-calm-max-wait-s", type=int, default=300,
                         help="per-round calm gate budget")
+    parser.add_argument("--max-consecutive-skips", type=int, default=4,
+                        help="stop a phase after this many consecutive "
+                             "calm-gate timeouts (honest partial result)")
     args = parser.parse_args()
 
     global BUDGET_BYTES
