@@ -274,3 +274,11 @@
   DISK_SWAP_NEAR_FULL(1<<6) 只拒匿名预算、端到端 PAGEOUT 99344→1040KiB 校验和
   一致。换出 33.9GiB 磁盘+6.5GiB zram=过去回执永不计入可释放。
   C（r8-calib，定标筛选→8 配对）与 D（r8-ui，merge B 分支）运行中。
+- **R8 完成（四线交付+集成验证，PR #40-#43 全 CLEAN 待审）**：A @ccf10fb 六缺陷
+  全修（probe_bytes/累计序/遥测 fail-closed/batch_ceiling/EAGAIN 三态/min-yield
+  保留）；B @0509258 工作集突破（PAGEOUT 端到端 99344→1040KiB、M1 opt-in
+  profile、ZRAM 拒绝门）；C @3e385d0 定标（guard_dyn 接受量 152 vs 96MiB 更优、
+  显著性与留存未证实——诚实结论）；D @406b49f GUI 闭环（死代码删除、高级入口、
+  四列结果页）。集成 @d9b9a96：1037 OK、zam 180/0、build OK。
+  R8-DEVELOPMENT-REPORT.md 答 Owner 四问。GiB 级障碍：inactive_file 2.8GiB
+  天花板+CAP_SYS_NICE 权限墙+ZRAM 反噬+噪声地板+slab 无机制。
