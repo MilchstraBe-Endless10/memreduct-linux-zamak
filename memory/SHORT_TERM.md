@@ -1,3 +1,20 @@
+## R8 回收效果定标 — Agent C（feat/r8-reclaim-calibration，基线 fb4d63e）
+
+- 合并 A 线（20032ab，零冲突）与 B 线（40cf72e，零冲突）后交付。新建 scripts/r8_calibration.py
+  （7 臂全 native 筛选→8 交织配对→四负载条件→300s 留存→账本联动）+ tests/test_r8_calibration.py
+  （27 fixture 测试）+ docs/R8-CALIBRATION-REPORT.md。对 A 线文件一处小修待复审：
+  tests/d2_strategy_runner.c 补 eagain_observed_delta_bytes 输出行（契约已声明但 A 只在 r7_runner.c
+  输出；additive，镜像 r7 形状）。r7_retest_native.py 未动。
+- 核心结论（诚实）：n=8 配对下 guard_dyn vs r7_baseline settled_30s 配对中位 +16.4MiB，
+  MAD 242MiB、CI 跨零＝不可区分；probe4 点估计 +31~+39MiB 与 R7 +37.2 同量级、CI 跨零。
+  **修正动态策略的留存优势未证实也未证伪**；accepted 中位 guard_dyn 152 vs 基线 96MiB
+  但留存无差异（接受多≠用户可用 RAM 多）。partial_reclaimed 占 EAGAIN 37/41。
+  混合/压力条件匿名页拒绝被守卫正确拦截（file +60~+129MiB，anon≈0）；纯文件条件因缓存
+  太年轻整批 ask_unmet（未决问题）。300s 留存由环境主导不可测。账本 1<<5/1<<6 未置位，
+  file_safe_bytes>0＝zram 门不误伤文件页。筛选期 2 次启动中止（calm-gate 超时仍执行、
+  setup 状态泄漏），均修复提交，中止数据未计入。筛选口径噪声 ±100-230MiB > 臂间差。
+  建议：深夜闲置重跑 pairs 后再下定标结论（脚本已支持 --phase pairs --candidates）。
+
 ## R8 工作集回收能力突破 — Agent B（feat/r8-workingset-reclaim，基线 fb4d63e）
 
 - B1/B3：新增 docs/R8-RECLAIM-MAP.md——七类可回收资源逐项 Linux 真实机制与状态、Windows
