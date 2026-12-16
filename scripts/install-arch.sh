@@ -294,12 +294,17 @@ fi
 # /usr/local/bin is deliberately absent: this installer never writes there
 # (it is only an uninstall leftover), and its permissions are not ours to
 # enforce (CI runners ship it world-writable).
-for directory in /usr /usr/libexec /usr/share /usr/share/polkit-1 /usr/share/polkit-1/actions /usr/share/applications /usr/share/licenses /usr/share/doc; do
-    verify_system_directory "$directory"
-done
-for ((i = 0; i < ${#plan_targets[@]}; i++)); do
-    verify_existing_target "${plan_targets[i]}" "${plan_modes[i]}"
-done
+# The strict pre-check runs only for a REAL install: --manifest must work
+# without root on any host (F-07), and the candidate preflight never writes.
+# Runtime context (root vs sandbox prefix) decides the expected owner.
+if ((preflight_only == 0 && manifest_only == 0)); then
+    for directory in /usr /usr/libexec /usr/share /usr/share/polkit-1 /usr/share/polkit-1/actions /usr/share/applications /usr/share/licenses /usr/share/doc; do
+        verify_system_directory "$directory"
+    done
+    for ((i = 0; i < ${#plan_targets[@]}; i++)); do
+        verify_existing_target "${plan_targets[i]}" "${plan_modes[i]}"
+    done
+fi
 
 if ((candidate_mode == 0)) && ((!manifest_only)); then
     mapfile -t candidates < <(find build -maxdepth 1 -type f -name 'memreduct_zamak-[0-9a-f]*' -perm /111 | sort)
