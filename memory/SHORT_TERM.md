@@ -282,3 +282,26 @@
   四列结果页）。集成 @d9b9a96：1037 OK、zam 180/0、build OK。
   R8-DEVELOPMENT-REPORT.md 答 Owner 四问。GiB 级障碍：inactive_file 2.8GiB
   天花板+CAP_SYS_NICE 权限墙+ZRAM 反噬+噪声地板+slab 无机制。
+
+## 2026-12-16 R8-R1 整改（Issue #44）完成
+- **分支 feat/r8-r1-remediation → PR #45（Draft，指向 feat/r8-integration @ 8aee631c，不自动合并）**
+  整改 HEAD 7bf9017+CI 修复两提交（npm zam 装链、gate 断言改 gate-disassembly.txt 行）。
+- A1-A7：helper 批间全重验证（start_time+4UID+exe/maps digest+protection）、
+  MemAvailable fail-closed（MEASUREMENT_UNAVAILABLE 零写）、压力遥测逐项
+  fail-closed（swaps strict/WS_SWAP_NONE 仅确认空/mm_stat<5 MISSING_ZRAM/
+  PSI+pswpin 拒）、reserve floor 512MiB 双点强制、helper 内四 UID+protected+
+  app-scope 审计、专属 Polkit action（exec.path=/usr/libexec/…workingset-helper，
+  preflight 逐字节校验 exec.path==spawn 路径）、预算 ceiling 8×64MiB 上 UI。
+- B：MR_CAP_BN_SWAP_TELEMETRY(1<<7)+mm_stat 高水位字段完整性验证+4 负向测试。
+- C：GUI 改 immediate before/after（NOT settled）+valid 标志（reserved[6]→
+  4valid+2，ABI 不变）；+16.4MiB 归属修正为 settled_30s（R8-DEVELOPMENT-REPORT
+  §2 列全四指标均跨零）；r8_calibration.py 平衡轮序+order_seed 记录（--seed）。
+- 证据：discover 1060 OK（skip6/xfail1=基线）、zam test 180-0、zam check/build OK、
+  4/4 gate 反汇编 PASS（clean=0，其余=1）、SHA：GUI 56076868…/ws-helper
+  baacd564…（与 build-arch 产物一致）、CI 11/11 pass（含独立 opt-in job+默认
+  gate=0 断言）。tests/test_workingset_policy.py 5 OK（新增）。
+- **NOT VERIFIED**：真机 pkexec→专属 action→helper 全链（需 sudo 安装系统文件，
+  等用户批准；命令与验证步骤见 docs/R8-R1-REMEDIATION-REPORT.md A6）。
+- zam 缺陷再证：fresh ZAMAK_CACHE_DIR+filter→corrupt cache entry 确定性；
+  test_r7_planner 改默认缓存（与 smart_clean_ui 同规避）。/tmp≥94% 时默认缓存
+  偶现同类，重跑即恢复。
