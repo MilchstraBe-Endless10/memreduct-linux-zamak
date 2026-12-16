@@ -50,15 +50,15 @@ jobs:
           set -euo pipefail
           d=artifacts/p3c-crossproc
           # gate-disassembly.txt must show all four functions returning the
-          # enabled constant; the build script already fails on mismatch, this
-          # re-reads the evidence so it is visible in the job log.
+          # profile-claimed constant; the build script already fails on
+          # mismatch, this re-reads the evidence so it is visible in the log.
           cat "$d/gate-disassembly.txt"
           cat "$d/gate-selection.txt"
           cat "$d/binary-sha256.txt"
-          grep -q 'mr_workingset_gui_enabled' "$d/gate-disassembly.txt"
-          grep -q 'mr_xproc_capability_enabled' "$d/gate-disassembly.txt"
-          grep -q 'mr_crossproc_advise_enabled' "$d/gate-disassembly.txt"
-          grep -q 'mr_production_clean_enabled=0' "$d/gate-selection.txt"
+          grep -Eq 'mr_workingset_gui_enabled.*returns_1' "$d/gate-disassembly.txt"
+          grep -Eq 'mr_xproc_capability_enabled.*returns_1' "$d/gate-disassembly.txt"
+          grep -Eq 'mr_crossproc_advise_enabled.*returns_1' "$d/gate-disassembly.txt"
+          grep -Eq 'mr_production_clean_enabled.*returns_0' "$d/gate-disassembly.txt"
 
       - name: Default build keeps the workingset gate off
         run: |
