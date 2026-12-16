@@ -68,7 +68,9 @@ class WorkingsetPolicyConsistencyTest(unittest.TestCase):
         # quoted bash grep pattern)
         self.assertIn('exec.path\\">$ws_helper_target</annotate>', installer)
         self.assertIn('pkaction --action-id "$ws_action_id"', installer)
-        self.assertIn('cmp -s "$ws_policy_source" "$ws_policy_target"', installer)
+        # R8-R3 (B): the post-install check compares via the tpath-resolved
+        # target so sandboxed (prefix) installs verify the same way.
+        self.assertIn('cmp -s "$ws_policy_source" "$ws_t"', installer)
 
     def test_pkaction_parse_if_available(self):
         """On a machine with polkit installed, the policy must parse."""

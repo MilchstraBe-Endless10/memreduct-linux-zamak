@@ -146,13 +146,21 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn(policy_target, uninstall_text)
 
     def test_install_asserts_helper_ownership_and_mode(self):
+        # R8-R3 (B): ownership/mode is enforced by the plan-driven pre-check
+        # and post-install verification, not by hand-copied chown lines.
         text = read_text(self.install)
-        self.assertRegex(text, r"chown 0:0 " + re.escape(HELPER_PATH))
-        self.assertRegex(text, r"chmod 0755 " + re.escape(HELPER_PATH))
+        self.assertIn("plan_add /usr/libexec/memreduct-zamak-helper 755 memreduct-zamak-helper", text)
+        self.assertIn('chown 0:0 "$(tpath /usr/libexec/memreduct-zamak-helper)"', text)
+        self.assertIn('chmod 755 "$(tpath /usr/libexec/memreduct-zamak-helper)"', text)
+        self.assertIn('[[ "$owner" == "$expected_owner_value" ]]', text)
+        self.assertIn('[[ "$mode" == "${plan_modes[i]}" ]]', text)
 
     def test_install_rejects_symlinked_helper(self):
         text = read_text(self.install)
-        self.assertIn("-type l", text, "install must detect a symlinked helper path")
+        # Pre-check refuses a symlink at ANY privileged target...
+        self.assertIn('if [[ -L "$target" ]]; then', text)
+        # ...and the post-install verification re-checks installed targets.
+        self.assertIn('if [[ -L "$target" || ! -f "$target" ]]; then', text)
 
     def test_uninstall_covers_every_installed_file(self):
         def targets(script):
@@ -181,15 +189,15 @@ class SimulatedInstallTest(unittest.TestCase):
 
     def test_staging_precedes_system_paths(self):
         text = open(os.path.join(ROOT, "scripts", "install-arch.sh"), encoding="utf-8").read()
-        stage_idx = text.index('install -m 0755 -D "$bin" "$stage/memreduct-zamak"')
-        system_idx = text.index('install -m 0755 -D "$stage/memreduct-zamak" /usr/bin/memreduct-zamak')
+        stage_idx = text.index('install -m 755 -D "$bin" "$stage/memreduct-zamak"')
+        system_idx = text.index('install -m "${plan_modes[i]}" -D "$stage/${plan_staged[i]}" "$target"')
         self.assertLess(stage_idx, system_idx)
 
     def test_helper_is_configured_before_it_is_installed(self):
         text = open(os.path.join(ROOT, "scripts", "install-arch.sh"), encoding="utf-8").read()
         chown_idx = text.index('chown 0:0 "$stage/memreduct-zamak-helper"')
         install_idx = text.index(
-            'install -m 0755 -D "$stage/memreduct-zamak-helper" /usr/libexec/memreduct-zamak-helper'
+            'install -m "${plan_modes[i]}" -D "$stage/${plan_staged[i]}" "$target"'
         )
         self.assertLess(chown_idx, install_idx)
 

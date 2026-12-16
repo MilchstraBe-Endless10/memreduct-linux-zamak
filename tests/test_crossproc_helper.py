@@ -1615,7 +1615,7 @@ class PolicyTest(unittest.TestCase):
         with open(os.path.join(ROOT, "scripts", "install-arch.sh"),
                   encoding="utf-8") as handle:
             script = handle.read()
-        self.assertIn('cmp -s "$xproc_policy_source" "$xproc_policy_target"', script)
+        self.assertIn('cmp -s "$xproc_policy_source" "$xproc_t"', script)
         self.assertIn('pkaction --action-id "$xproc_action_id"', script)
         self.assertIn('"$xproc_policy_target"', script)
         self.assertIn("org.freedesktop.policykit.exec.path", script)
@@ -1846,10 +1846,13 @@ class InstallSurfaceTest(unittest.TestCase):
     def test_install_forces_root_ownership_on_the_new_helper(self):
         text = self.read("scripts", "install-arch.sh")
         self.assertIn("xproc_helper_target='/usr/libexec/memreduct-zamak-crossproc-helper'", text)
-        self.assertIn('chown 0:0 "$xproc_helper_target"', text)
-        self.assertIn('chmod 0755 "$xproc_helper_target"', text)
-        self.assertIn('chown 0:0 "$xproc_policy_target"', text)
-        self.assertIn('chmod 0644 "$xproc_policy_target"', text)
+        # R8-R3 (B): ownership/mode is enforced by the plan-driven pre-check
+        # and post-install verification for EVERY target, including this one.
+        self.assertIn('plan_add "$xproc_helper_target" 755 memreduct-zamak-crossproc-helper', text)
+        self.assertIn('verify_existing_target "${plan_targets[i]}" "${plan_modes[i]}"', text)
+        self.assertIn('[[ "$owner" == "$expected_owner_value" ]]', text)
+        self.assertIn('[[ "$mode" == "${plan_modes[i]}" ]]', text)
+        self.assertIn('if running_as_root; then chown 0:0 "$stage/memreduct-zamak-crossproc-helper"; fi', text)
 
     def test_candidate_install_has_gate_checked_nonwriting_preflight(self):
         text = self.read("scripts", "install-arch.sh")
