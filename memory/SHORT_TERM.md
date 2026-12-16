@@ -330,3 +330,7 @@
   helper+policy 未装=M1 真实增量。
 - 全量：discover 1074 OK（skip6/xfail1）、zam test 180/0、zam check/build OK、
   bash -n 全过。未执行 sudo install / 真实 PAGEOUT / 系统写入（权限边界 F）。
+- **CI 修订（R3 两次）**：/usr/local/bin 从目录预检移除（安装器从不写它；
+  CI runner 该目录 world-writable 属 runner 现实）；严格目录/目标预检限定
+  真实安装时执行（--manifest 须无 root 可用=F-07 契约，candidate preflight
+  永不写入）。PR #46 CI 10/10 pass（HEAD 含两修订）。
