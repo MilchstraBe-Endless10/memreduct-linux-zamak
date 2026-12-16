@@ -334,3 +334,23 @@
   CI runner 该目录 world-writable 属 runner 现实）；严格目录/目标预检限定
   真实安装时执行（--manifest 须无 root 可用=F-07 契约，candidate preflight
   永不写入）。PR #46 CI 10/10 pass（HEAD 含两修订）。
+
+## 2026-12-16 R8-R4 安装器事务完整性（复审任务）
+- **分支 feat/r8-r4-transaction @ 5a65642 → PR #47（Draft，base=feat/r8-r3-hardening）**
+- 原漏洞：R3 在安装循环后立即 install_active=0，装后验证（SHA/属主/权限/
+  policy 绑定/pkaction/pkexec）失败不回滚。
+- 修复：transaction_committed 状态机——仅在全部装后验证通过时置 1；EXIT trap
+  未提交即全量恢复（逐文件 SHA+mode 校验）；恢复失败 exit 1+备份位置+人工命令；
+  INT/TERM/HUP 走同一恢复路径，恢复期间屏蔽再入信号；staging/备份阶段用
+  discard-only trap；flock 串行化 install/rollback（第二事务快速失败）。
+- 备份信任：新共享库 scripts/lib/install_transaction.sh（manifest 逐行校验：
+  白名单=uninstall --manifest、禁 ..与 shell 元字符、字段良构；备份目录 owner/
+  mode 强制；sha256sums 预检；恢复拒 symlink 目标/父目录；恢复后再校验）。
+- 测试：tests/test_install_rollback.py 20 OK（R4-01..R4-12 矩阵：安装中途/
+  GUI SHA/helper SHA/owner/mode/policy/pkaction/TERM/伪造 manifest/恢复失败
+  指引/提交不回滚/并发竞争）。沙盒 prefix + 注入环境变量（prefix 限定生效）。
+- 全量：discover 1086 OK（skip6/xfail1）、zam test 180-0、zam check/build OK
+  （产物与 R3 逐字节一致：native 未动）、bash -n 全过。CI 10/10 pass。
+- CI 噪声记录：runner 的 packages.microsoft.com 403 曾致两 job 装依赖失败，
+  rerun --failed 后恢复（与本改动无关）。
+- 未执行 sudo install/真实 PAGEOUT/系统写入；等待 Owner 审查与真机验收。
