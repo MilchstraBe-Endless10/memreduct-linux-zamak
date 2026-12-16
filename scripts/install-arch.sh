@@ -289,7 +289,12 @@ if ((have_xproc)); then
     plan_add "$ws_policy_target" 644 memreduct-zamak-workingset.policy
 fi
 
-for directory in /usr /usr/libexec /usr/local/bin /usr/share /usr/share/polkit-1 /usr/share/polkit-1/actions /usr/share/applications /usr/share/licenses /usr/share/doc; do
+# Only directories that will actually RECEIVE a file are checked (and only
+# for group/world writability — a hijack risk for privileged content).
+# /usr/local/bin is deliberately absent: this installer never writes there
+# (it is only an uninstall leftover), and its permissions are not ours to
+# enforce (CI runners ship it world-writable).
+for directory in /usr /usr/libexec /usr/share /usr/share/polkit-1 /usr/share/polkit-1/actions /usr/share/applications /usr/share/licenses /usr/share/doc; do
     verify_system_directory "$directory"
 done
 for ((i = 0; i < ${#plan_targets[@]}; i++)); do
