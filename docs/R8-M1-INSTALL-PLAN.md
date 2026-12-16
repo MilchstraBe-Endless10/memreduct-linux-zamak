@@ -13,7 +13,7 @@
 | 3 | `/usr/share/applications/memreduct-zamak.desktop` | 0644 root:root | 已装 `9a6ffadd…`（一致） | `9a6ffaddfb67cb57…`（不变） |
 | 4 | `/usr/share/licenses/memreduct-zamak/LICENSE` | 0644 root:root | 已装 `3972dc97…`（一致） | `3972dc9744f6499f…`（不变） |
 | 5 | `/usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md` | 0644 root:root | 已装 `05032acf…`（一致） | `05032acf641558a9…`（不变） |
-| 6 | `/usr/share/polkit-1/actions/io.github.…zamak.policy` | 0644 root:root | 已装 `1f4eced3…`（一致） | `1f4eced31a2c8da2…`（不变） |
+| 6 | `/usr/share/polkit-1/actions/io.github.…zamak.policy`（action: **…zamak.pagecache**） | 0644 root:root | 已装 `1f4eced3…`（一致） | `1f4eced31a2c8da2…`（不变） |
 | 7 | `/usr/libexec/memreduct-zamak-crossproc-helper` | 0755 root:root | 已装 `bfc8fbd9…`（一致） | `bfc8fbd997d0020e75a4fe22b57d2f545d09f1f49d21954270b4ca4623bfc905` |
 | 8 | `/usr/share/polkit-1/actions/io.github.…zamak.crossproc.policy` | 0644 root:root | 已装 `c02d7f49…`（一致） | `c02d7f49ea9606f5…`（不变） |
 | 9 | `/usr/libexec/memreduct-zamak-workingset-helper` | 0755 root:root | **未安装** | `d2809f5fb6562e3e9b77188b7016d7d48fd1674ed41e3e74594bcf25f53c5c71` |
@@ -27,7 +27,7 @@ M1 实际增量 = #1（GUI 换新）+ #9/#10（workingset 专属 action 链）�
   - `exec.path` = `/usr/libexec/memreduct-zamak-workingset-helper`（preflight 逐字节校验）
   - defaults：`allow_any=no / allow_active=auth_admin / allow_inactive=no`（无任何 `yes`）
 - crossproc 专属 action（已装，不改动）：`io.github.milchstrasse_endless10.memreduct.zamak.crossproc`
-- 页面缓存 M0 action（已装，不改动）：`io.github.milchstrasse_endless10.memreduct.zamak`
+- 页面缓存 M0 action（已装，不改动）：`io.github.milchstrasse_endless10.memreduct.zamak.pagecache`（R5 勘误：曾误写为无后缀 `…zamak`）
 - 安装后验证：`pkaction --action-id <id> -v` 各自可查询，且 `exec.path` 注解与 §1 表一致。
 
 ## 3. 备份与回滚
