@@ -289,6 +289,13 @@ static void parse_mm_stat(const char *line, struct mr_cap_ledger *out)
     if (fields >= 5) {
         out->zram_max_used = (uint64_t)max_used;
     }
+    /* R8-R1 (B2): the high-water gate needs column 5 (mem_used_max). A
+     * truncated or corrupt mm_stat used to leave zram_max_used at 0 and
+     * quietly skip the gate; now the ledger records the evidence as missing
+     * so the anonymous budget is refused instead of running unmonitored. */
+    if (fields < 5) {
+        out->missing |= MR_CAP_MISSING_ZRAM;
+    }
 }
 
 /* ------------------------------------------------------------- cgroup top */
@@ -552,12 +559,25 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
      * nearly full — both refuse the ANONYMOUS budget (advanced reclaim).
      * File-page reclaim stays eligible: it never lands on swap. */
     if (led->zram_present != 0u && led->zram_disksize != 0u &&
-        out->zram_high_water_centi >= cfg->zram_high_water_gate_centi) {
+        (out->zram_high_water_centi >= cfg->zram_high_water_gate_centi ||
+         led->zram_max_used == 0u)) {
+        /* R8-R1 (B2): a truncated mm_stat leaves mem_used_max at 0 — the
+         * high water is then UNKNOWN, which refuses the anonymous budget
+         * exactly like a measured 90%+ would. */
         bn_bits |= MR_CAP_BN_ZRAM_HIGH_WATER;
         gate_anon = 1;
     }
     if (out->disk_swap_full_centi >= 9500u) {
         bn_bits |= MR_CAP_BN_DISK_SWAP_NEAR_FULL;
+        gate_anon = 1;
+    }
+    /* R8-R1 (B1): unreadable /proc/swaps means the swap picture is UNKNOWN.
+     * Unknown is not safe: the anonymous budget is refused with an explicit
+     * bottleneck instead of running against unseen swap pressure. Note the
+     * ledger still knows which swap DEVICES exist from /sys reads, but the
+     * occupancy/live-pressure evidence they carry is what is missing. */
+    if ((led->missing & MR_CAP_MISSING_SWAPS) != 0u) {
+        bn_bits |= MR_CAP_BN_SWAP_TELEMETRY;
         gate_anon = 1;
     }
 
@@ -635,6 +655,7 @@ const char *mr_cap_bottleneck_name(uint32_t bit)
     case MR_CAP_BN_ZRAM_RATIO: return "zram_ratio_unknown";
     case MR_CAP_BN_ZRAM_HIGH_WATER: return "zram_high_water";
     case MR_CAP_BN_DISK_SWAP_NEAR_FULL: return "disk_swap_near_full";
+    case MR_CAP_BN_SWAP_TELEMETRY: return "swap_telemetry_unavailable";
     default: return "unknown";
     }
 }

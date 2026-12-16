@@ -156,7 +156,11 @@ enum mr_cap_bottleneck {
     /* R8 (B4): a non-zram swap device is nearly full, so additional swap-out
      * pressure risks thrash on disk swap with no headroom. Excludes the
      * anonymous budget; file-page reclaim never lands on swap and stays. */
-    MR_CAP_BN_DISK_SWAP_NEAR_FULL = 1u << 6
+    MR_CAP_BN_DISK_SWAP_NEAR_FULL = 1u << 6,
+    /* R8-R1 (B1): /proc/swaps unreadable or corrupt — swap telemetry is
+     * UNKNOWN, which is not evidence of safety. Refuses the anonymous
+     * budget; file-page reclaim never lands on swap and stays eligible. */
+    MR_CAP_BN_SWAP_TELEMETRY = 1u << 7
 };
 
 enum mr_cap_refuse_reason {

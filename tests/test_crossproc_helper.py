@@ -33,6 +33,12 @@ PAGE_CACHE_POLICY = os.path.join(
     ROOT, "packaging", "polkit-1", "actions",
     "io.github.milchstrasse_endless10.memreduct.zamak.policy",
 )
+# R8-R1 (A6): the workingset helper ships its OWN action; the installer's
+# preflight reads it, so the fixture repo must stage it like the others.
+WORKINGSET_POLICY = os.path.join(
+    ROOT, "packaging", "polkit-1", "actions",
+    "io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy",
+)
 
 BASE_FLAGS = [
     "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
@@ -1885,7 +1891,7 @@ class InstallSurfaceTest(unittest.TestCase):
                      os.path.join(native_dir, "workingset_helper.h"))
         policy_dir = os.path.join(root, "packaging", "polkit-1", "actions")
         os.makedirs(policy_dir, exist_ok=True)
-        for policy in (POLICY, PAGE_CACHE_POLICY):
+        for policy in (POLICY, PAGE_CACHE_POLICY, WORKINGSET_POLICY):
             shutil.copy2(policy, os.path.join(policy_dir, os.path.basename(policy)))
         for name in ("memreduct-zamak-helper",):
             with open(os.path.join(root, "build", name), "wb") as handle:
@@ -2040,6 +2046,8 @@ class InstallSurfaceTest(unittest.TestCase):
             shutil.copy2(POLICY, os.path.join(policy_dir, os.path.basename(POLICY)))
             shutil.copy2(PAGE_CACHE_POLICY,
                          os.path.join(policy_dir, os.path.basename(PAGE_CACHE_POLICY)))
+            shutil.copy2(WORKINGSET_POLICY,
+                         os.path.join(policy_dir, os.path.basename(WORKINGSET_POLICY)))
             for name in ("memreduct-zamak-helper", "memreduct-zamak-crossproc-helper"):
                 path = os.path.join(root, "build", name)
                 with open(path, "wb") as handle:

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+ SPDX-License-Identifier: GPL-3.0-or-later
+
+ R8-R1 (A6): DEDICATED Polkit action for the workingset helper. The pre-R8
+ arrangement reused the crossproc action, whose exec.path annotation points
+ at a DIFFERENT binary (/usr/libexec/memreduct-zamak-crossproc-helper); a
+ pkexec of the workingset helper therefore fell through to the generic exec
+ fallback instead of a reviewed action. This action pins the workingset
+ helper's real install path.
+
+ pkexec's root target runs with real/effective UID 0; PKEXEC_UID names the
+ invoking user, and the helper re-derives and refuses on any mismatch with
+ the target's credentials (all four UIDs), start time, exe identity, cgroup
+ scope, and mapping digest.
+
+ allow_active=auth_admin: the local user types an admin password in the
+ polkit agent dialog. The GUI never sees or stores the credential.
+-->
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+
+  <action id="io.github.milchstrasse_endless10.memreduct.zamak.workingset">
+    <description>Reclaim a user application's cold working-set pages (Mem Reduct Zamak)</description>
+    <description xml:lang="zh_CN">回收某用户应用的冷工作集页面（Mem Reduct Zamak）</description>
+    <message>Memory reclaim for a user application requires authorization</message>
+    <message xml:lang="zh_CN">对用户应用执行内存回收需要授权</message>
+    <!-- The path MUST equal MR_WSBR_HELPER_PATH (native/workingset_bridge.h)
+         and the install target in scripts/install-arch.sh. A mismatch makes
+         the GUI preflight refuse; tests/test_workingset_policy.py pins it. -->
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/memreduct-zamak-workingset-helper</annotate>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+
+</policyconfig>

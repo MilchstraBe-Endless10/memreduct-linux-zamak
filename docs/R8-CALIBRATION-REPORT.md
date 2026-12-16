@@ -139,3 +139,4 @@ budget 256 MiB、max_batches=8、守卫为出厂值（与 r7.GUARDS 一致）。
 3. 本轮核心判定受环境噪声限制：**修正动态策略相对 R7 基线的留存优势未证实（也未证伪）**。建议在闲置时段（深夜）以相同脚本重跑 `--phase pairs --candidates guard_dyn,probe4`（512/512 画像、8 配对约 25 分钟）后再下定标结论；脚本已支持。
 4. accepted 多 ≠ 留存多：guard_dyn 接受量中位高 58%但留存无差异。产品语义必须继续四列分列（requested/advised/accepted/settled），绝不合并"释放 N MB"。
 5. 筛选阶段 30 s 口径的噪声（control ±100–230 MiB）提示：筛选判据若 future 使用，应改用配对内差分而非跨臂中位比较。
+6. R8-R1 (C3) 方法学修正：本轮配对的臂序中 r7_baseline 锚定在首位（每偶数轮），存在固定顺序偏差。r8_calibration.py 已改为预注册的平衡轮序（确定性洗牌，`--seed` 基种子 + 轮号派生，每轮 `order_seed` 记录在 round 记录里）；R9 重跑时沿用并保留“未证明统计显著优势”的诚实结论。

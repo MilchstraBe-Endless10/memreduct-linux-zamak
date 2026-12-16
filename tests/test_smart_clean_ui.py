@@ -50,15 +50,15 @@ R8_EXECUTOR_STOP_NAMES = [
 
 
 def _zam_testSuite(filter_name: str) -> tuple[int, str]:
-    cache = tempfile.mkdtemp(prefix="zamak-smart-ui-")
-    try:
-        env = dict(os.environ, ZAMAK_CACHE_DIR=cache)
-        ran = subprocess.run(["zam", "test", ".", filter_name],
-                             cwd=ROOT, env=env,
-                             capture_output=True, text=True, timeout=1200)
-        return ran.returncode, ran.stdout + ran.stderr
-    finally:
-        shutil.rmtree(cache, ignore_errors=True)
+    # R8-R1: the default cache, exactly like CI. An ISOLATED mkdtemp cache
+    # deterministically trips a zam cache defect here (fresh cache + the
+    # smart_clean_ui filter rebuilds the full vendor link, then fails with
+    # "corrupt cache entry" for the binary it just produced) — recorded in
+    # R8-R1-REMEDIATION-REPORT.md as an upstream zam issue, not worked
+    # around by mocking anything.
+    ran = subprocess.run(["zam", "test", ".", filter_name],
+                         cwd=ROOT, capture_output=True, text=True, timeout=1200)
+    return ran.returncode, ran.stdout + ran.stderr
 
 
 class TestSmartCleanUiZamCore(unittest.TestCase):
@@ -394,8 +394,10 @@ class TestResultPageFourNumbers(unittest.TestCase):
     def test_wsbr_result_page_shows_four_separate_numbers(self):
         # B's reply contract (workingset_helper.h): requested (clamped ask
         # echoed back), advised (handed to MADV_PAGEOUT), accepted (what the
-        # syscall reported) — three different numbers, plus the settled
-        # MemAvailable pair. Never merged into one "released" figure.
+        # syscall reported) — three different numbers, plus the helper's
+        # MemAvailable pair. R8-R1 (C1): that pair is an IMMEDIATE before/
+        # after observation and must be labelled as such — never "settled".
+        # Never merged into one "released" figure.
         wsbr_block = self.source.split("# Q18-F workingset result page. R8 contract:")[1].split("elif s.xproc_mode_choice == 0:")[0]
         self.assertIn("mr_wsbr_result_requested_bytes()", self.source)
         self.assertIn("mr_wsbr_result_advised_bytes()", self.source)
@@ -406,7 +408,14 @@ class TestResultPageFourNumbers(unittest.TestCase):
         self.assertIn("Requested", wsbr_block)
         self.assertIn("Advised", wsbr_block)
         self.assertIn("Accepted", wsbr_block)
-        self.assertIn("Settled", wsbr_block)
+        # R8-R1 (C1): the immediate pair is labelled as immediate; the
+        # "Settled" wording is banned from this page.
+        self.assertIn("immediate before→after, NOT settled", wsbr_block)
+        self.assertNotIn("Settled MemAvailable", wsbr_block)
+        self.assertNotIn("稳态 MemAvailable", wsbr_block)
+        # R8-R1 (A2): an invalid reading is shown as unavailable, not 0 KiB.
+        self.assertIn("mem_before_valid", self.source)
+        self.assertIn("unavailable", wsbr_block)
         # The old merged line ("Helper advised: X of Y") is gone.
         self.assertNotIn("Helper advised", wsbr_block)
 
@@ -416,6 +425,22 @@ class TestResultPageFourNumbers(unittest.TestCase):
         self.assertNotIn("s.xproc_requested_bytes = s.xproc_target_bytes", self.source)
         finish_block = self.source.split("fn xproc_finish(")[1].split("fn xproc_start_selected(")[0]
         self.assertIn("s.xproc_requested_bytes = mr_wsbr_result_requested_bytes()", finish_block)
+
+    def test_wsbr_reserve_is_nonzero_production_floor(self):
+        # R8-R1 (A4): the GUI passes the approved non-zero reserve to every
+        # workingset start; a literal 0 reserve (the pre-R8 call) is banned —
+        # the helper would (rightly) refuse it, and the intent was to waive
+        # the floor.
+        self.assertIn("mr_wsbr_snapshot_start(budget, 8, mr_workingset_reserve_bytes())", self.source)
+        self.assertNotIn("mr_wsbr_snapshot_start(budget, 8, 0)", self.source)
+
+    def test_wsbr_budget_choices_respect_helper_ceiling(self):
+        # R8-R1 (A7): the 1 GiB choice can never execute (8×64 MiB = 512 MiB
+        # helper schedule); the UI clamps the workingset-mode budget and says
+        # so in the limit text.
+        self.assertIn("fn xproc_wsbr_budget_ceiling", self.source)
+        self.assertIn("helper batch ceiling (8×64 MiB)", self.source)
+        self.assertIn("if mode == 2: min(xproc_budget_limit(choice), xproc_wsbr_budget_ceiling())", self.source)
 
     def test_smart_result_page_keeps_requested_accepted_settled_apart(self):
         result_code = "\n".join(

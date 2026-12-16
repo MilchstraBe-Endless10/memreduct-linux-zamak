@@ -65,6 +65,7 @@ WS_PARTIAL = 9
 HELPER_MARKER = "MR_WORKINGSET_PROTOCOL_ABI=1;"
 ENV_HELPER = "MEMREDUCT_TEST_WSBR_HELPER"
 ENV_PKEXEC = "MEMREDUCT_TEST_WSBR_PKEXEC"
+ENV_POLICY = "MEMREDUCT_TEST_WSBR_POLICY"
 ENV_PROC_ROOT = "MEMREDUCT_TEST_PROC_ROOT"
 
 
@@ -199,6 +200,22 @@ class BridgeTestCase(unittest.TestCase):
             os.environ.pop(key, None)
         else:
             os.environ[key] = previous
+
+    def set_policy_fixture(self, helper_path):
+        """R8-R1 (A6): preflight verifies the dedicated Polkit action's
+        exec.path against the helper path it will spawn. Tests stage a policy
+        fixture whose annotation matches the TEST helper path; negative cases
+        mutate it to prove the check rejects drift."""
+        policy = self.work / 'workingset.policy'
+        policy.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<vendor>\n'
+            '  <action id="io.github.milchstrasse_endless10.memreduct.zamak.workingset">\n'
+            '    <annotate key="org.freedesktop.policykit.exec.path">%s</annotate>\n'
+            '  </action>\n'
+            '</vendor>\n' % helper_path)
+        self.set_env(ENV_POLICY, str(policy))
+        return policy
 
 
 def tempfile_TemporaryDirectory():
@@ -395,6 +412,7 @@ class TestPreflight(BridgeTestCase):
                 leftover.unlink()
         self.set_env(ENV_HELPER, str(self.helper_path))
         self.set_env(ENV_PKEXEC, str(self.pkexec_path))
+        self.set_policy_fixture(str(self.helper_path))
         self.write_pkexec_ok()
 
     def write_helper(self, marker=True, mode=0o755):
@@ -497,6 +515,7 @@ class TestRealHelperArtifact(BridgeTestCase):
         pkexec.chmod(0o755)
         self.set_env(ENV_HELPER, str(self.helper))
         self.set_env(ENV_PKEXEC, str(pkexec))
+        self.set_policy_fixture(str(self.helper))
         self.lib.mr_wsbr_preflight.restype = ctypes.c_int64
         self.assertEqual(self.lib.mr_wsbr_preflight(), WSBR_PREFLIGHT_READY)
 
@@ -590,6 +609,7 @@ class TestEndToEnd(BridgeTestCase):
         self.fake = FakePkexec(self.work)
         self.set_env(ENV_HELPER, str(self.fake.path))
         self.set_env(ENV_PKEXEC, str(self.fake.path))
+        self.set_policy_fixture(str(self.fake.path))
         self.dump_path = self.work / 'request-dump.bin'
         self.set_env('FAKE_WSBR_REQUEST_DUMP', str(self.dump_path))
         self.clear_env('FAKE_WSBR_STATUS')
@@ -763,7 +783,7 @@ class TestSourceDiscipline(BridgeTestCase):
         core = (ROOT / 'native/workingset_helper.c').read_text()
         self.assertIn('mr_workingset_protocol_marker[] = MR_WORKINGSET_PROTOCOL_MARKER', core)
         header = (ROOT / 'native/workingset_bridge.h').read_text()
-        self.assertIn('MR_WSBR_HELPER_PATH "/usr/local/bin/', header)
+        self.assertIn('MR_WSBR_HELPER_PATH "/usr/libexec/', header)
         self.assertIn('memreduct-zamak-workingset-helper', header)
 
 
