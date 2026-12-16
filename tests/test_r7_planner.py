@@ -49,24 +49,22 @@ class TestPlannerZamCore(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("zam"), "zam toolchain not installed")
     def test_planner_zam_suite_passes(self):
-        cache = tempfile.mkdtemp(prefix="zamak-planner-")
-        try:
-            env = dict(os.environ, ZAMAK_CACHE_DIR=cache)
-            ran = subprocess.run(["zam", "test", ".", "planner"],
-                                 cwd=ROOT, env=env,
-                                 capture_output=True, text=True,
-                                 timeout=1200)
-            output = ran.stdout + ran.stderr
-            self.assertEqual(
-                ran.returncode, 0,
-                f"zam test . planner failed:\n{output[-4000:]}")
-            # The filter must actually have run the planner fixtures —
-            # a silent "no tests matched" would prove nothing.
-            self.assertIn("planner.", output)
-            self.assertRegex(output, r"test result: ok\. \d+ passed")
-            self.assertIn("0 failed", output)
-        finally:
-            shutil.rmtree(cache, ignore_errors=True)
+        # R8-R1: use the DEFAULT cache like test_smart_clean_ui. A fresh
+        # ZAMAK_CACHE_DIR deterministically trips zam's "corrupt cache entry"
+        # defect (recorded: fresh cache + filter → corrupted freshly-built
+        # test binary; default cache is unaffected). Revisit if zam fixes it.
+        ran = subprocess.run(["zam", "test", ".", "planner"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             timeout=1200)
+        output = ran.stdout + ran.stderr
+        self.assertEqual(
+            ran.returncode, 0,
+            f"zam test . planner failed:\n{output[-4000:]}")
+        # The filter must actually have run the planner fixtures —
+        # a silent "no tests matched" would prove nothing.
+        self.assertIn("planner.", output)
+        self.assertRegex(output, r"test result: ok\. \d+ passed")
+        self.assertIn("0 failed", output)
 
     def test_planner_module_is_pure_no_io_no_diagnostics_import(self):
         """The decision core must stay pure: no filesystem access, no

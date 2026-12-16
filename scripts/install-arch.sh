@@ -46,13 +46,16 @@ xproc_policy_source='packaging/polkit-1/actions/io.github.milchstrasse_endless10
 xproc_helper_target='/usr/libexec/memreduct-zamak-crossproc-helper'
 xproc_policy_target='/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy'
 xproc_action_id='io.github.milchstrasse_endless10.memreduct.zamak.crossproc'
-# Q18-F workingset helper. It reuses the crossproc Polkit action, so no new
-# policy file is installed; the bridge scans the binary itself for the exact
-# protocol marker before it is ever launched. Like the other two helpers it
-# is built by scripts/build-arch.sh into build/ (the production crossproc
-# script builds the same TUs and stages a copy into its artifact directory).
+# Q18-F workingset helper. R8-R1 (A6): a DEDICATED Polkit action whose
+# exec.path pins the real install path — the pre-R8 arrangement reused the
+# crossproc action (exec.path of a DIFFERENT binary), so a pkexec of the
+# workingset helper fell through to polkit's generic exec fallback instead
+# of a reviewed action. The bridge preflight now verifies policy AND path.
 ws_helper_source='build/memreduct-zamak-workingset-helper'
-ws_helper_target='/usr/local/bin/memreduct-zamak-workingset-helper'
+ws_helper_target='/usr/libexec/memreduct-zamak-workingset-helper'
+ws_policy_source='packaging/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy'
+ws_policy_target='/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy'
+ws_action_id='io.github.milchstrasse_endless10.memreduct.zamak.workingset'
 # The manifest answers "which paths would be written" and must work on a tree
 # that has not been built yet -- that is exactly when a packager reads it.
 if ((!manifest_only)); then
@@ -79,6 +82,15 @@ if ((!manifest_only)) && [[ -e "$xproc_helper_source" || -e "$xproc_policy_sourc
     grep -Fq "<annotate key=\"org.freedesktop.policykit.exec.path\">$xproc_helper_target</annotate>" \
         "$xproc_policy_source" || {
         echo 'Cross-process policy does not pin the fixed helper path.' >&2
+        exit 1
+    }
+    grep -Eq "^[[:space:]]*<action id=\"$ws_action_id\">[[:space:]]*$" "$ws_policy_source" || {
+        echo 'Workingset policy action ID does not match the fixed action.' >&2
+        exit 1
+    }
+    grep -Fq "<annotate key=\"org.freedesktop.policykit.exec.path\">$ws_helper_target</annotate>" \
+        "$ws_policy_source" || {
+        echo 'Workingset policy exec.path does not match the install target; refusing (A6).' >&2
         exit 1
     }
     if command -v pkexec >/dev/null 2>&1 && command -v pkaction >/dev/null 2>&1; then
@@ -245,7 +257,8 @@ manifest_targets() {
         printf '%s\n' \
             "$xproc_helper_target" \
             "$xproc_policy_target" \
-            "$ws_helper_target"
+            "$ws_helper_target" \
+            "$ws_policy_target"
     fi
 }
 if ((manifest_only)); then
@@ -294,6 +307,8 @@ if ((have_xproc)); then
     chown 0:0 "$stage/memreduct-zamak-workingset-helper"
     chmod 0755 "$stage/memreduct-zamak-workingset-helper"
     install -m 0755 -D "$stage/memreduct-zamak-workingset-helper" "$ws_helper_target"
+    install -m 0644 -D "$ws_policy_source" "$stage/memreduct-zamak-workingset.policy"
+    install -m 0644 -D "$stage/memreduct-zamak-workingset.policy" "$ws_policy_target"
 fi
 
 # Re-assert ownership/permissions on the installed helpers: install(1) is not a
@@ -347,6 +362,21 @@ if ((have_xproc)); then
     fi
     if ! pkaction --action-id "$xproc_action_id" >/dev/null 2>&1; then
         echo "FAIL Polkit does not report the dedicated action $xproc_action_id" >&2
+        fail=1
+    fi
+    # R8-R1 (A6): the workingset policy gets the same verification — the
+    # installed file must equal the reviewed source and must bind the
+    # dedicated action to the workingset helper's exact path.
+    wsowner="$(stat -c '%u:%g' "$ws_policy_target")"
+    [[ "$wsowner" == '0:0' ]] || { echo "FAIL workingset policy owner is $wsowner, expected 0:0" >&2; fail=1; }
+    wsmode="$(stat -c '%a' "$ws_policy_target")"
+    [[ "$wsmode" == '644' ]] || { echo "FAIL workingset policy mode is $wsmode, expected 644" >&2; fail=1; }
+    if ! cmp -s "$ws_policy_source" "$ws_policy_target"; then
+        echo 'FAIL installed workingset policy differs from the verified source.' >&2
+        fail=1
+    fi
+    if ! pkaction --action-id "$ws_action_id" >/dev/null 2>&1; then
+        echo "FAIL Polkit does not report the dedicated action $ws_action_id" >&2
         fail=1
     fi
 else

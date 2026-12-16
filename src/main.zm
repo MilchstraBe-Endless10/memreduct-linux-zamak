@@ -332,7 +332,10 @@ extern fn mr_wsbr_cancel() -> i64
 extern fn mr_wsbr_result_advised_bytes() -> i64
 extern fn mr_wsbr_result_accepted_bytes() -> i64
 extern fn mr_wsbr_result_mem_available_before_kib() -> i64
+extern fn mr_wsbr_result_mem_available_before_valid() -> i64
 extern fn mr_wsbr_result_mem_available_after_kib() -> i64
+extern fn mr_wsbr_result_mem_available_after_valid() -> i64
+extern fn mr_workingset_reserve_bytes() -> i64
 extern fn mr_wsbr_result_psi_before_centi() -> i64
 extern fn mr_wsbr_result_psi_after_centi() -> i64
 # R8 result-page contract (docs/R8-RECLAIM-MAP.md §6.1): requested (the
@@ -515,6 +518,10 @@ struct MainWindow:
     xproc_wsbr_preflight: i64
     xproc_after_wsbr_mem_before: i64
     xproc_after_wsbr_mem_after: i64
+    # R8-R1 (A2): 0 means that MemAvailable reading FAILED — the result page
+    # must show "unavailable", never a fake "0 KiB".
+    xproc_after_wsbr_mem_before_valid: i64
+    xproc_after_wsbr_mem_after_valid: i64
     # R8: what the syscall reported as accepted — distinct from advised and
     # from requested; the result page shows all three plus the settled
     # MemAvailable pair.
@@ -1279,6 +1286,13 @@ fn xproc_budget_limit(choice: i64) -> i64:
     if choice == 2: return 1073741824
     268435456
 
+# R8-R1 (A7): the workingset helper's REAL per-run ceiling is the GUI's own
+# batch schedule — 8 batches x 64 MiB = 512 MiB. A 1 GiB selection can never
+# execute; offering it as if it could was a false promise. The UI clamps the
+# selectable budget to the helper ceiling and says so.
+fn xproc_wsbr_budget_ceiling() -> i64:
+    8 * 64 * 1024 * 1024
+
 fn xproc_pageout_capacity(candidate_bytes: i64, rss_bytes: i64, private_resident_bytes: i64) -> i64:
     if candidate_bytes <= 0 or rss_bytes <= 0 or private_resident_bytes <= 0: return 0
     min(min(candidate_bytes, rss_bytes), private_resident_bytes)
@@ -1286,10 +1300,20 @@ fn xproc_pageout_capacity(candidate_bytes: i64, rss_bytes: i64, private_resident
 fn xproc_budget(candidate_bytes: i64, rss_bytes: i64, private_resident_bytes: i64, scope_bytes: i64, choice: i64, mode: i64) -> i64:
     let capacity = if mode == 1: scope_bytes else: xproc_pageout_capacity(candidate_bytes, rss_bytes, private_resident_bytes)
     if capacity <= 0: return 0
-    min(capacity, xproc_budget_limit(choice))
+    # R8-R1 (A7): the workingset helper's real ceiling clamps the choice.
+    let limit = if mode == 2: min(xproc_budget_limit(choice), xproc_wsbr_budget_ceiling()) else: xproc_budget_limit(choice)
+    min(capacity, limit)
 
 fn xproc_budget_limit_text(zh: bool, candidate_bytes: i64, rss_bytes: i64, private_resident_bytes: i64, scope_bytes: i64, choice: i64, mode: i64) -> string:
-    let requested = xproc_budget_limit(choice)
+    # R8-R1 (A7): the 1 GiB choice is not executable in the workingset mode —
+    # the helper's batch schedule caps a run at 8×64 MiB = 512 MiB, and the
+    # limit text must reflect the REAL ceiling, never the requested one.
+    let requested = if mode == 2 and xproc_budget_limit(choice) > xproc_wsbr_budget_ceiling():
+        xproc_wsbr_budget_ceiling()
+    else:
+        xproc_budget_limit(choice)
+    if mode == 2 and choice == 2:
+        return label(zh, "cap: helper batch ceiling (8×64 MiB)", "限幅：helper 批次上限（8×64 MiB）")
     if mode == 1:
         if scope_bytes < requested: return label(zh, "cap: app-scope charge", "限幅：应用作用域计费")
         return label(zh, "cap: selected budget", "限幅：所选预算")
@@ -1746,6 +1770,8 @@ fn xproc_finish(s: &mut MainWindow, result: i64):
         s.xproc_call_count = 0
         s.xproc_after_wsbr_mem_before = mr_wsbr_result_mem_available_before_kib()
         s.xproc_after_wsbr_mem_after = mr_wsbr_result_mem_available_after_kib()
+        s.xproc_after_wsbr_mem_before_valid = mr_wsbr_result_mem_available_before_valid()
+        s.xproc_after_wsbr_mem_after_valid = mr_wsbr_result_mem_available_after_valid()
         s.xproc_after_wsbr_psi_before = mr_wsbr_result_psi_before_centi()
         s.xproc_after_wsbr_psi_after = mr_wsbr_result_psi_after_centi()
         s.xproc_after_wsbr_pressure = mr_wsbr_result_stopped_by_pressure()
@@ -1815,7 +1841,9 @@ fn xproc_start_selected(s: &mut MainWindow):
     let start_result = if s.xproc_mode_choice == 2 and not s.xproc_simulation:
         # Q18-F: the workingset bridge re-derives every identity field from
         # /proc against the pinned snapshot before spawning anything.
-        mr_wsbr_snapshot_start(budget, 8, 0)
+        # R8-R1 (A4): the reserve is MANDATORY — the helper refuses a zero
+        # or sub-floor reserve, so the GUI passes the approved constant.
+        mr_wsbr_snapshot_start(budget, 8, mr_workingset_reserve_bytes())
     elif s.xproc_simulation:
         mr_runtime_xproc_start(s.xproc_request_id, s.xproc_mode_choice, s.xproc_target_pid, s.xproc_target_start_time, s.xproc_target_uid, s.xproc_target_identity_token, s.xproc_target_scope_hash, s.xproc_target_region_digest, s.xproc_target_bytes, s.xproc_target_regions, budget)
     else:
@@ -2524,7 +2552,12 @@ fn draw_xproc(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Colo
             p.text(panel.x + 9.0, panel.y + 68.0, label(s.zh, f"Requested (clamped ask): {xproc_bytes(s.xproc_requested_bytes)}", f"请求（限幅后）：{xproc_bytes(s.xproc_requested_bytes)}"), fg, size=8.0)
             p.text(panel.x + 9.0, panel.y + 84.0, label(s.zh, f"Advised (handed to MADV_PAGEOUT): {xproc_bytes(s.xproc_advised_bytes)}", f"建议（交给 MADV_PAGEOUT）：{xproc_bytes(s.xproc_advised_bytes)}"), fg, size=8.0)
             p.text(panel.x + 9.0, panel.y + 100.0, label(s.zh, f"Accepted (syscall reported): {xproc_bytes(s.xproc_after_wsbr_accepted)}", f"接受（syscall 上报）：{xproc_bytes(s.xproc_after_wsbr_accepted)}"), fg, size=8.0)
-            p.text(panel.x + 9.0, panel.y + 116.0, label(s.zh, f"Settled MemAvailable KiB (helper): {s.xproc_after_wsbr_mem_before} → {s.xproc_after_wsbr_mem_after}", f"稳态 MemAvailable（KiB，helper 实测）：{s.xproc_after_wsbr_mem_before} → {s.xproc_after_wsbr_mem_after}"), secondary, size=7.0)
+            # R8-R1 (C1): this is the helper's IMMEDIATE before/after pair
+            # (one kernel read either side of the run). It is NOT a 30 s
+            # settled measurement — the label must say so.
+            let mem_before_text = if s.xproc_after_wsbr_mem_before_valid == 0: label(s.zh, "unavailable", "不可用") else: f"{s.xproc_after_wsbr_mem_before}"
+            let mem_after_text = if s.xproc_after_wsbr_mem_after_valid == 0: label(s.zh, "unavailable", "不可用") else: f"{s.xproc_after_wsbr_mem_after}"
+            p.text(panel.x + 9.0, panel.y + 116.0, label(s.zh, f"MemAvailable KiB (helper, immediate before→after, NOT settled): {mem_before_text} → {mem_after_text}", f"MemAvailable（KiB，helper 即时前后对，非稳态）：{mem_before_text} → {mem_after_text}"), secondary, size=7.0)
             p.text(panel.x + 9.0, panel.y + 130.0, label(s.zh, f"PSI some avg300 centi: {s.xproc_after_wsbr_psi_before} → {s.xproc_after_wsbr_psi_after}", f"PSI some avg300（厘）：{s.xproc_after_wsbr_psi_before} → {s.xproc_after_wsbr_psi_after}"), secondary, size=7.0)
             if s.xproc_after_wsbr_pressure != 0:
                 p.text(panel.x + 9.0, panel.y + 144.0, label(s.zh, f"Stopped by a pressure gate (reason {s.xproc_after_wsbr_pressure_reason}).", f"因压力门停止（原因 {s.xproc_after_wsbr_pressure_reason}）。"), secondary, size=7.0)
@@ -5099,6 +5132,8 @@ fn main():
         xproc_wsbr_preflight: 0,
         xproc_after_wsbr_mem_before: -1,
         xproc_after_wsbr_mem_after: -1,
+        xproc_after_wsbr_mem_before_valid: 0,
+        xproc_after_wsbr_mem_after_valid: 0,
         xproc_after_wsbr_accepted: -1,
         xproc_after_wsbr_psi_before: 0,
         xproc_after_wsbr_psi_after: 0,

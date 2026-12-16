@@ -45,19 +45,27 @@
 #include <stdint.h>
 
 /* Fixed absolute paths. The helper installs to the first; the Polkit action
- * pins it. Only a test build may override them. */
+ * (R8-R1 A6: a DEDICATED action whose exec.path pins this exact path) pins
+ * it. Only a test build may override them. */
 #define MR_WSBR_PKEXEC "/usr/bin/pkexec"
-#define MR_WSBR_HELPER_PATH "/usr/local/bin/memreduct-zamak-workingset-helper"
-/* The policy file is not verified by this bridge (the workingset helper
- * intentionally reuses the crossproc action, so its policy checks are owned
- * by async_crossproc.c); only the marker scan gates the binary itself. */
+#define MR_WSBR_HELPER_PATH "/usr/libexec/memreduct-zamak-workingset-helper"
+/* R8-R1 (A6): the workingset helper has its OWN action whose exec.path
+ * annotation equals MR_WSBR_HELPER_PATH — the pre-R8 arrangement (reusing
+ * the crossproc action, whose exec.path points at a different binary) made
+ * pkexec fall through to the generic exec fallback instead of a reviewed
+ * action. The bridge verifies the policy file exists at preflight. */
 #define MR_WSBR_POLICY_PATH \
-    "/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy"
+    "/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy"
 
 /* Protocol version. Must equal MR_WORKINGSET_PROTOCOL_VERSION (declared in
  * workingset_helper.h); enforced by _Static_assert in the bridge, same pattern
  * as async_crossproc.c. */
 #define MR_WSBR_PROTOCOL_VERSION 1
+
+/* R8-R1 (A4): the approved non-zero production reserve, mirrored from the
+ * helper's own floor (workingset_helper.h). One constant, two enforcement
+ * points: the GUI passes it, the helper refuses anything smaller. */
+#define MR_WORKSET_RESERVE_FLOOR_BYTES MR_WORKINGSET_RESERVE_BYTES_MIN
 
 /* Start results. Nonnegative means a child was spawned. */
 enum mr_wsbr_start {
@@ -174,7 +182,9 @@ int64_t mr_wsbr_result_batches_attempted(void);
 int64_t mr_wsbr_result_batches_accepted(void);
 int64_t mr_wsbr_result_batches_rejected(void);
 int64_t mr_wsbr_result_mem_available_before_kib(void);
+int64_t mr_wsbr_result_mem_available_before_valid(void);
 int64_t mr_wsbr_result_mem_available_after_kib(void);
+int64_t mr_wsbr_result_mem_available_after_valid(void);
 int64_t mr_wsbr_result_psi_before_centi(void);
 int64_t mr_wsbr_result_psi_after_centi(void);
 int64_t mr_wsbr_result_stopped_by_pressure(void);
@@ -182,5 +192,9 @@ int64_t mr_wsbr_result_pressure_reason(void);
 int64_t mr_wsbr_result_error_code(void);
 int64_t mr_wsbr_result_exit_code(void);
 int64_t mr_wsbr_result_signal(void);
+
+/* R8-R1 (A4): the approved non-zero production reserve the GUI passes to
+ * every workingset start; the helper enforces the same floor itself. */
+int64_t mr_workingset_reserve_bytes(void);
 
 #endif /* MEMREDUCT_WORKINGSET_BRIDGE_H */

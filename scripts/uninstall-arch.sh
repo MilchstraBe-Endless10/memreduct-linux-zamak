@@ -18,10 +18,12 @@ manifest_targets() {
         /usr/bin/memreduct-zamak \
         /usr/libexec/memreduct-zamak-helper \
         /usr/libexec/memreduct-zamak-crossproc-helper \
+        /usr/libexec/memreduct-zamak-workingset-helper \
         /usr/local/bin/memreduct-zamak-workingset-helper \
         /usr/share/applications/memreduct-zamak.desktop \
         /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy \
         /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy \
+        /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy \
         /usr/share/licenses/memreduct-zamak/LICENSE \
         /usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md
 }

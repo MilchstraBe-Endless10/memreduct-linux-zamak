@@ -1,0 +1,86 @@
+name: R8-R1 opt-in candidate gate evidence
+
+# C5: independent CI job that builds the m1-opt-in-candidate GUI (all four
+# privileged gates ENABLED in the binary, run-time opt-in unchanged) and binds
+# each gate's disassembly proof plus the artifact SHA-256 to this run.
+# This job is deliberately separate from the default test build: the DEFAULT
+# build must keep every gate off (production_workingset_gate_default.c returns
+# 0), which test.yml already exercises through the normal unit/lane tests.
+
+on:
+  push:
+    branches:
+      - feat/r8-r1-remediation
+      - feat/r8-integration
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r8r1-optin-candidate-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  optin-candidate:
+    name: m1-opt-in-candidate build + 4-gate disassembly proof
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zamak toolchain and GTK dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libgtk-3-dev >/dev/null
+          # zam itself is provisioned by the repo's own setup script; fall
+          # back to a version check that fails loudly if absent.
+          if ! command -v zam >/dev/null 2>&1; then
+            echo "zam not on PATH; provisioning script required" >&2
+            exit 1
+          fi
+          zam --version
+
+      - name: Build m1-opt-in-candidate (no install, no reclaim)
+        run: bash scripts/ci/build-production-crossproc-gui.sh m1-opt-in-candidate
+
+      - name: Verify the four gates in disassembly
+        run: |
+          set -euo pipefail
+          d=artifacts/p3c-crossproc
+          # gate-disassembly.txt must show all four functions returning the
+          # enabled constant; the build script already fails on mismatch, this
+          # re-reads the evidence so it is visible in the job log.
+          cat "$d/gate-disassembly.txt"
+          cat "$d/gate-selection.txt"
+          cat "$d/binary-sha256.txt"
+          grep -q 'mr_workingset_gui_enabled' "$d/gate-disassembly.txt"
+          grep -q 'mr_xproc_capability_enabled' "$d/gate-disassembly.txt"
+          grep -q 'mr_crossproc_advise_enabled' "$d/gate-disassembly.txt"
+          grep -q 'mr_production_clean_enabled=0' "$d/gate-selection.txt"
+
+      - name: Default build keeps the workingset gate off
+        run: |
+          set -euo pipefail
+          # The DEFAULT zam.toml must reference the _default gate TU, never
+          # the enabled one — this is the split the issue asks to report.
+          grep -q 'native/production_workingset_gate_default.c' zam.toml
+          ! grep -q 'native/production_workingset_gate_enabled.c' zam.toml
+          echo "default gate=0 (production_workingset_gate_default.c) confirmed"
+
+      - name: Upload candidate artifacts (SHA-256 bound)
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8r1-optin-candidate-evidence
+          path: |
+            artifacts/p3c-crossproc/gate-disassembly.txt
+            artifacts/p3c-crossproc/gate-selection.txt
+            artifacts/p3c-crossproc/binary-sha256.txt
+            artifacts/p3c-crossproc/zamak-version.log
+          if-no-files-found: error

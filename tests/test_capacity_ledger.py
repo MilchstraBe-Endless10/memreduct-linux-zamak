@@ -11,6 +11,7 @@ Cached - Shmem and says so instead of claiming a reading that does not exist.
 
 import ctypes
 import os
+import pathlib
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +41,7 @@ BN_AVAIL_FLOOR = 1 << 2
 BN_DIRTY = 1 << 3
 BN_ZRAM_RATIO = 1 << 4
 BN_ZRAM_HIGH_WATER = 1 << 5      # R8 (B4)
+BN_SWAP_TELEMETRY = 1 << 7       # R8-R1 (B1): /proc/swaps unreadable -> anon refused
 BN_DISK_SWAP_NEAR_FULL = 1 << 6  # R8 (B4)
 
 RR_PSI_HIGH = 1 << 0
@@ -316,6 +318,10 @@ def make_sample_ledger(**over):
     led.zram_orig_data = SAMPLE_ZRAM_ORIG
     led.zram_compr_data = SAMPLE_ZRAM_COMPR
     led.zram_mem_used = SAMPLE_ZRAM_MEM_USED
+    # R8-R1 (B2): a healthy synthetic machine carries a valid mm_stat column
+    # 5 (mem_used_max ≈ 37% of disksize). A zero here now means UNKNOWN and
+    # refuses the anon budget — the two allow-tests below rely on this.
+    led.zram_max_used = SAMPLE_ZRAM_DISKSIZE * 37 // 100
     led.cgroup_system_current = SAMPLE_CG_SYSTEM
     led.cgroup_user_current = SAMPLE_CG_USER
     led.cgroup_init_current = SAMPLE_CG_INIT
@@ -390,6 +396,16 @@ class LedgerParserTest(unittest.TestCase):
         self.assertEqual(led.zram_compr_data, SAMPLE_ZRAM_COMPR)
         self.assertEqual(led.zram_mem_used, SAMPLE_ZRAM_MEM_USED)
         self.assertEqual(led.missing & MISSING_ZRAM, 0)
+
+    def test_mm_stat_parser_marks_truncated_line_missing(self):
+        """R8-R1 (B2): 解析层——截断的 mm_stat 行（缺第 5 列）置 MISSING_ZRAM，
+        高水位未知，绝不默认 0 放行。"""
+        root = self.root  # the per-test sample tree; overwrite mm_stat
+        zram = pathlib.Path(root) / 'sys' / 'block' / 'zram0'
+        (zram / 'mm_stat').write_text('1000000000 5000000000 2000000000\n')
+        led = self._read()
+        self.assertNotEqual(led.missing & MISSING_ZRAM, 0)
+        self.assertEqual(led.zram_max_used, 0)
 
     def test_cgroup_top_currents(self):
         led = self._read()
@@ -535,6 +551,40 @@ class BudgetLogicTest(unittest.TestCase):
         bud = self._query(led)
         self.assertEqual(bud.cls, CLS_REFUSE)
         self.assertNotEqual(bud.refuse_reason_bits & RR_MISSING, 0)
+
+    def test_swaps_unreadable_refuses_anon_budget(self):
+        """R8-R1 (B1): /proc/swaps 不可读 = swap 状态未知。未知不是安全：
+        匿名预算被拒（BN_SWAP_TELEMETRY），文件页回收不受 swap 影响、保留。"""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.missing = MISSING_SWAPS
+        bud = self._query(led)
+        self.assertNotEqual(bud.cls, CLS_REFUSE)  # not a whole-refusal case
+        self.assertNotEqual(bud.bottleneck_bits & BN_SWAP_TELEMETRY, 0)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes)
+
+    def test_mm_stat_truncated_high_water_unknown_refuses_anon(self):
+        """R8-R1 (B2): mm_stat 缺第 5 列（mem_used_max）→ 高水位未知 →
+        匿名预算拒绝；绝不把高水位默认为 0 后放行。"""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.zram_max_used = 0          # what a truncated mm_stat leaves
+        bud = self._query(led)
+        self.assertNotEqual(bud.cls, CLS_REFUSE)
+        self.assertNotEqual(bud.bottleneck_bits & BN_ZRAM_HIGH_WATER, 0)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes)
+
+    def test_meminfo_vanishes_mid_life_missing_bit(self):
+        """R8-R1 (B3): MemAvailable 缺失/损坏 → MISSING_MEMINFO → 全量拒绝
+        （Gate 1 在任何写之前）。"""
+        led = make_sample_ledger()
+        led.missing = MISSING_MEMINFO
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_REFUSE)
+        self.assertNotEqual(bud.refuse_reason_bits & RR_MISSING, 0)
+        self.assertEqual(bud.total_safe_bytes, 0)
 
     def test_swapped_receipt_excluded_from_budget(self):
         """已换出的 14.72 GiB（磁盘 swapfile）+ zram 压缩数据 4.70 GiB 是

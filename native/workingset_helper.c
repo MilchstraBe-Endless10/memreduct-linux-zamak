@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include "workingset_helper.h"
+#include "crossproc_protection.h"
 
 /* The installer and the GUI preflight scan this binary for the exact protocol
  * marker. External linkage keeps the constant in .rodata even though nothing
@@ -438,7 +439,11 @@ static int read_start_time(const char *root, int64_t pid, int64_t *out)
 /* /proc/<pid>/status "Uid:" line: real, effective, saved, fs. Ownership is
  * judged on the real uid, which is what a process owned by the invoking user
  * carries. */
-static int read_real_uid(const char *root, int64_t pid, uint32_t *out)
+/* R8-R1 (A5): all four target UIDs (real, effective, saved, filesystem)
+ * must parse, agree, and match the invoking user. A target with diverging
+ * credentials (setuid-style process) is refused — the GUI's candidate
+ * filtering is never the authority here. */
+static int read_target_uids(const char *root, int64_t pid, uint64_t out[4])
 {
     char path[MR_WS_PATH_MAX];
     char buffer[8192];
@@ -454,13 +459,25 @@ static int read_real_uid(const char *root, int64_t pid, uint32_t *out)
         if (next != NULL) {
             *next = '\0';
         }
-        if (strncmp(line, "Uid:", 4) == 0) {
-            char *end = NULL;
-            unsigned long value = strtoul(line + 4, &end, 10);
-            if (end == line + 4) {
-                return -1;
+        if (strncmp(line, "Uid:", 4) == 0 && (line[4] == ' ' || line[4] == '\t')) {
+            const char *cursor = line + 4;
+            for (size_t i = 0; i < 4u; i++) {
+                while (*cursor == ' ' || *cursor == '\t') {
+                    cursor++;
+                }
+                if (*cursor < '0' || *cursor > '9') {
+                    return -1;
+                }
+                unsigned long value = 0;
+                while (*cursor >= '0' && *cursor <= '9') {
+                    value = value * 10u + (unsigned long)(*cursor - '0');
+                    if (value > 0xFFFFFFFFul) {
+                        return -1;
+                    }
+                    cursor++;
+                }
+                out[i] = (uint64_t)value;
             }
-            *out = (uint32_t)value;
             return 0;
         }
         if (next == NULL) {
@@ -469,6 +486,7 @@ static int read_real_uid(const char *root, int64_t pid, uint32_t *out)
         line = next + 1;
     }
 }
+
 
 static int read_exe_digest(const char *root, int64_t pid, uint8_t out[32])
 {
@@ -493,6 +511,105 @@ struct ws_range {
     uint64_t start;
     uint64_t end;
 };
+
+/* R8-R1 (A5): the protection audit the crossproc helper enforces, reused
+ * (not re-decided) for the workingset helper: a root-owned target, a
+ * protected process name or exe, or a target outside the invoking user's
+ * own app scope is refused here, in the privileged helper — never only by
+ * the GUI's candidate list. Returns 0 when the target is an eligible
+ * user-owned application; -1 with *reason set on any protected/unknown
+ * shape (fail-closed: unreadable == refused). */
+static int audit_target_protection(const char *root, int64_t pid,
+                                   const char **reason)
+{
+    char buffer[8192];
+
+    /* Process name against the protected-name list. */
+    char path[MR_WS_PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/%lld/status", root, (long long)pid) < 0) {
+        *reason = "target_status_unreadable";
+        return -1;
+    }
+    if (read_text_file(path, buffer, sizeof(buffer)) != 0) {
+        *reason = "target_status_unreadable";
+        return -1;
+    }
+    char name[256];
+    int have_name = 0;
+    for (char *line = buffer; line != NULL; ) {
+        char *next = strchr(line, '\n');
+        if (next != NULL) *next = '\0';
+        if (strncmp(line, "Name:", 5) == 0) {
+            const char *cursor = line + 5;
+            while (*cursor == ' ' || *cursor == '\t') cursor++;
+            size_t n = strlen(cursor);
+            if (n >= sizeof(name)) n = sizeof(name) - 1u;
+            memcpy(name, cursor, n);
+            name[n] = '\0';
+            have_name = 1;
+            break;
+        }
+        line = next;
+        if (line != NULL) line++;
+    }
+    if (!have_name) {
+        *reason = "target_name_unreadable";
+        return -1;
+    }
+    if (mr_xproc_name_is_protected(name)) {
+        *reason = "target_is_protected_process";
+        return -1;
+    }
+
+    /* exe path against the protected-exe list. */
+    char exe[4096];
+    if (snprintf(path, sizeof(path), "%s/%lld/exe", root, (long long)pid) < 0) {
+        *reason = "target_exe_unverifiable";
+        return -1;
+    }
+    ssize_t exe_len = readlink(path, exe, sizeof(exe) - 1u);
+    if (exe_len < 0) {
+        *reason = "target_exe_unverifiable";
+        return -1;
+    }
+    exe[exe_len] = '\0';
+    int exe_protected = mr_xproc_exe_is_protected(exe);
+    if (exe_protected < 0) {
+        *reason = "target_exe_unverifiable";
+        return -1;
+    }
+    if (exe_protected != 0) {
+        *reason = "target_is_protected_process";
+        return -1;
+    }
+    return 0;
+}
+
+/* cgroup-aware variant: the user-app shape check needs the invoking uid. */
+static int audit_target_cgroup_user_app(const char *root, int64_t pid,
+                                        uint32_t invoking_uid, const char **reason)
+{
+    char path[MR_WS_PATH_MAX];
+    char cgroup[8192];
+    if (snprintf(path, sizeof(path), "%s/%lld/cgroup", root, (long long)pid) >= (int)sizeof(path)) {
+        *reason = "target_cgroup_unverifiable";
+        return -1;
+    }
+    if (read_text_file(path, cgroup, sizeof(cgroup)) != 0) {
+        *reason = "target_cgroup_unverifiable";
+        return -1;
+    }
+    int user_app = mr_xproc_cgroup_text_is_user_app(cgroup, invoking_uid);
+    if (user_app < 0) {
+        *reason = "target_cgroup_unverifiable";
+        return -1;
+    }
+    if (user_app == 0) {
+        *reason = "target_in_protected_cgroup";
+        return -1;
+    }
+    return 0;
+}
 
 /* Parse /proc/<pid>/maps: fills the range list and returns the FNV-1a digest
  * over the eligible ranges. Returns non-zero when the file cannot be read. */
@@ -681,13 +798,20 @@ static uint64_t read_vmstat_pswpin(void)
 
 /* What the swap layout looks like right now. */
 enum ws_swap_state {
-    WS_SWAP_UNKNOWN = 0,
-    WS_SWAP_OK = 1
+    WS_SWAP_UNKNOWN = 0,   /* /proc/swaps UNREADABLE — telemetry unavailable */
+    WS_SWAP_OK = 1,        /* readable, at least one swap device */
+    /* R8-R1 (A3): readable and NO swap devices at all — only this state may
+     * skip the swap-pressure gates, and only because "no swap" was VERIFIED. */
+    WS_SWAP_NONE = 2
 };
 
 struct ws_swap_info {
     int zram_present;      /* at least one zram swap device */
     int disk_swap_present; /* at least one non-zram swap device */
+    int zram_stat_ok;      /* R8-R1 (A3): the zram device's mm_stat/disksize
+                            * were both readable — the near-full gate's
+                            * evidence. 0 with zram_present=1 means UNKNOWN
+                            * occupancy, which refuses the run. */
     uint64_t zram_data;    /* orig bytes on the near-full-relevant zram device */
     uint64_t zram_disksize;
 };
@@ -795,6 +919,15 @@ static int read_swap_info(struct ws_swap_info *info)
                     }
                     type_buf[tl] = '\0';
                 }
+                /* R8-R1 (A3): strict parse. A non-empty data line whose swap
+                 * type is unrecognisable means the table is CORRUPT, not
+                 * empty — corrupt evidence refuses the run, it never slips
+                 * through as "verified no swap". */
+                if (type_buf[0] != '\0' &&
+                    strcmp(type_buf, "partition") != 0 &&
+                    strcmp(type_buf, "file") != 0) {
+                    return -1;
+                }
                 if (strcmp(type_buf, "partition") == 0 || strcmp(type_buf, "file") == 0) {
                     saw_any = 1;
                     if (basename_is_zram(cursor)) {
@@ -806,7 +939,11 @@ static int read_swap_info(struct ws_swap_info *info)
                         const char *slash = strrchr(cursor, '/');
                         const char *zname = (slash == NULL) ? cursor : slash + 1;
                         if (info->zram_disksize == 0) {
-                            (void)read_mm_stat_ratio(zname, info);
+                            if (read_mm_stat_ratio(zname, info) == 0) {
+                                info->zram_stat_ok = 1;
+                            }
+                        } else {
+                            info->zram_stat_ok = 1;
                         }
                     } else {
                         info->disk_swap_present = 1;
@@ -820,7 +957,7 @@ static int read_swap_info(struct ws_swap_info *info)
         }
         line = next + 1;
     }
-    return saw_any ? WS_SWAP_OK : WS_SWAP_UNKNOWN;
+    return saw_any ? WS_SWAP_OK : WS_SWAP_NONE;
 }
 
 /* Evaluate gates 1..3. Returns a pressure reason, or MR_WS_PRESSURE_NONE.
@@ -828,24 +965,46 @@ static int read_swap_info(struct ws_swap_info *info)
  * growth measured by the helper itself, never a caller-supplied number. */
 static uint8_t evaluate_pressure_gates(uint64_t pswpin_baseline)
 {
+    /* R8-R1 (A3): every gate below runs on evidence; when the evidence for a
+     * gate is UNREADABLE the run is refused — an unreadable source is never
+     * treated as "no swap activity" / "no pressure". */
     struct ws_swap_info swap;
-    if (read_swap_info(&swap) == WS_SWAP_OK) {
-        /* Gate 1: any zram swap device with data/disksize >= 90%. */
+    int swap_state = read_swap_info(&swap);
+    if (swap_state < 0) {
+        /* /proc/swaps missing, unreadable or corrupt: the swap picture is
+         * UNKNOWN, and both swap gates depend on it. */
+        return (uint8_t)MR_WS_PRESSURE_TELEMETRY_UNAVAILABLE;
+    }
+    if (swap_state == WS_SWAP_OK) {
+        /* Gate 1: any zram swap device with data/disksize >= 90%. With a zram
+         * device present but its mm_stat/disksize unreadable, occupancy is
+         * UNKNOWN — refused, never skipped. */
+        if (swap.zram_present && !swap.zram_stat_ok) {
+            return (uint8_t)MR_WS_PRESSURE_TELEMETRY_UNAVAILABLE;
+        }
         if (swap.zram_present && swap.zram_disksize > 0 &&
             swap.zram_data * MR_WS_ZRAM_FULL_DEN >= swap.zram_disksize * MR_WS_ZRAM_FULL_NUM) {
             return (uint8_t)MR_WS_PRESSURE_ZRAM_NEAR_FULL;
         }
-        /* Gate 2: measured swap-in growth on a non-zram device. */
-        if (swap.disk_swap_present && pswpin_baseline != UINT64_MAX) {
+        /* Gate 2: measured swap-in growth on a non-zram device. Both the
+         * baseline and the current reading must be verifiable. */
+        if (swap.disk_swap_present) {
             uint64_t current = read_vmstat_pswpin();
-            if (current != UINT64_MAX && current > pswpin_baseline) {
+            if (pswpin_baseline == UINT64_MAX || current == UINT64_MAX) {
+                return (uint8_t)MR_WS_PRESSURE_TELEMETRY_UNAVAILABLE;
+            }
+            if (current > pswpin_baseline) {
                 return (uint8_t)MR_WS_PRESSURE_DISK_SWAP_ACTIVE;
             }
         }
     }
-    /* Gate 3: PSI some avg300 above the stop threshold. */
+    /* Gate 3: PSI some avg300 above the stop threshold. An unreadable PSI is
+     * ALSO a refusal: pressure evidence is mandatory, not optional. */
     uint64_t psi = read_psi_some_avg300_centi();
-    if (psi != UINT64_MAX && psi > MR_WS_PSI_STOP_CENTI) {
+    if (psi == UINT64_MAX) {
+        return (uint8_t)MR_WS_PRESSURE_TELEMETRY_UNAVAILABLE;
+    }
+    if (psi > MR_WS_PSI_STOP_CENTI) {
         return (uint8_t)MR_WS_PRESSURE_PSI_HIGH;
     }
     return (uint8_t)MR_WS_PRESSURE_NONE;
@@ -900,6 +1059,16 @@ static int validate_request(const struct mr_workingset_request *req,
         reply->status = (uint32_t)MR_WS_BAD_REQUEST;
         return MR_WS_BAD_REQUEST;
     }
+    /* R8-R1 (A4): the reserve is mandatory and enforced HERE, in the
+     * privileged helper, from its own MemAvailable reads. A caller passing 0
+     * (or anything below the approved floor) must not be able to waive the
+     * system's own headroom, so the request is refused outright. */
+    if (req->action == (uint32_t)MR_WS_ACTION_PROCESS) {
+        if (req->reserve_bytes < MR_WORKINGSET_RESERVE_BYTES_MIN) {
+            reply->status = (uint32_t)MR_WS_BAD_REQUEST;
+            return MR_WS_BAD_REQUEST;
+        }
+    }
     if (req->action == (uint32_t)MR_WS_ACTION_PROCESS) {
         if (req->pid <= 0) {
             reply->status = (uint32_t)MR_WS_BAD_REQUEST;
@@ -934,6 +1103,8 @@ struct ws_target_ctx {
     int pidfd;
     struct ws_range *ranges;
     size_t range_count;
+    uint64_t maps_digest;  /* R8-R1 (A1): the digest this review verified —
+                            * every batch re-checks the live digest against it. */
 };
 
 static int toctou_verify(const struct mr_workingset_request *req,
@@ -955,7 +1126,9 @@ static int toctou_verify(const struct mr_workingset_request *req,
     }
     ctx->pidfd = pidfd;
 
-    /* Step 2: start_time must match, so a recycled pid is refused. */
+    /* Step 2: start_time must match, so a recycled pid is refused. The pidfd
+     * + start_time pair also closes the execve race: a same-pid replacement
+     * process cannot reproduce the pinned start_time. */
     int64_t start_time = 0;
     if (read_start_time(root, req->pid, &start_time) != 0 || start_time != req->start_time) {
         reply->error_code = (int64_t)ESRCH;
@@ -963,10 +1136,34 @@ static int toctou_verify(const struct mr_workingset_request *req,
         return MR_WS_TARGET_GONE;
     }
 
-    /* Step 3: the process must belong to the invoking user pkexec reported —
-     * the request's own caller_uid field is never consulted here. */
-    uint32_t owner = 0;
-    if (read_real_uid(root, req->pid, &owner) != 0 || owner != invoking_uid) {
+    /* Step 3 (R8-R1 A5): all four target UIDs — real, effective, saved,
+     * filesystem — must parse, agree, equal the invoking user, and the
+     * target must not be root-owned. */
+    uint64_t uids[4] = {0, 0, 0, 0};
+    if (read_target_uids(root, req->pid, uids) != 0 ||
+        uids[0] != uids[1] || uids[0] != uids[2] || uids[0] != uids[3]) {
+        reply->error_code = (int64_t)EACCES;
+        reply->status = (uint32_t)MR_WS_WRONG_OWNER;
+        return MR_WS_WRONG_OWNER;
+    }
+    if (uids[0] == 0u) {
+        reply->error_code = (int64_t)EACCES;
+        reply->status = (uint32_t)MR_WS_WRONG_OWNER;
+        return MR_WS_WRONG_OWNER;
+    }
+    if (uids[0] != (uint64_t)invoking_uid) {
+        reply->error_code = (int64_t)EACCES;
+        reply->status = (uint32_t)MR_WS_WRONG_OWNER;
+        return MR_WS_WRONG_OWNER;
+    }
+
+    /* Step 3b (R8-R1 A5): the same protection audit the crossproc helper
+     * enforces — protected names/exes and the invoking user's own app-scope
+     * cgroup shape — re-derived here, in the privileged helper. */
+    const char *audit_reason = NULL;
+    if (audit_target_protection(root, req->pid, &audit_reason) != 0 ||
+        audit_target_cgroup_user_app(root, req->pid, invoking_uid, &audit_reason) != 0) {
+        (void)audit_reason;
         reply->error_code = (int64_t)EACCES;
         reply->status = (uint32_t)MR_WS_WRONG_OWNER;
         return MR_WS_WRONG_OWNER;
@@ -983,13 +1180,15 @@ static int toctou_verify(const struct mr_workingset_request *req,
 
     /* Step 5: re-compute the mapping digest over the eligible ranges; the
      * ranges are kept for the batch loop, so the reclaim set is exactly the
-     * one this review saw. */
+     * one this review saw. The digest is retained so every batch can verify
+     * the target's maps have not moved underneath it. */
     uint64_t maps_digest = 0;
     if (scan_maps(root, req->pid, &ctx->ranges, &ctx->range_count, &maps_digest) != 0) {
         reply->error_code = (int64_t)EACCES;
         reply->status = (uint32_t)MR_WS_IDENTITY_CHANGED;
         return MR_WS_IDENTITY_CHANGED;
     }
+    ctx->maps_digest = maps_digest;
     int matches = (req->scope_hash == 0u || req->scope_hash == maps_digest) &&
                   (req->region_digest == 0u || req->region_digest == maps_digest);
     if (!matches) {
@@ -1073,8 +1272,10 @@ int mr_workingset_run(const struct mr_workingset_request *req,
     }
 
     /* Pressure precheck (gates 1-3) BEFORE any identity work: on an already
-     * saturating machine the helper should not even open the target. */
+     * saturating machine the helper should not even open the target. An
+     * UNREADABLE telemetry source refuses the run — it is not "no pressure". */
     reply->psi_some_avg300_before_centi = read_psi_some_avg300_centi();
+    reply->psi_before_valid = (reply->psi_some_avg300_before_centi != UINT64_MAX) ? 1u : 0u;
     uint64_t pswpin_baseline = read_vmstat_pswpin();
     uint8_t reason = evaluate_pressure_gates(pswpin_baseline);
     if (reason != (uint8_t)MR_WS_PRESSURE_NONE) {
@@ -1094,8 +1295,20 @@ int mr_workingset_run(const struct mr_workingset_request *req,
         return status;
     }
 
+    /* R8-R1 (A2): MemAvailable is MANDATORY evidence before the first
+     * write. Unreadable, missing or malformed meminfo refuses the whole run
+     * with zero writes — it is never reinterpreted as "0 KiB free" or
+     * "infinite headroom". */
     int64_t mem_before = read_mem_available_kib();
-    reply->mem_available_before_kib = mem_before < 0 ? 0u : (uint64_t)mem_before;
+    if (mem_before < 0) {
+        reply->mem_available_before_valid = 0u;
+        reply->mem_available_before_kib = 0u;
+        reply->status = (uint32_t)MR_WS_MEASUREMENT_UNAVAILABLE;
+        reply->error_code = (int64_t)EIO;
+        return (int)reply->status;
+    }
+    reply->mem_available_before_valid = 1u;
+    reply->mem_available_before_kib = (uint64_t)mem_before;
 
     uint64_t remaining = req->max_bytes;
     uint32_t batch_limit = req->max_batches;
@@ -1127,17 +1340,47 @@ int mr_workingset_run(const struct mr_workingset_request *req,
                 take = remaining;
             }
 
-            /* Inter-batch boundary: after the first batch, re-check identity
-             * and every pressure gate before touching the target again. */
+            /* Inter-batch boundary (R8-R1 A1): after the first batch, the
+             * FULL identity review runs again before touching the target:
+             * pidfd instance + start_time, all four UIDs, exe digest, live
+             * maps digest, and every pressure gate. A pidfd cannot by itself
+             * detect execve of a same-pid successor — start_time does — and
+             * a re-map inside the SAME instance invalidates the saved
+             * ranges, so the live digest must match the reviewed one; stale
+             * ranges are never used after any identity failure. */
             if (reply->batches_attempted > 0u) {
                 int64_t start_time = 0;
-                uint32_t owner = 0;
+                uint64_t uids[4] = {0, 0, 0, 0};
+                uint8_t digest[32];
+                struct ws_range *live_ranges = NULL;
+                size_t live_count = 0;
+                uint64_t live_digest = 0;
+                const char *audit_reason = NULL;
                 if (read_start_time(proc_root(), req->pid, &start_time) != 0 ||
                     start_time != req->start_time) {
                     reply->status = (uint32_t)MR_WS_TARGET_GONE;
                     goto done;
                 }
-                if (read_real_uid(proc_root(), req->pid, &owner) != 0 || owner != invoking_uid) {
+                if (read_target_uids(proc_root(), req->pid, uids) != 0 ||
+                    uids[0] != uids[1] || uids[0] != uids[2] || uids[0] != uids[3] ||
+                    uids[0] == 0u || uids[0] != (uint64_t)invoking_uid) {
+                    reply->status = (uint32_t)MR_WS_WRONG_OWNER;
+                    goto done;
+                }
+                if (read_exe_digest(proc_root(), req->pid, digest) != 0 ||
+                    memcmp(digest, req->exe_digest, sizeof(digest)) != 0) {
+                    reply->status = (uint32_t)MR_WS_IDENTITY_CHANGED;
+                    goto done;
+                }
+                if (scan_maps(proc_root(), req->pid, &live_ranges, &live_count, &live_digest) != 0 ||
+                    live_digest != ctx.maps_digest) {
+                    free(live_ranges);
+                    reply->status = (uint32_t)MR_WS_IDENTITY_CHANGED;
+                    goto done;
+                }
+                free(live_ranges);
+                if (audit_target_protection(proc_root(), req->pid, &audit_reason) != 0 ||
+                    audit_target_cgroup_user_app(proc_root(), req->pid, invoking_uid, &audit_reason) != 0) {
                     reply->status = (uint32_t)MR_WS_WRONG_OWNER;
                     goto done;
                 }
@@ -1149,11 +1392,25 @@ int mr_workingset_run(const struct mr_workingset_request *req,
                 }
             }
 
-            /* Gate 4: MemAvailable must stay above the reserve, measured by
-             * the helper itself, with THIS batch's size taken into account. */
+            /* Gate 4 (R8-R1 A2): MemAvailable is mandatory before EVERY
+             * batch and must stay above the reserve, measured by the helper
+             * itself, with THIS batch's size taken into account. An
+             * unreadable reading refuses further batches — never treated as
+             * "infinite headroom" or "0 KiB free". */
             int64_t avail = read_mem_available_kib();
-            if (avail >= 0) {
-                reply->mem_available_before_kib = (uint64_t)avail;
+            if (avail < 0) {
+                reply->mem_available_before_valid = 0u;
+                reply->mem_available_before_kib = 0u;
+                reply->status = (reply->batches_attempted == 0u)
+                                    ? (uint32_t)MR_WS_MEASUREMENT_UNAVAILABLE
+                                    : (uint32_t)MR_WS_PARTIAL;
+                reply->error_code = (int64_t)EIO;
+                finish_reply_pressure(reply, (uint8_t)MR_WS_PRESSURE_TELEMETRY_UNAVAILABLE);
+                goto done;
+            }
+            reply->mem_available_before_valid = 1u;
+            reply->mem_available_before_kib = (uint64_t)avail;
+            {
                 uint64_t avail_bytes = (uint64_t)avail * 1024u;
                 if (avail_bytes < req->reserve_bytes + take) {
                     finish_reply_pressure(reply, (uint8_t)MR_WS_PRESSURE_MEMAVAIL_FLOOR);
@@ -1194,8 +1451,11 @@ int mr_workingset_run(const struct mr_workingset_request *req,
 done:
     ;
     int64_t mem_after = read_mem_available_kib();
+    reply->mem_available_after_valid = (mem_after >= 0) ? 1u : 0u;
     reply->mem_available_after_kib = mem_after < 0 ? 0u : (uint64_t)mem_after;
     reply->psi_some_avg300_after_centi = read_psi_some_avg300_centi();
+    reply->psi_after_valid =
+        (reply->psi_some_avg300_after_centi != UINT64_MAX) ? 1u : 0u;
     if (ctx.pidfd >= 0) {
         (void)close(ctx.pidfd);
     }

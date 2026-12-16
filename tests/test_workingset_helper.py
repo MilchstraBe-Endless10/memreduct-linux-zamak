@@ -37,6 +37,7 @@ WS_BUDGET_REFUSED = 7
 WS_PRESSURE_REFUSED = 8
 WS_PARTIAL = 9
 WS_IO_ERROR = 10
+WS_MEASUREMENT_UNAVAILABLE = 11  # R8-R1 (A2): zero writes, evidence missing
 
 # Pressure reasons.
 PRESSURE_NONE = 0
@@ -44,6 +45,7 @@ PRESSURE_ZRAM_NEAR_FULL = 1
 PRESSURE_DISK_SWAP_ACTIVE = 2
 PRESSURE_PSI_HIGH = 3
 PRESSURE_MEMAVAIL_FLOOR = 4
+PRESSURE_TELEMETRY_UNAVAILABLE = 5  # R8-R1 (A3)
 
 ACTION_PROCESS = 1
 ACTION_SCOPE = 2
@@ -64,6 +66,10 @@ FORBIDDEN_IN_CORE = ('kill(', 'ptrace(', 'drop_caches', 'system(',
                      'O_WRONLY', 'O_RDWR', 'fwrite', 'unlink')
 
 KIIB = 1024
+
+# R8-R1 (A4): the helper now MANDATES a non-zero reserve of at least
+# this floor; requests below it are refused before any read.
+WS_RESERVE_FLOOR_BYTES = 512 * KIIB * KIIB
 
 
 def stat_line(pid, start_time, comm='fake'):
@@ -133,6 +139,11 @@ class MockProc:
             f'Name:\tfake\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
         os.symlink(exe_target, entry / 'exe')
         (entry / 'maps').write_text(maps)
+        # R8-R1 (A5): the helper now audits the cgroup too (the crossproc
+        # protection rules apply to the workingset helper as well), so the
+        # fixture target lives in the invoking user's own app scope.
+        (entry / 'cgroup').write_text(
+            f'0::/user.slice/user-{uid}.slice/app.slice/app-fake.scope\n')
         return entry
 
     # --- pressure fixtures ---------------------------------------------
@@ -231,7 +242,8 @@ class WorkingSetTestCase(unittest.TestCase):
 
     def make_request(self, pid, start_time, exe_target, uid=None,
                      maps='0x1000-0x11000 r--p 00000000 00:00 0 \n',
-                     max_bytes=1 * KIIB * KIIB, max_batches=8, reserve_bytes=0,
+                     max_bytes=1 * KIIB * KIIB, max_batches=8,
+                     reserve_bytes=WS_RESERVE_FLOOR_BYTES,
                      scope_hash=None, region_digest=None):
         req = MrWorkingsetRequest()
         req.protocol = PROTOCOL
@@ -319,7 +331,13 @@ class MrWorkingsetReply(ctypes.Structure):
         ('psi_some_avg300_after_centi', ctypes.c_uint64),
         ('stopped_by_pressure', ctypes.c_uint8),
         ('pressure_reason', ctypes.c_uint8),
-        ('reserved', ctypes.c_uint8 * 6),
+        # R8-R1 (A2): validity flags for the MemAvailable pair (repurposed
+        # reserved bytes; same struct size). 0 = the reading FAILED.
+        ('mem_available_before_valid', ctypes.c_uint8),
+        ('mem_available_after_valid', ctypes.c_uint8),
+        ('psi_before_valid', ctypes.c_uint8),
+        ('psi_after_valid', ctypes.c_uint8),
+        ('reserved', ctypes.c_uint8 * 2),
     ]
 
 
@@ -669,7 +687,8 @@ class TestPressureGates(WorkingSetTestCase):
         self.proc.set_meminfo(1024)  # 1 MiB available
         request = self.make_request(pid=4242, start_time=4242,
                                     exe_target='/fixture/app-4242',
-                                    maps=self.maps, reserve_bytes=2 * KIIB * KIIB)
+                                    maps=self.maps,
+                                    reserve_bytes=WS_RESERVE_FLOOR_BYTES)
         self.provision_target(self.proc, 4242, request)
         rc, reply = self.run_request(self.library, request)
         self.assertEqual(rc, WS_PRESSURE_REFUSED)
@@ -714,11 +733,11 @@ class TestBatchStops(WorkingSetTestCase):
         request = self.make_request(pid=4242, start_time=4242,
                                     exe_target='/fixture/app-4242',
                                     maps=self.maps, max_bytes=0x20000,
-                                    reserve_bytes=1 * KIIB * KIIB)
+                                    reserve_bytes=WS_RESERVE_FLOOR_BYTES)
         self.provision_target(self.proc, 4242, request)
 
         def after_first_madvise(_call):
-            self.proc.set_meminfo(512)  # would breach the 1 MiB reserve
+            self.proc.set_meminfo(512 * 1024)  # 500 MiB: below the 512 MiB floor
 
         self.on_madvise = after_first_madvise
         rc, reply = self.run_request(self.library, request)
@@ -863,7 +882,7 @@ class TestSelfTargetedRealRun(unittest.TestCase):
         request.region_digest = request.scope_hash
         request.max_bytes = 64 * KIIB * KIIB
         request.max_batches = 1
-        request.reserve_bytes = 0
+        request.reserve_bytes = WS_RESERVE_FLOOR_BYTES
 
         library.mr_workingset_run.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
                                               ctypes.c_void_p]
@@ -878,6 +897,164 @@ class TestSelfTargetedRealRun(unittest.TestCase):
         print(f'\nreal self-targeted run: status={rc} '
               f'advised={reply.advised_bytes} accepted={reply.accepted_bytes} '
               f'reason={reply.pressure_reason}')
+
+
+class TestFailClosedTelemetry(WorkingSetTestCase):
+    """R8-R1 (A2/A3, issue D): every refusal below must happen BEFORE any
+    write lands, and a mid-run telemetry loss must stop further batches.
+    The proof in every case is madvise_calls == [] or a bounded call count
+    plus the explicit unavailable status."""
+
+    def setUp(self):
+        self.proc = MockProc(self.work / f'ws-{self.id()}')
+        self.library = self.build_library(f'libws-fc-{self.id()}.so')
+        self.install_hooks(self.library, self.proc)
+        self.set_proc_env(self.proc)
+        self.addCleanup(self.restore_env)
+        self.maps = '0x1000-0x11000 r--p 00000000 00:00 0 \n'
+
+    def make_valid(self, **kw):
+        kw.setdefault('maps', self.maps)
+        request = self.make_request(pid=4242, start_time=4242,
+                                    exe_target='/fixture/app-4242', **kw)
+        self.provision_target(self.proc, 4242, request)
+        return request
+
+    def test_memavail_unreadable_before_first_batch_zero_writes(self):
+        # R8-R1 (A2): unreadable MemAvailable is a refusal, not "infinite".
+        (self.proc.proc / 'meminfo').write_text('corrupt garbage\n')
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_MEASUREMENT_UNAVAILABLE)
+        self.assertEqual(reply.batches_attempted, 0)
+        self.assertEqual(self.madvise_calls, [])
+        self.assertEqual(reply.mem_available_before_valid, 0)
+
+    def test_memavail_missing_file_zero_writes(self):
+        (self.proc.proc / 'meminfo').unlink()
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_MEASUREMENT_UNAVAILABLE)
+        self.assertEqual(self.madvise_calls, [])
+        self.assertEqual(reply.mem_available_before_valid, 0)
+
+    def test_memavail_dies_after_batch_one_stops_further_batches(self):
+        # Two ranges => at least two batches; the telemetry dies after the
+        # first write. The second batch must NOT be issued.
+        two = self.maps + '0x20000-0x30000 r--p 00000000 00:00 0 \n'
+        request = self.make_valid(max_bytes=2 * 0x10000, maps=two)
+
+        def kill_meminfo(_call):
+            (self.proc.proc / 'meminfo').unlink()
+
+        self.on_madvise = kill_meminfo
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(len(self.madvise_calls), 1,
+                         'no batch may follow a lost MemAvailable reading')
+        self.assertEqual(reply.batches_attempted, 1)
+        self.assertIn(rc, (WS_PARTIAL, WS_MEASUREMENT_UNAVAILABLE))
+        self.assertEqual(reply.pressure_reason, PRESSURE_TELEMETRY_UNAVAILABLE)
+
+    def test_swaps_unreadable_refuses_with_telemetry_reason(self):
+        # R8-R1 (A3): unreadable /proc/swaps is UNKNOWN swap state — refuse.
+        (self.proc.proc / 'swaps').write_text(
+            'Filename\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+            'garbage without valid columns\n')
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_PRESSURE_REFUSED)
+        self.assertEqual(reply.pressure_reason, PRESSURE_TELEMETRY_UNAVAILABLE)
+        self.assertEqual(self.madvise_calls, [])
+
+    def test_swaps_absent_is_verified_no_swap_and_runs(self):
+        # The OTHER branch: a readable, EMPTY swaps file is VERIFIED no-swap;
+        # gates 1-2 are legitimately skipped and the run proceeds.
+        (self.proc.proc / 'swaps').write_text('Filename\t\tType\t\tSize\n')
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertNotEqual(rc, WS_PRESSURE_REFUSED)
+        self.assertNotEqual(reply.pressure_reason, PRESSURE_TELEMETRY_UNAVAILABLE)
+
+    def test_zram_present_but_mm_stat_missing_refuses(self):
+        self.proc.set_swaps(('zram0',))
+        # zram0 exists in /proc/swaps but its sysfs evidence is absent —
+        # the fixture pre-populates mm_stat/disksize, so remove them.
+        import shutil
+        shutil.rmtree(self.proc.sys / 'block' / 'zram0')
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_PRESSURE_REFUSED)
+        self.assertEqual(reply.pressure_reason, PRESSURE_TELEMETRY_UNAVAILABLE)
+        self.assertEqual(self.madvise_calls, [])
+
+    def test_psi_unreadable_refuses_zero_writes(self):
+        (self.proc.proc / 'pressure' / 'memory').unlink()
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_PRESSURE_REFUSED)
+        self.assertEqual(reply.pressure_reason, PRESSURE_TELEMETRY_UNAVAILABLE)
+        self.assertEqual(self.madvise_calls, [])
+
+    def test_pswpin_unreadable_with_disk_swap_refuses(self):
+        self.proc.set_swaps(('/dev/sda2',))
+        (self.proc.proc / 'vmstat').unlink()
+        request = self.make_valid()
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_PRESSURE_REFUSED)
+        self.assertEqual(reply.pressure_reason, PRESSURE_TELEMETRY_UNAVAILABLE)
+        self.assertEqual(self.madvise_calls, [])
+
+    def test_reserve_below_floor_is_refused_before_any_read(self):
+        # R8-R1 (A4): a caller cannot waive the headroom by passing 0 (or
+        # anything under the approved floor); refused with zero kernel reads
+        # of the target's memory.
+        request = self.make_valid(reserve_bytes=1)
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_BAD_REQUEST)
+        self.assertEqual(self.madvise_calls, [])
+
+    def test_inter_batch_maps_change_is_identity_changed(self):
+        # R8-R1 (A1): a re-map between batches must invalidate the SAVED
+        # ranges — the old addresses are never used after the digest moves.
+        two = self.maps + '0x20000-0x30000 r--p 00000000 00:00 0 \n'
+        request = self.make_valid(max_bytes=2 * 0x10000, maps=two)
+
+        def remap(_call):
+            (self.proc.proc / '4242' / 'maps').write_text(
+                '0x99900000-0x99901000 r--p 00000000 00:00 0 \n')
+
+        self.on_madvise = remap
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(len(self.madvise_calls), 1,
+                         'stale ranges must not be reused')
+        self.assertEqual(rc, WS_IDENTITY_CHANGED)
+
+    def test_inter_batch_exe_change_is_identity_changed(self):
+        two = self.maps + '0x20000-0x30000 r--p 00000000 00:00 0 \n'
+        request = self.make_valid(max_bytes=2 * 0x10000, maps=two)
+
+        def swap_exe(_call):
+            p = self.proc.proc / '4242' / 'exe'
+            p.unlink()
+            p.symlink_to('/fixture/app-other')
+
+        self.on_madvise = swap_exe
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(len(self.madvise_calls), 1)
+        self.assertEqual(rc, WS_IDENTITY_CHANGED)
+
+    def test_inter_batch_uid_flip_stops(self):
+        two = self.maps + '0x20000-0x30000 r--p 00000000 00:00 0 \n'
+        request = self.make_valid(max_bytes=2 * 0x10000, maps=two)
+
+        def flip_uid(_call):
+            p = self.proc.proc / '4242' / 'status'
+            p.write_text('Name:\tfake\nUid:\t0\t0\t0\t0\n')
+
+        self.on_madvise = flip_uid
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(len(self.madvise_calls), 1)
+        self.assertEqual(rc, WS_WRONG_OWNER)
 
 
 class TestStaticDiscipline(WorkingSetTestCase):

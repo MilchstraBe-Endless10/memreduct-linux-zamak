@@ -1062,15 +1062,28 @@ class CalibRun:
                             break
                         continue
                     consecutive_skips = 0
-                    # Rotate action-arm order; the R7 baseline anchors.
+                    # R8-R1 (C3): arm order is PRE-REGISTERED-balanced per
+                    # round via a deterministic shuffled rotation (seed
+                    # derived from the run seed + round index and RECORDED
+                    # in the round record). No arm — not the R7 baseline,
+                    # not the control — anchors every round; fixed-first
+                    # order is a known ordering bias in paired designs.
                     rest = [a for a in arms if a != R7_BASELINE_ARM]
-                    order = ([R7_BASELINE_ARM] + rest if completed % 2 == 0
-                             else [R7_BASELINE_ARM] + list(reversed(rest)))
-                    log("pairs %d/%d: order=%s calm=ok"
-                        % (completed + 1, self.args.pairs, order))
+                    rot = completed % (len(rest) + 1)
+                    rotated_rest = rest[rot:] + rest[:rot]
+                    if completed % 2 == 1:
+                        rotated_rest = list(reversed(rotated_rest))
+                    order = ([R7_BASELINE_ARM] + rotated_rest
+                             if rot == 0 else rotated_rest[:1] +
+                             [R7_BASELINE_ARM] + rotated_rest[1:])
+                    round_seed = (self.args.seed + completed) & 0xFFFFFFFF
+                    order = __import__("random").Random(round_seed).sample(
+                        order, len(order))
+                    log("pairs %d/%d: order=%s calm=ok seed=%d"
+                        % (completed + 1, self.args.pairs, order, round_seed))
                     rnd = self.run_round(order, settle_s=self.args.settle_s)
                     rnd.update({"phase": "pairs", "round": completed,
-                                "calm_gate": gate_r})
+                                "calm_gate": gate_r, "order_seed": round_seed})
                     rounds.append(rnd)
                     if rnd["valid"]:
                         completed += 1
@@ -1296,6 +1309,10 @@ def main():
                         help="rounds per action arm in screening")
     parser.add_argument("--screen-min-valid", type=int, default=3)
     parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=20261215,
+                        help="R8-R1 (C3): base seed for the per-round balanced "
+                             "arm order; per-round seed = base + round, recorded "
+                             "in every round record")
     parser.add_argument("--condition-pairs", type=int, default=2)
     parser.add_argument("--retention-rounds", type=int, default=2)
     parser.add_argument("--candidates", default="",
