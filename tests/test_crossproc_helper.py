@@ -1887,6 +1887,10 @@ class InstallSurfaceTest(unittest.TestCase):
         os.makedirs(native_dir, exist_ok=True)
         shutil.copy2(os.path.join(ROOT, "scripts", "install-arch.sh"),
                      os.path.join(root, "scripts", "install-arch.sh"))
+        # R8-R4: the installer sources the shared transaction lib.
+        os.makedirs(os.path.join(root, "scripts", "lib"), exist_ok=True)
+        shutil.copy2(os.path.join(ROOT, "scripts", "lib", "install_transaction.sh"),
+                     os.path.join(root, "scripts", "lib", "install_transaction.sh"))
         shutil.copy2(HELPER_H, os.path.join(native_dir, "crossproc_helper.h"))
         # install-arch.sh reads the workingset protocol version from this
         # header during the same preflight; the fixture repo needs it too.
@@ -2046,6 +2050,9 @@ class InstallSurfaceTest(unittest.TestCase):
             os.makedirs(policy_dir, exist_ok=True)
             shutil.copy2(os.path.join(ROOT, "scripts", "install-arch.sh"),
                          os.path.join(root, "scripts", "install-arch.sh"))
+            os.makedirs(os.path.join(root, "scripts", "lib"), exist_ok=True)
+            shutil.copy2(os.path.join(ROOT, "scripts", "lib", "install_transaction.sh"),
+                         os.path.join(root, "scripts", "lib", "install_transaction.sh"))
             shutil.copy2(POLICY, os.path.join(policy_dir, os.path.basename(POLICY)))
             shutil.copy2(PAGE_CACHE_POLICY,
                          os.path.join(policy_dir, os.path.basename(PAGE_CACHE_POLICY)))

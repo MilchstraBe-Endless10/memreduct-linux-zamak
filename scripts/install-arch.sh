@@ -59,6 +59,8 @@ expected_owner() {
     if [[ -n "$prefix" ]]; then printf '%s:%s' "$(id -u)" "$(id -g)"; else printf '0:0'; fi
 }
 running_as_root() { [[ -z "$prefix" ]] && (( $(id -u) == 0 )); }
+# R8-R4 (A/B): shared manifest validation, restore loop and lock.
+source "$root/scripts/lib/install_transaction.sh"
 if ((preflight_only == 0 && manifest_only == 0)) && [[ -z "$prefix" ]] && (( $(id -u) != 0 )); then
     echo 'Install requires root (sudo). Nothing was written.' >&2
     exit 1
@@ -349,9 +351,17 @@ fi
 # Install into a private staging directory first, then move into place, so a
 # failure part-way cannot leave a half-written privileged helper behind.
 stage="$(mktemp -d)"
-# Preliminary trap: from here to the transaction trap below, a failure must
-# not leave the staging directory behind.
-trap 'rm -rf -- "$stage"' EXIT
+backup_root=''
+backup_dir=''
+# Preliminary trap: from here to the transaction trap below NOTHING has been
+# written to any install target, so a failure only needs to remove the
+# staging tree and any half-created backup directory.
+discard_incomplete() {
+    rm -rf -- "$stage"
+    [[ -z "$backup_dir" ]] || rm -rf -- "$backup_dir"
+    [[ -z "${allowed_targets_file:-}" ]] || rm -f -- "$allowed_targets_file"
+}
+trap discard_incomplete EXIT
 
 echo "Installing native GUI: $bin"
 install -m 755 -D "$bin" "$stage/memreduct-zamak"
@@ -391,6 +401,10 @@ if [[ -n "$prefix" ]]; then
 else
     backup_root="${MEMREDUCT_ZAMAK_BACKUP_ROOT:-/var/lib/memreduct-zamak-backup}"
 fi
+# R8-R4 (B): serialise installs and rollbacks -- a second transaction must
+# fail fast instead of racing the first one's backup or restore.
+install -d -m 700 "$backup_root"
+transaction_lock "$backup_root/.install-lock" || exit 1
 backup_dir="$backup_root/$(date +%Y%m%d-%H%M%S-%N)"
 install -d -m 700 "$backup_root" "$backup_dir" "$backup_dir/files"
 if running_as_root; then
@@ -414,6 +428,15 @@ for ((i = 0; i < ${#plan_targets[@]}; i++)); do
         printf 'absent\t%s\t-\t-\t-\n' "${plan_targets[i]}" >> "$backup_dir/manifest.txt"
     fi
 done
+# R8-R4 (B): the manifest we just wrote must validate against the plan
+# whitelist BEFORE anything is written to any target.
+allowed_targets_file="$(mktemp)"
+printf '%s\n' "${plan_targets[@]}" > "$allowed_targets_file"
+transaction_validate_manifest "$backup_dir/manifest.txt" "$allowed_targets_file" || {
+    echo 'FAIL backup manifest failed self-validation; aborting without writes.' >&2
+    rm -rf -- "$stage" "$backup_dir"
+    exit 1
+}
 # The backup must be trustworthy on its own: re-verify the recorded sums
 # (an empty plan — nothing pre-existed — has nothing to verify).
 if [[ -s "$backup_dir/sha256sums.txt" ]]; then
@@ -424,61 +447,52 @@ if [[ -s "$backup_dir/sha256sums.txt" ]]; then
     }
 fi
 
-# --- install with automatic restore -----------------------------------------
-install_active=0
-restore_backup() {
-    local rc=0 existed target owner mode sha base file actual
-    while IFS="	" read -r existed target owner mode sha; do
-        # Manifest paths are logical; re-apply the (possibly empty) prefix.
-        target="$(tpath "$target")"
-        if [[ "$existed" == existed ]]; then
-            base="$(basename "$target")"
-            file="$backup_dir/files/$base"
-            if [[ ! -f "$file" ]]; then
-                echo "FAIL backup file missing during restore: $file" >&2
-                rc=1
-                continue
-            fi
-            install -m "$mode" -- "$file" "$target" || { echo "FAIL could not restore $target" >&2; rc=1; continue; }
-            if running_as_root; then chown "$owner" -- "$target" || rc=1; fi
-            actual="$(sha256sum -- "$target" | awk '{print $1}')"
-            [[ "$actual" == "$sha" ]] || { echo "FAIL restored file differs from its backup: $target" >&2; rc=1; }
-        else
-            rm -f -- "$target"
-            [[ ! -e "$target" ]] || { echo "FAIL could not remove $target during restore" >&2; rc=1; }
-        fi
-    done < "$backup_dir/manifest.txt"
-    if ((rc)); then
-        echo "FAIL restore incomplete; the system may differ from the pre-install state." >&2
-        echo "Manual recovery: bash scripts/rollback-arch.sh $backup_dir" >&2
-    fi
-    return "$rc"
-}
-cleanup() {
-    rm -rf -- "$stage"
-    if ((install_active)); then
-        echo 'Installation failed; restoring the pre-install files.' >&2
-        if ! restore_backup; then
-            exit 1
-        fi
-        echo 'Previous files were restored; nothing from this install remains.' >&2
-    else
+# --- transaction (R8-R4 A): one state variable, one exit path ----------------
+# transaction_committed is set ONLY after every post-install verification has
+# passed. Every exit before that -- install failure, verification failure,
+# INT/TERM/HUP, unexpected crash -- restores the exact pre-install state.
+transaction_committed=0
+
+transaction_cleanup() {
+    local status=$?
+    if ((transaction_committed)); then
+        rm -rf -- "$stage"
         printf 'Backup of the previous state: %s\n' "$backup_dir"
         printf 'Rollback (if ever needed): bash scripts/rollback-arch.sh %s\n' "$backup_dir"
+        return
     fi
+    # Not committed: from here the restore itself must not be interrupted.
+    trap '' INT TERM HUP
+    echo 'Installation failed; restoring the pre-install files.' >&2
+    if transaction_restore "$backup_dir" "$allowed_targets_file"; then
+        echo 'Previous files were restored; nothing from this install remains.' >&2
+    else
+        echo 'FAIL restore could not be completed automatically; manual recovery required:' >&2
+        echo "  sudo bash scripts/rollback-arch.sh $backup_dir" >&2
+        status=1
+    fi
+    rm -f -- "$allowed_targets_file"
+    exit "$status"
 }
-trap cleanup EXIT
+trap transaction_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
+# Test-only injection (sandbox prefix only).
+test_pause_after="${MEMREDUCT_ZAMAK_TEST_PAUSE_AFTER_TARGET:-}"
 for ((i = 0; i < ${#plan_targets[@]}; i++)); do
     target="$(tpath "${plan_targets[i]}")"
     if [[ -n "$test_fail_at" && "$target" == "$test_fail_at" ]]; then
         echo "SIMULATED FAILURE at $target (test injection)" >&2
         exit 1
     fi
-    install_active=1
     install -m "${plan_modes[i]}" -D "$stage/${plan_staged[i]}" "$target"
+    # Test-only injection (sandbox prefix only): pause after one target so a
+    # TERM can arrive mid-install.
+    if [[ -n "$prefix" && -n "$test_pause_after" && "$target" == "$test_pause_after" ]]; then
+        sleep 5
+    fi
 done
-install_active=0
 
 # Re-assert permissions on the installed helpers: install(1) is not a
 # security boundary, and a wrong owner would let a normal user swap the binary.
@@ -490,10 +504,23 @@ chmod 755 "$(tpath /usr/libexec/memreduct-zamak-helper)"
 # --- post-install verification (R8-R3 B7) ------------------------------------
 # Every installed file must byte-equal its staged copy, with the exact
 # owner/mode; both Polkit policies must bind their dedicated actions.
+# ANY failure here leaves the transaction uncommitted -> full restore.
 fail=0
+# Test-only injections (sandbox prefix only): make one installed file wrong
+# in content or mode, or force one specific verification to fail, so the
+# fail -> restore path is exercised for every category.
+test_tamper="${MEMREDUCT_ZAMAK_TEST_TAMPER_AFTER_INSTALL:-}"
+test_tamper_mode="${MEMREDUCT_ZAMAK_TEST_TAMPER_MODE:-}"
+test_fail_verify="${MEMREDUCT_ZAMAK_TEST_FAIL_VERIFY:-}"
+if [[ -n "$prefix" && -n "$test_tamper" ]]; then printf 'tampered-by-test\n' > "$test_tamper"; fi
+if [[ -n "$prefix" && -n "$test_tamper_mode" ]]; then chmod 666 "$test_tamper_mode"; fi
 for ((i = 0; i < ${#plan_targets[@]}; i++)); do
     target="$(tpath "${plan_targets[i]}")"
     staged="$stage/${plan_staged[i]}"
+    if [[ -n "$prefix" && "$test_fail_verify" == owner ]]; then
+        echo 'SIMULATED VERIFICATION FAILURE: owner (test injection)' >&2
+        fail=1
+    fi
     if [[ -L "$target" || ! -f "$target" ]]; then
         echo "FAIL installed target missing or a symlink: $target" >&2
         fail=1
@@ -514,6 +541,10 @@ for ((i = 0; i < ${#plan_targets[@]}; i++)); do
         fail=1
     }
 done
+if [[ -n "$prefix" && "$test_fail_verify" == pkaction ]]; then
+    echo 'SIMULATED VERIFICATION FAILURE: pkaction (test injection)' >&2
+    fail=1
+fi
 
 if ((have_xproc)); then
     ws_t="$(tpath "$ws_policy_target")"
@@ -558,6 +589,10 @@ if ((fail)); then
     echo 'Installation verification failed.' >&2
     exit 1
 fi
+
+# R8-R4 (A): commit -- ONLY HERE, after every verification passed. The
+# EXIT trap now keeps the backup instead of restoring it.
+transaction_committed=1
 
 printf '%s\n' 'Installed. Run memreduct-zamak as a normal user (never sudo).'
 printf '%s\n' 'Clean memory asks for authorization through Polkit for each request.'
