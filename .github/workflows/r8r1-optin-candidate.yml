@@ -34,17 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Zamak toolchain and GTK dependencies
+      - name: Install pinned Zamak toolchain and GTK dependencies
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq pkg-config libgtk-3-dev >/dev/null
-          # zam itself is provisioned by the repo's own setup script; fall
-          # back to a version check that fails loudly if absent.
-          if ! command -v zam >/dev/null 2>&1; then
-            echo "zam not on PATH; provisioning script required" >&2
-            exit 1
-          fi
+          npm install -g @veyralux/zamak@0.2.0
           zam --version
 
       - name: Build m1-opt-in-candidate (no install, no reclaim)
