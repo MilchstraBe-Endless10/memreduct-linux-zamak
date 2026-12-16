@@ -75,6 +75,13 @@ enum mr_workingset_status {
     MR_WS_MEASUREMENT_UNAVAILABLE = 11, /* zero writes: required evidence
                                          * (MemAvailable / swap / PSI / vmstat)
                                          * was unreadable or corrupt */
+    /* R8-R3 (A): a process_madvise call returned LESS than the batch asked
+     * for (short), or zero. The kernel processed only part of (or none of)
+     * the submitted region. The un-processed remainder is NOT retried (the
+     * no-auto-retry safety principle stands) and NOT silently skipped: the
+     * run stops and reports this state. The shortfall is always visible as
+     * advised_bytes - accepted_bytes. */
+    MR_WS_SHORT_RETURN = 12,
 };
 
 /* ---------------------------------------------------------------------------

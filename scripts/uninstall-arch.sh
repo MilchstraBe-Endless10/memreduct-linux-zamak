@@ -32,6 +32,11 @@ if ((manifest_only)); then
     exit 0
 fi
 
+# R8-R3 (B): uninstall removes the product; it is NOT the rollback path.
+# Backup directories under /var/lib/memreduct-zamak-backup are deliberately
+# kept — they are the only evidence of the pre-install state and belong to
+# scripts/rollback-arch.sh.
+#
 # A removal list and a manifest that disagree is the bug this pair exists to
 # prevent, so the removal list is derived from the same function.
 mapfile -t targets < <(manifest_targets)

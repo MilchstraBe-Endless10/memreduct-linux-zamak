@@ -305,3 +305,28 @@
 - zam 缺陷再证：fresh ZAMAK_CACHE_DIR+filter→corrupt cache entry 确定性；
   test_r7_planner 改默认缓存（与 smart_clean_ui 同规避）。/tmp≥94% 时默认缓存
   偶现同类，重跑即恢复。
+
+## 2026-12-16 R8-R3 复审修复 + M1 安装事务加固
+- **分支 feat/r8-r3-hardening（基于 850b194，堆叠 PR base=feat/r8-r1-remediation）**
+- A（helper 短返回）：process_madvise short/zero → 新枚举 MR_WS_SHORT_RETURN(12)，
+  停止不重试不静默跳过，缺口=advised−accepted 可见；negative→IO_ERROR+errno、
+  超返回→EPROTO 协议违规；测试钩子支持返回值覆盖+use_errno；+6 测试。
+  GUI：wsbr 专用状态映射（11→measurement-unavailable、12→short-return，不再
+  冒充授权取消/失败）；crossproc 原映射分函数保留。
+- B（安装事务）：install-arch.sh 重写为事务——全目标预检（symlink/owner/mode）、
+  ws policy 预检、root:root 0700 备份目录+manifest+sha256sums、失败 EXIT trap
+  自动恢复、装后逐文件 SHA/属主/权限/policy 复验；独立 scripts/rollback-arch.sh
+  （拒绝损坏/缺失备份 exit 2，恢复逐条 SHA 校验）；测试沙盒 prefix
+  MEMREDUCT_ZAMAK_INSTALL_PREFIX + MEMREDUCT_ZAMAK_TEST_FAIL_AT_TARGET 注入；
+  tests/test_install_rollback.py 8 OK（中断/半途失败/备份缺失/回滚失败全覆盖）。
+- C：#40-#43 全 base=main、MERGEABLE；"重复修改"=A→B→C→D 堆叠产物（D 含 B 的
+  文件）；建议合并序 #40→#41→#43→#42→#45；#45 diff 恰为整改面（23 文件），
+  不重复 R8 内容——确认包含全部整改。
+- D：五产物 SHA + gate 全核对（见 docs/R8-M1-INSTALL-PLAN.md §7）：默认 GUI
+  clean/ws gate 反汇编均=0、无 M1 符号；candidate 4/4 PASS（SHA 8a2883bc…）。
+- E：docs/R8-M1-INSTALL-PLAN.md（10 目标原始/新 SHA、备份/回滚命令、失败处理、
+  沙盒身份、预算与压力停止条件）。本机实测：M0/crossproc/desktop/LICENSE/
+  notices/两 policy 已装且与仓库一致；GUI 过期（235e0471→950c69b7）；workingset
+  helper+policy 未装=M1 真实增量。
+- 全量：discover 1074 OK（skip6/xfail1）、zam test 180/0、zam check/build OK、
+  bash -n 全过。未执行 sudo install / 真实 PAGEOUT / 系统写入（权限边界 F）。

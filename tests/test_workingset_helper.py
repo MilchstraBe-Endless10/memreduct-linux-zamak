@@ -38,6 +38,7 @@ WS_PRESSURE_REFUSED = 8
 WS_PARTIAL = 9
 WS_IO_ERROR = 10
 WS_MEASUREMENT_UNAVAILABLE = 11  # R8-R1 (A2): zero writes, evidence missing
+WS_SHORT_RETURN = 12  # R8-R3 (A): kernel processed less than submitted; stopped, not retried
 
 # Pressure reasons.
 PRESSURE_NONE = 0
@@ -214,12 +215,18 @@ class WorkingSetTestCase(unittest.TestCase):
             length = int(iov[0].iov_len) if vlen > 0 else 0
             calls.append({'pidfd': pidfd, 'length': length, 'advice': advice})
             if self.on_madvise is not None:
-                self.on_madvise(calls[-1])
+                # R8-R3 (A): a callback may override the return value to
+                # simulate short/zero/negative/partial kernel behaviour.
+                overridden = self.on_madvise(calls[-1])
+                if overridden is not None:
+                    return overridden
             return length
 
+        # use_errno=True here too: a test backend that reports failure must
+        # be able to set the C errno the helper will read (R8-R3 A).
         madvise_cb = ctypes.CFUNCTYPE(
             ctypes.c_long, ctypes.c_int, ctypes.POINTER(IovecMirror),
-            ctypes.c_size_t, ctypes.c_int, ctypes.c_uint)(_madvise)
+            ctypes.c_size_t, ctypes.c_int, ctypes.c_uint, use_errno=True)(_madvise)
         library.mr_workingset_set_madvise_backend.argtypes = [ctypes.c_void_p]
         library.mr_workingset_set_madvise_backend.restype = None
         library.mr_workingset_set_madvise_backend(ctypes.cast(madvise_cb, ctypes.c_void_p))
@@ -1126,3 +1133,117 @@ class TestStaticDiscipline(WorkingSetTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestProcessMadviseShortReturn(WorkingSetTestCase):
+    """R8-R3 (A): process_madvise may return less than the submitted iovec
+    length (short), zero, or a negative errno. None of these may be treated
+    as a complete success, none may be silently skipped with the run ending
+    OK, and nothing may be retried automatically. The shortfall is always
+    visible as advised_bytes - accepted_bytes."""
+
+    RANGE_BYTES = 0x10000  # 64 KiB per mapping
+
+    def setUp(self):
+        self.proc = MockProc(self.work / f'ws-{self.id()}')
+        self.library = self.build_library(f'libws-sr-{self.id()}.so')
+        self.install_hooks(self.library, self.proc)
+        self.set_proc_env(self.proc)
+        self.addCleanup(self.restore_env)
+        self.two = ('0x1000-0x11000 r--p 00000000 00:00 0 \n'
+                    '0x20000-0x30000 r--p 00000000 00:00 0 \n')
+
+    def make_valid(self, **kw):
+        kw.setdefault('maps', self.two)
+        request = self.make_request(pid=4242, start_time=4242,
+                                    exe_target='/fixture/app-4242',
+                                    max_bytes=2 * self.RANGE_BYTES, **kw)
+        self.provision_target(self.proc, 4242, request)
+        return request
+
+    def test_zero_return_is_reported_not_ok(self):
+        request = self.make_valid()
+        self.on_madvise = lambda call: 0
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_SHORT_RETURN)
+        self.assertEqual(reply.accepted_bytes, 0)
+        self.assertEqual(reply.advised_bytes, self.RANGE_BYTES)
+        self.assertEqual(reply.batches_rejected, 1)
+        self.assertEqual(len(self.madvise_calls), 1, 'no retry, no next batch')
+
+    def test_short_return_accounts_the_processed_part_and_stops(self):
+        request = self.make_valid()
+        self.on_madvise = lambda call: call['length'] // 4
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_SHORT_RETURN)
+        self.assertEqual(reply.accepted_bytes, self.RANGE_BYTES // 4)
+        self.assertEqual(reply.advised_bytes, self.RANGE_BYTES)
+        self.assertEqual(reply.advised_bytes - reply.accepted_bytes,
+                         self.RANGE_BYTES - self.RANGE_BYTES // 4)
+        self.assertEqual(len(self.madvise_calls), 1)
+
+    def test_negative_return_is_io_error_with_errno(self):
+        request = self.make_valid()
+
+        def fail(call):
+            ctypes.set_errno(errno.EIO)
+            return -1
+
+        self.on_madvise = fail
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_IO_ERROR)
+        self.assertEqual(reply.error_code, errno.EIO)
+        self.assertEqual(reply.accepted_bytes, 0)
+        self.assertEqual(reply.advised_bytes, 0, 'a failed call advised nothing')
+        self.assertEqual(len(self.madvise_calls), 1)
+
+    def test_over_return_is_a_protocol_violation(self):
+        request = self.make_valid()
+        self.on_madvise = lambda call: call['length'] * 2
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_IO_ERROR)
+        self.assertEqual(reply.error_code, errno.EPROTO)
+        self.assertEqual(reply.batches_rejected, 1)
+
+    def test_short_on_second_batch_never_yields_ok(self):
+        # First batch fully accepted; the second comes back short. The run
+        # must stop with WS_SHORT_RETURN — never OK — and the counters must
+        # reflect both the full first batch and the partial second one.
+        request = self.make_valid()
+        state = {'calls': 0}
+
+        def second_short(call):
+            state['calls'] += 1
+            if state['calls'] >= 2:
+                return call['length'] // 2
+            return None  # full length
+
+        self.on_madvise = second_short
+        rc, reply = self.run_request(self.library, request)
+        self.assertEqual(rc, WS_SHORT_RETURN)
+        self.assertEqual(len(self.madvise_calls), 2)
+        self.assertEqual(reply.batches_accepted, 1)
+        self.assertEqual(reply.batches_rejected, 1)
+        self.assertEqual(reply.accepted_bytes,
+                         self.RANGE_BYTES + self.RANGE_BYTES // 2)
+        self.assertEqual(reply.advised_bytes, 2 * self.RANGE_BYTES)
+        self.assertLessEqual(reply.accepted_bytes, reply.advised_bytes)
+
+    def test_every_outcome_keeps_accepted_le_advised(self):
+        # Invariant sweep: for every kernel behaviour (full, zero, partial,
+        # negative) the reply must keep accepted <= advised.
+        scenarios = {
+            'full': lambda call: None,
+            'zero': lambda call: 0,
+            'partial': lambda call: call['length'] // 3,
+            'negative': lambda call: (ctypes.set_errno(errno.EIO), -1)[1],
+        }
+        for name, behaviour in scenarios.items():
+            # provision_target refuses to overwrite an existing target, and
+            # each scenario needs a fresh one: drop the fixture pid dir.
+            shutil.rmtree(self.proc.proc / '4242', ignore_errors=True)
+            request = self.make_valid()
+            self.on_madvise = behaviour
+            rc, reply = self.run_request(self.library, request)
+            self.assertLessEqual(reply.accepted_bytes, reply.advised_bytes,
+                                 f'{name}: accepted>advised')

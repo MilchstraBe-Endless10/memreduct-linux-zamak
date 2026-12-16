@@ -1430,17 +1430,41 @@ int mr_workingset_run(const struct mr_workingset_request *req,
             errno = 0;
             long covered = call_process_madvise(ctx.pidfd, &batch, 1u, MADV_PAGEOUT, 0u);
             if (covered < 0) {
+                /* Negative return: the syscall itself failed for this batch.
+                 * Nothing was advised (advised_bytes is only accumulated for
+                 * a call that reached the kernel's accounting) — stop, and
+                 * report the errno. Never retried. */
                 reply->error_code = (int64_t)errno;
                 reply->batches_rejected++;
                 reply->status = (uint32_t)MR_WS_IO_ERROR;
                 goto done;
             }
+            if ((uint64_t)covered > (uint64_t)take) {
+                /* The kernel may never claim to have processed more than the
+                 * single iovec submitted. Treat that as a protocol
+                 * violation, not as success. */
+                reply->error_code = (int64_t)EPROTO;
+                reply->batches_rejected++;
+                reply->status = (uint32_t)MR_WS_IO_ERROR;
+                goto done;
+            }
+            /* requested/advised/accepted stay separate: requested is the
+             * budget asked for (set at entry), advised is what THIS helper
+             * submitted to the kernel, accepted is what the kernel reports
+             * it actually processed for those submissions. */
             reply->advised_bytes += take;
-            if ((uint64_t)covered > 0u) {
-                reply->accepted_bytes += (uint64_t)covered;
+            reply->accepted_bytes += (uint64_t)covered;
+            if ((uint64_t)covered == (uint64_t)take) {
                 reply->batches_accepted++;
             } else {
+                /* R8-R3 (A): short (0 < covered < take) or zero return. The
+                 * un-processed remainder (take - covered) is NOT retried and
+                 * NOT silently skipped: the run stops here with an explicit
+                 * status so no run can end OK while regions were skipped.
+                 * shortfall stays visible as advised - accepted. */
                 reply->batches_rejected++;
+                reply->status = (uint32_t)MR_WS_SHORT_RETURN;
+                goto done;
             }
 
             start += take;

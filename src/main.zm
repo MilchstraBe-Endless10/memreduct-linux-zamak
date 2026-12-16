@@ -1375,6 +1375,23 @@ fn xproc_result_state(poll: i64) -> i64:
     if poll == 13: return 27
     19
 
+# R8-R3 (A): the workingset helper has its OWN status enum (0..12); reusing
+# the crossproc poll mapping above mislabelled wsbr states — e.g. wsbr
+# MEASUREMENT_UNAVAILABLE (11) displayed as "authorization-cancelled", and a
+# short/zero process_madvise return (12) as "authorization-failed". This
+# mapping is wsbr-only and keeps every honest helper state visible.
+fn xproc_wsbr_result_state(poll: i64) -> i64:
+    if poll == 0: return 10
+    # wsbr statuses with a natural crossproc display state keep it:
+    # 8 PRESSURE_REFUSED stays 18's slot only in display terms — the panel
+    # shows the exact pressure reason line regardless (see result page).
+    if poll == 8: return 18
+    if poll == 9: return 19
+    if poll == 10: return 20
+    if poll == 11: return 29
+    if poll == 12: return 28
+    19
+
 fn xproc_result_name(state: i64) -> string:
     if state == 10: return "accepted"
     if state == 11: return "partial"
@@ -1394,6 +1411,8 @@ fn xproc_result_name(state: i64) -> string:
     if state == 25: return "authorization-failed"
     if state == 26: return "target-identity-changed"
     if state == 27: return "cancelled-outcome-uncertain"
+    if state == 28: return "short-return"
+    if state == 29: return "measurement-unavailable"
     "in-progress"
 
 fn xproc_result_text(zh: bool, state: i64, simulated: bool, mode: i64) -> string:
@@ -1429,6 +1448,11 @@ fn xproc_result_text(zh: bool, state: i64, simulated: bool, mode: i64) -> string
     if state == 27:
         if simulated: return label(zh, "Simulation: the mock request was cancelled; no helper or kernel action ran.", "模拟：测试请求已取消；未运行 helper 或内核操作。")
         return label(zh, "The request was stopped, but authorization may already have started the helper; the result is unknown. Do not retry automatically.", "已请求停止，但授权可能已启动 helper；结果不确定，不会自动重试。")
+    # R8-R3 (A): workingset helper states that have no crossproc twin.
+    if state == 28:
+        return label(zh, "The kernel processed less of a batch than submitted (short/zero return); the run stopped and did not retry. advised − accepted shows the un-processed amount.", "内核对某批次的处理量少于提交量（短返回/零返回）；运行已停止且未重试。建议量 − 接受量即未处理量。")
+    if state == 29:
+        return label(zh, "A required measurement (MemAvailable/swap/PSI) was unreadable; the helper stopped without writing.", "所需测量（MemAvailable/swap/PSI）不可读；helper 已停止且未写入。")
     label(zh, "Cross-process reclaim is in progress.", "跨进程回收正在进行。")
 
 fn xproc_exit_detail(zh: bool, exit_code: i64, signal: i64) -> string:
@@ -1748,7 +1772,13 @@ fn xproc_local_failure(s: &mut MainWindow, state: i64):
     s.canvas.redraw()
 
 fn xproc_finish(s: &mut MainWindow, result: i64):
-    s.xproc_state = xproc_result_state(result)
+    # R8-R3 (A): the wsbr helper reports its own status enum; map it with the
+    # wsbr-specific function so helper states never masquerade as
+    # authorization outcomes. Mode 2 + non-simulation is the wsbr lane.
+    s.xproc_state = if s.xproc_mode_choice == 2 and not s.xproc_simulation:
+        xproc_wsbr_result_state(result)
+    else:
+        xproc_result_state(result)
     s.xproc_cancel_status = 0
     s.xproc_advised_bytes = if s.xproc_simulation: mr_runtime_xproc_result_advised_bytes() else: mr_xproc_result_advised_bytes()
     s.xproc_requested_bytes = if s.xproc_simulation: mr_runtime_xproc_result_requested_bytes() else: mr_xproc_result_requested_bytes()
