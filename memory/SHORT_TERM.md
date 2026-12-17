@@ -386,3 +386,30 @@
 - 插曲：pub-hygiene 测试逮到报告含本机用户名 → 已脱敏（<user>/<host>）。
 - 可选补证（Owner 一条 sudo cat）：重装备份 manifest 可证回滚后中间态。
 - PR #48 CI 10/10 pass（HEAD e4248c5→…→终稿提交）。
+
+## 2026-12-17 R8-R6 开工（能力证明轮）
+- 分支 feat/r8-r6-capability（基于 R5 终稿），Draft PR #49（base=
+  feat/r8-r5-acceptance），CI 10/10。main 未动，未合并任何 PR。
+- A 组：empower.rules 分析（本机 polkit 全放行→对话框路径环境性不可测）；
+  独立测试用户设计完成，**BLOCKED 等 Owner 跑 sudo useradd polkitest**；
+  产品侧四 UID/exe/maps digest 身份检查单元级 VERIFIED。
+- B 组：helper 执行路径全审（唯一可执行动作=ACTION_PROCESS→
+  process_madvise；ACTION_SCOPE=零副作用拒绝）。harness
+  scripts/r6_pageout_experiment.py：fixture=systemd-run --user --scope
+  python（1.5GiB anon+sha256 图案，每秒触 1 字节），预算≤512MiB/次、
+  硬顶 2GiB，校验和漂移/短返回=FAILED 停止不重试；ctypes ABI 镜像经
+  编译器核对 request=160B/reply=96B（初版镜像字段序错，测试逮到已修）。
+  **真实 PAGEOUT 未执行，等 Owner 批准**。
+- C 组：scripts/r6_product_experiment.py 交织配对（control vs M1，
+  0/30/60/300s，切回延迟代理+majflt+PSI，bootstrap 95% CI 全对报告），
+  --dry-run 确定性；无批准 exit 2。执行 BLOCKED 依赖 B。
+- D 组：条件性建议——M1 维持 opt-in（gate=0 不变）；适用=大冷匿名内存
+  常驻进程；卡顿=冷页被前台重触→major fault+zram 解压；边界=默认均衡
+  清理 vs 实验性 PAGEOUT，ACTION_SCOPE 未实现不得宣称 cgroup 级回收；
+  建议暂不开放 M1，待 B/C 实测后 Owner 决策。
+- 交付：docs/R8-R6-ACCEPTANCE.md（逐项状态）、能力矩阵 §7 增补、
+  tests/test_r6_experiments.py 12 项；discover 1098 OK、zam test 180-0。
+- 插曲：17c9ea0 误把 R6 未跟踪文件带进 R5 分支提交（add -A 扫入）；
+  追加提交 25691ba 移除（不强推），R6 分支 c775f4c 恢复文件。
+- **待 Owner 两项批准**：①sudo useradd polkitest（A 组拒绝路径实测）
+  ②真实 PAGEOUT 实验（B/C 执行）。
