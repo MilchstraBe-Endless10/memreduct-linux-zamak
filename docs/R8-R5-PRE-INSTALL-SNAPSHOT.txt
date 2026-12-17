@@ -1,0 +1,18 @@
+# R8-R5 安装前状态快照（2026-12-16T15:16:56Z）
+# 系统: 7.2.15-1-omarchy x86_64 / Omarchy / zam 0.2.0
+PRESENT|235e0471d7dffeadf29119cc1bf7d9ebc5579cab212f06b2249602469a071264|0:0|755|/usr/bin/memreduct-zamak
+PRESENT|b0652c8ac3ae70576e39b71fbdcd047a7c57f23873fec2e45b1b691b34c45a5e|0:0|755|/usr/libexec/memreduct-zamak-helper
+PRESENT|bfc8fbd997d0020e75a4fe22b57d2f545d09f1f49d21954270b4ca4623bfc905|0:0|755|/usr/libexec/memreduct-zamak-crossproc-helper
+ABSENT||||/usr/libexec/memreduct-zamak-workingset-helper
+PRESENT|1e4905ffc1f5c1539f0d5fde17df8c2c1cfe2dc67d1682b4afcc6afa4d50bcff|0:0|755|/usr/local/bin/memreduct-zamak-workingset-helper
+PRESENT|9a6ffaddfb67cb578223eca2e78842d5eb546d421fb14df2b5356b7638e5ba07|0:0|644|/usr/share/applications/memreduct-zamak.desktop
+PRESENT|1f4eced31a2c8da2fb9f67f7af3c5c8e518d95f8138ad7441f43396a5394b029|0:0|644|/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy
+PRESENT|c02d7f49ea9606f522587d0b0796cd3a55ee044aaf399d48d84ae1016b0b5904|0:0|644|/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy
+ABSENT||||/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy
+PRESENT|3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986|0:0|644|/usr/share/licenses/memreduct-zamak/LICENSE
+PRESENT|05032acf641558a971560306e54451ae2090555ee9933c32e9487cec8c5e51e1|0:0|644|/usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md
+# pkaction:
+io.github.milchstrasse_endless10.memreduct.zamak.crossproc
+io.github.milchstrasse_endless10.memreduct.zamak.pagecache
+# backup root:
+absent
