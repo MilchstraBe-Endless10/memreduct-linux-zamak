@@ -25,42 +25,47 @@
 - 风险：低——它不注册任何 Polkit action；专属 action 的 exec.path 指向 /usr/libexec；pkexec 通用 fallback 直调它仍需 admin 认证。
 - 处置建议：随真机安装授权一并执行 `sudo rm /usr/local/bin/memreduct-zamak-workingset-helper`（该路径在 uninstall manifest 中仅作为遗留清理列出，本次安装计划不写它）。
 
-## 2. B 组：真实安装 — BLOCKED
+## 2. B 组：真实安装 — VERIFIED（Owner 2026-12-17 13:39 执行）
 
-等 Owner 执行明确授权后运行（命令已备好，install-arch.sh 为事务版，含备份/自动恢复/装后全量复验）：
+Owner 实际运行：`sudo rm /usr/local/bin/…workingset-helper` + `sudo bash scripts/install-arch.sh`
+输出（原文）：`Installed. Run memreduct-zamak as a normal user (never sudo).` + 备份目录
+`/var/lib/memreduct-zamak-backup/20261217-133937-152497785` + rollback 提示——事务**已提交**。
+
+安装后实测核对（全部 11 目标）：
+- GUI `/usr/bin/memreduct-zamak`：`235e0471…` → **`950c69b7…`**（0:0 755）✓
+- workingset helper：新增 **`d2809f5f…`**（0:0 755）✓；workingset policy：新增 **`fb1fcc1f…`**（0:0 644）✓
+- 其余 7 目标 SHA/owner/mode 与快照逐字节一致 ✓
+- 旧残留 `/usr/local/bin/…workingset-helper`：已删除（Owner）✓
+- 备份根 `0:0 0700` ✓（时间戳子目录 0700，非 root 不可读——权限正确）
+- `pkaction --action-id …workingset --verbose`：已注册，exec.path 注解 = `/usr/libexec/memreduct-zamak-workingset-helper`，implicit any/inactive/active 全部 **auth_admin**（无 yes）✓
+
+## 3. C 组：Polkit 真机验收 — 部分 VERIFIED，C.3 待 Owner 再点一次取消
+
+1. **GUI 启动 VERIFIED**：普通用户启动 `/usr/bin/memreduct-zamak`（pid 1605641，/proc/exe 取证），运行 4s 无异常，正常退出。绝不 sudo。
+2. **对话框出现 VERIFIED**：`pkexec /usr/libexec/memreduct-zamak-workingset-helper`（无参数——不可能执行任何回收）弹出真实认证对话框；journal `pam_unix(polkit-1:session): session opened for user root`（13:43:50 与 13:44:28 两次，每次都要求密码——auth_admin 无 keep 生效）。
+3. **取消安全退出 — NOT VERIFIED（待 Owner 配合）**：两次实测 Owner 都输入了密码授权；需要再触发一次并点「取消」，预期 pkexec exit 126 且 helper 不运行（pkexec 规范 + journal 无 Executing 行）。
+4. **认证成功 → helper 启动 VERIFIED**：13:43:50 与 13:44:28 两次 journal `pkexec[…]: arlune_innersea: Executing command [USER=root] [COMMAND=/usr/libexec/memreduct-zamak-workingset-helper]`；helper 因无请求参数打印 usage 并退出（exit 2）——**无请求时不做任何事的 fail-closed 行为正确**。
+5. **权限与执行路径 VERIFIED**：journal `[USER=root]` + `[COMMAND=/usr/libexec/…]` 与 policy exec.path 注解一致；helper 进程属主 root（pkexec 直启，无 setuid 复制）。
+6. **未授权不绕过 VERIFIED（静态+动态）**：action 三态全部 auth_admin 且无 keep（每请求必挑战，`pkaction -v` 实测）；两次连续运行均重新要求密码；helper 侧四 UID+保护审计+root 拒绝（R8-R1 A5 单元回归）。
+
+**未对任何真实桌面应用执行 PAGEOUT**（只到授权链与 helper 启动层）。
+
+## 4. D 组：真实回滚 — BLOCKED（命令已就绪，等 Owner 在终端执行）
+
+真实备份时间戳已确定（`20261217-133937-152497785`），命令（请 Owner 执行）：
 
 ```bash
-cd /tmp/mrl-r8r4 && sudo bash scripts/install-arch.sh
-# 预期：备份目录 /var/lib/memreduct-zamak-backup/<时间戳>/（root:root 0700）
-# GUI 235e0471→950c69b7；新增 workingset helper d2809f5f… + workingset policy
-# 其余 7 目标不变；装后打印 backup 位置与 rollback 命令
+sudo bash /tmp/mrl-r8r4/scripts/rollback-arch.sh /var/lib/memreduct-zamak-backup/20261217-133937-152497785
 ```
 
-将逐项记录：每目标安装前后 SHA/owner/mode、GUI 与 helper 实际路径、`pkaction --action-id … -v` 查询结果、事务最终状态（committed/回滚）。任何验证失败立即停止。
+回滚前快照已存：`docs/R8-R5-PRE-ROLLBACK-SNAPSHOT.txt`。验收点：8 个原有文件 SHA/owner/mode 与安装前快照逐字节一致；workingset helper/policy（原本不存在）被删除；`pkaction` 中 workingset 消失；无残留；rollback 输出留存。回滚失败 → 停止一切后续安装。
 
-## 3. C 组：Polkit 真机验收 — BLOCKED（依赖 B）
-
-计划（获授权后执行，不降低任何权限门槛）：
-1. GUI 正常启动（普通用户 `memreduct-zamak`，绝不 sudo）；
-2. 触发需要权限的操作 → Polkit 认证对话框出现（**对话框由 Owner 在系统界面完成**）；
-3. 取消认证 → GUI 显示授权取消，helper 未启动（实测辅助：journal + 结果页状态）；
-4. 认证成功 → helper 以 root 在 `/usr/libexec/memreduct-zamak-workingset-helper` 启动（ps/journal 取证）；
-5. helper 执行路径与权限核对（/proc/<pid> 取证或 journal 回执）；
-6. 未授权请求不绕过：以非授权会话发起 → 拒绝（预期 NOT-DELEGATED/授权拒绝）。
-
-**不对真实桌面应用执行 PAGEOUT**：验收只到授权链与 helper 启动层；如需 pageout 演练，仅对测试自建 cgroup 内的 fixture 进程执行。
-
-## 4. D 组：真实回滚 — BLOCKED（依赖 B/C）
+## 5. E 组：正式重装 — BLOCKED（依赖 D，回滚验收通过后执行）
 
 ```bash
-sudo bash scripts/rollback-arch.sh /var/lib/memreduct-zamak-backup/<时间戳>
+sudo bash /tmp/mrl-r8r4/scripts/install-arch.sh
 ```
-
-验收点：8 个原有文件 SHA/owner/mode 与快照逐字节一致；workingset helper/policy（原不存在）被删除；polkit 注册状态恢复（workingset 不再可查）；无残留 helper；rollback 自身 sha 校验输出留存。回滚失败 → 停止一切后续安装并保留现场。
-
-## 5. E 组：正式重装 — BLOCKED（依赖 D）
-
-再次 `sudo bash scripts/install-arch.sh`，确认 GUI/helper/policy 全部正常（装后复验全绿 + GUI 冒烟）。
+完成后重新核对全部目标 SHA/owner/mode + GUI 冒烟 + workingset action 重新注册。
 
 ## 6. 汇总
 
