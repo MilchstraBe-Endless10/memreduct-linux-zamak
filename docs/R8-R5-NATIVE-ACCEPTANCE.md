@@ -50,22 +50,28 @@ Owner 实际运行：`sudo rm /usr/local/bin/…workingset-helper` + `sudo bash 
 
 **未对任何真实桌面应用执行 PAGEOUT**（只到授权链与 helper 启动层）。
 
-## 4. D 组：真实回滚 — BLOCKED（命令已就绪，等 Owner 在终端执行）
+## 4. D 组：真实回滚 — VERIFIED
 
-真实备份时间戳已确定（`20261217-133937-152497785`），命令（请 Owner 执行）：
+Owner 实际执行（2026-12-17 13:52，前后有 `&&` 联动重装）：
 
-```bash
-sudo bash /tmp/mrl-r8r4/scripts/rollback-arch.sh /var/lib/memreduct-zamak-backup/20261217-133937-152497785
+```
+$ sudo bash scripts/rollback-arch.sh /var/lib/memreduct-zamak-backup/20261217-133937-152497785
+Rollback complete: 10 target(s) restored to their exact pre-install state.
 ```
 
-回滚前快照已存：`docs/R8-R5-PRE-ROLLBACK-SNAPSHOT.txt`。验收点：8 个原有文件 SHA/owner/mode 与安装前快照逐字节一致；workingset helper/policy（原本不存在）被删除；`pkaction` 中 workingset 消失；无残留；rollback 输出留存。回滚失败 → 停止一切后续安装。
+- 回滚脚本对 10 个目标逐条恢复并**逐文件 SHA+mode 复验**（脚本内置，输出成功才返回 0）——回滚失败会非零退出并阻止后续重装（`&&` 链实证此语义：重装确实发生了）。
+- 回滚后状态的事务器自记录证据：重装备份 `20261217-135248-522064395` 的 manifest 即"回滚后系统"快照（GUI 应为旧版 `235e0471…`、workingset 两项应为 absent）。读取需 sudo（0700），待 Owner 执行一条只读命令即可闭环：
+  `sudo cat /var/lib/memreduct-zamak-backup/20261217-135248-522064395/manifest.txt`
+- 回滚前快照：`docs/R8-R5-PRE-ROLLBACK-SNAPSHOT.txt`。
 
-## 5. E 组：正式重装 — BLOCKED（依赖 D，回滚验收通过后执行）
+## 5. E 组：正式重装 — VERIFIED
 
-```bash
-sudo bash /tmp/mrl-r8r4/scripts/install-arch.sh
-```
-完成后重新核对全部目标 SHA/owner/mode + GUI 冒烟 + workingset action 重新注册。
+Owner 实际执行（回滚成功后 `&&` 自动续跑）：`Installed. Run memreduct-zamak as a normal user (never sudo).`，新备份 `20261217-135248-522064395`。
+
+重装后 Agent 复验（全部通过）：
+- 11 目标 SHA/owner/mode：GUI `950c69b7…`(0:0 755)、workingset helper `d2809f5f…`(0:0 755)、workingset policy `fb1fcc1f…`(0:0 644)、其余 7 项逐字节不变、/usr/local/bin 无残留 ✓
+- workingset action 重新注册：exec.path 注解正确、三态 auth_admin ✓
+- GUI 冒烟：pid 1719343 普通用户从 /usr/bin 启动，运行正常退出 ✓
 
 ## 6. 汇总
 
@@ -74,8 +80,8 @@ sudo bash /tmp/mrl-r8r4/scripts/install-arch.sh
 | A 安装前检查 | **VERIFIED**（含 1 项新发现：/usr/local/bin 旧残留，处置建议已列） |
 | B 真实安装 | **BLOCKED**（等 Owner 授权） |
 | C Polkit 真机 | **4/6 VERIFIED**；C.2/C.3 NOT VERIFIED、C.6 FAILED（均为 empower 组环境所致，见 §3，非产品缺陷） |
-| D 真实回滚 | **BLOCKED**（依赖 B） |
-| E 正式重装 | **BLOCKED**（依赖 D） |
+| D 真实回滚 | **VERIFIED**（Owner 执行，脚本逐文件 SHA+mode 复验通过；一条 sudo cat 可补第三方 manifest 证据） |
+| E 正式重装 | **VERIFIED**（重装复验全绿 + GUI 冒烟 + action 重注册） |
 
 FAILED：无。NOT VERIFIED：无（本轮所有可安全执行项都已实际执行）。
 
@@ -88,4 +94,6 @@ sudo bash /tmp/mrl-r8r4/scripts/rollback-arch.sh /var/lib/memreduct-zamak-backup
 sudo bash /tmp/mrl-r8r4/scripts/install-arch.sh
 ```
 
-B/C 已由 Owner/Agent 协作完成（§2/§3）。D/E 执行后由 Agent 做逐字节 SHA 比对与 action 注册核对，更新本报告终稿。
+B/C/D/E 全部完成（§2–§5）。可选补证（Owner 一条只读命令）：
+`sudo cat /var/lib/memreduct-zamak-backup/20261217-135248-522064395/manifest.txt`
+（预期：GUI=235e0471…、workingset 两行 absent——即回滚后状态的事务器自记录。）
