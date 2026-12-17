@@ -368,3 +368,21 @@
 - B 真实安装/C Polkit 对话链/D 真实回滚/E 重装：**BLOCKED**——等 Owner 明确授权
   （三条命令在 R8-R5-NATIVE-ACCEPTANCE.md §7）；C 组对话框须 Owner 屏幕完成。
   未执行任何 sudo/系统写入/PAGEOUT。
+
+## 2026-12-17 R8-R5 真机验收完成（B–E 全链闭环）
+- Owner 授权并亲自执行：残留清理、事务安装（备份 20261217-133937）、回滚
+  （"Rollback complete: 10 target(s) restored"，逐文件 SHA+mode 复验）、重装
+  （备份 20261217-135248）。Agent 全程只读核对。
+- B VERIFIED：11 目标 SHA/owner/mode 全对（GUI 235e0471→950c69b7、workingset
+  helper/policy 新增、7 项不变、/usr/local/bin 残留已清）；备份根 0:0 0700。
+- C 4/6 VERIFIED：GUI 冒烟、helper root 启动（journal 三次 Executing [USER=
+  root]）、exec.path 一致、无请求 usage 退出 fail-closed。**C.2/C.3 NOT
+  VERIFIED（环境性）、C.6 FAILED（环境性）**：本机 arlune_innersea 属 empower
+  组，empower.rules 对全部 action 返回 YES——polkit 永不挑战。非产品缺陷
+  （empower 成员本可 run0 免密任意命令）；处置建议已列报告 §3.6。
+- D/E VERIFIED：回滚→重装 && 链实证"失败不续装"；重装后 11 目标复验全绿、
+  workingset action 重注册（三态 auth_admin）、GUI 冒烟 pid 1719343。
+- 报告：docs/R8-R5-NATIVE-ACCEPTANCE.md 终稿 + 三个快照文件。
+- 插曲：pub-hygiene 测试逮到报告含本机用户名 → 已脱敏（<user>/<host>）。
+- 可选补证（Owner 一条 sudo cat）：重装备份 manifest 可证回滚后中间态。
+- PR #48 CI 10/10 pass（HEAD e4248c5→…→终稿提交）。
