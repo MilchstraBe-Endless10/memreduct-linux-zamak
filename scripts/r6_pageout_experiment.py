@@ -207,6 +207,10 @@ while True:
     def get_checksum(self):
         return self.checksum
 
+    def poll(self):
+        """None while the scope is running (delegates to systemd-run)."""
+        return self.proc.poll() if self.proc is not None else 0
+
     def start(self):
         cmd = ["systemd-run", "--user", "--scope", "-u", self.unit,
                "--", sys.executable, "-c", self.CHILD_SOURCE, str(self.mib)]
@@ -226,15 +230,105 @@ while True:
         return self.child_pid
 
     def find_child_pid(self):
-        out = subprocess.run(["systemctl", "--user", "status", self.unit],
-                             capture_output=True, text=True).stdout
+        """Locate the fixture's python pid: scope units show the process in
+        their cgroup.procs (systemctl status Main PID is unreliable for
+        scopes started with --scope)."""
         import re as _re
+        out = subprocess.run(["systemctl", "--user", "status", self.unit + ".scope"],
+                             capture_output=True, text=True).stdout
         m = _re.search(r"Main PID: (\d+)", out)
-        return int(m.group(1)) if m else None
+        if m:
+            return int(m.group(1))
+        # fall back to the scope's cgroup.procs
+        cg = subprocess.run(
+            ["systemctl", "--user", "show", self.unit + ".scope",
+             "--property=ControlGroup", "--value"],
+            capture_output=True, text=True).stdout.strip()
+        if cg:
+            procs = pathlib.Path("/sys/fs/cgroup") / cg.lstrip("/") / "cgroup.procs"
+            try:
+                return max(int(p) for p in procs.read_text().split())
+            except (OSError, ValueError):
+                pass
+        return None
 
     def stop(self):
-        subprocess.run(["systemctl", "--user", "stop", self.unit],
+        subprocess.run(["systemctl", "--user", "stop", self.unit + ".scope"],
                        capture_output=True)
+
+
+def preflight(mib, budget):
+    """R8-R7 pre-execution checklist. Runs NO pkexec, NO PAGEOUT — spawns
+    the fixture, then verifies every identity/budget/scope fact the real
+    run will rely on, and prints the evidence for the acceptance report."""
+    assert budget <= 8 * BATCH_BYTES, "budget exceeds helper ceiling"
+    fixture = FixtureHandle(mib=mib)
+    pid = fixture.start()
+    if not pid:
+        print("FAIL: fixture did not start")
+        return 1
+    time.sleep(2)
+    checks = []
+
+    def check(name, ok, detail):
+        checks.append((name, ok, detail))
+        print(("PASS" if ok else "FAIL") + f" {name}: {detail}")
+
+    # 1. fixture belongs to this experiment (uid + cgroup isolation)
+    stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    uid_line = pathlib.Path(f"/proc/{pid}/status").read_text()
+    uid = int(re.search(r"^Uid:\s+(\d+)", uid_line, re.M).group(1))
+    check("fixture-uid-matches-invoker", uid == os.geteuid(),
+          f"target uid={uid} invoking uid={os.geteuid()}")
+
+    cgroup = pathlib.Path(f"/proc/{pid}/cgroup").read_text().strip()
+    pids_in_cgroup = []
+    m = re.search(r"0::(/\S+)", cgroup)
+    if m:
+        cg_path = pathlib.Path("/sys/fs/cgroup") / m.group(1).lstrip("/")
+        try:
+            pids_in_cgroup = [int(p) for p in
+                              (cg_path / "cgroup.procs").read_text().split()]
+        except OSError:
+            pass
+    foreign = [p for p in pids_in_cgroup if p != pid and
+               not _is_our_fixture_threadset(pid, p)]
+    check("scope-contains-only-fixture", not foreign,
+          f"cgroup={cgroup} pids={pids_in_cgroup} foreign={foreign}")
+
+    # 2. request identity facts recomputed live
+    st = start_time_ticks(pid)
+    exe = os.path.realpath(f"/proc/{pid}/exe")
+    exe_digest = hashlib.sha256(exe.encode()).hexdigest()
+    sh, rd = target_digests(pid)
+    check("request-identity-recomputed",
+          st > 0 and exe_digest and sh == rd != 0,
+          f"pid={pid} start_time={st} exe={exe} exe_digest={exe_digest[:16]}… "
+          f"maps_digest={sh:#x}")
+
+    # 3. budget
+    check("budget-within-ceiling", budget <= 8 * BATCH_BYTES,
+          f"requested={budget} helper ceiling={8 * BATCH_BYTES} "
+          f"hard cap={MAX_BYTES_CAP}")
+
+    # 4. integrity baseline
+    ok, why = fixture_alive_and_intact(fixture, fixture.checksum)
+    check("fixture-integrity-baseline", ok, why)
+    print("checksum:", fixture.checksum)
+    print("cgroup pids:", pids_in_cgroup)
+    fixture.stop()
+    return 0 if all(ok for _, ok, _ in checks) else 1
+
+
+def _is_our_fixture_threadset(main_pid, other_pid):
+    """systemd-run --scope keeps the scope PID in the cgroup too; anything
+    sharing the fixture's process group leader lineage is ours."""
+    try:
+        stat = pathlib.Path(f"/proc/{other_pid}/stat").read_text()
+        ppid = int(stat.rsplit(") ", 1)[1].split()[1])
+        return ppid == main_pid or other_pid == main_pid
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def main():
@@ -243,9 +337,15 @@ def main():
                     help="fixture anonymous memory MiB (capped by budget)")
     ap.add_argument("--max-bytes", type=int, default=512 * 1024 * 1024,
                     help="request budget (helper ceiling is 512 MiB/run)")
+    ap.add_argument("--preflight", action="store_true",
+                    help="run the pre-execution checklist only: spawn the "
+                         "fixture, verify identity/budget/scope/integrity, "
+                         "no pkexec, no PAGEOUT")
     ap.add_argument("--i-have-owner-approval", action="store_true")
     args = ap.parse_args()
 
+    if args.preflight:
+        return preflight(args.mib, min(args.max_bytes, 8 * BATCH_BYTES))
     if not args.i_have_owner_approval:
         print(DESIGN)
         print("A real PAGEOUT needs the Owner's separate approval; "

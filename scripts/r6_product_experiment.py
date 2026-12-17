@@ -58,6 +58,18 @@ def major_faults(pid):
     return int(parts[9])  # majflt (field 10 of stat, 0-based aftercomm)
 
 
+def swap_io_totals():
+    """Machine-wide cumulative (pswpin, pswpout) pages from /proc/vmstat —
+    delta between samples = swap I/O caused in that window."""
+    pin = pout = 0
+    for line in pathlib.Path("/proc/vmstat").read_text().splitlines():
+        if line.startswith("pswpin "):
+            pin = int(line.split()[1])
+        elif line.startswith("pswpout "):
+            pout = int(line.split()[1])
+    return (pin, pout)
+
+
 def mem_available_kib():
     for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
         if line.startswith("MemAvailable:"):
@@ -146,6 +158,7 @@ def sample_once(proxy, fixture_pid, label):
         "mem_available_kib": mem_available_kib(),
         "psi_some_avg300_centi": psi_some_avg300(),
         "zram_mem_used": (zram_mm_stat() or [None, None])[1],
+        "swap_io_totals": swap_io_totals(),
     }
     r = smaps_rollup(fixture_pid)
     sample.update({"rss_kib": r["Rss"], "pss_kib": r["Pss"],
