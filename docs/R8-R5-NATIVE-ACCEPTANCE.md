@@ -1,7 +1,7 @@
 # R8-R5 真机安装/授权/回滚/重装验收报告
 
 - 分支：`feat/r8-r5-acceptance`（基于 `feat/r8-r4-transaction` @ `eb47c1e`，即 R1+R3+R4 全部修复的顶端）
-- 日期：2026-12-16；机器：Starwhisper（Omarchy，x86_64，内核 7.2.15-1-omarchy，zam 0.2.0）
+- 日期：2026-12-16；机器：<host>（Omarchy，x86_64，内核 7.2.15-1-omarchy，zam 0.2.0）
 - 远端状态（已刷新）：`main` @ `0ae2100`（任务书所写 99c3ccf 已过期，如实记录）；PR #45/#46/#47 全部 OPEN 未合并
 - 状态定义：**VERIFIED**（本机实测证据）/ **FAILED** / **NOT VERIFIED** / **BLOCKED**（等 Owner 授权，见 §5）
 
@@ -42,9 +42,9 @@ Owner 实际运行：`sudo rm /usr/local/bin/…workingset-helper` + `sudo bash 
 ## 3. C 组：Polkit 真机验收 — 4/6 VERIFIED，2 项环境性受限（重大发现）
 
 1. **GUI 启动 VERIFIED**：普通用户启动 `/usr/bin/memreduct-zamak`（pid 1605641，/proc/exe 取证），运行 4s 无异常，正常退出。绝不 sudo。
-2. **认证对话框出现 — NOT VERIFIED（环境性）**：本机 `arlune_innersea` 属 `empower` 组，`/usr/share/polkit-1/rules.d/empower.rules` 对其**全部 action 返回 `polkit.Result.YES`**——polkit 永不弹对话框、永不需要密码（四次 pkexec 全部静默通过，13:43:50/13:44:28/13:48:38 journal 实证）。这是 omarchy `run0 --empower` 机制的既有系统配置，非产品缺陷。
+2. **认证对话框出现 — NOT VERIFIED（环境性）**：本机 `<user>` 属 `empower` 组，`/usr/share/polkit-1/rules.d/empower.rules` 对其**全部 action 返回 `polkit.Result.YES`**——polkit 永不弹对话框、永不需要密码（四次 pkexec 全部静默通过，13:43:50/13:44:28/13:48:38 journal 实证）。这是 omarchy `run0 --empower` 机制的既有系统配置，非产品缺陷。
 3. **取消安全退出 — NOT VERIFIED（同上，无对话框可取消）**。产品侧行为（GUI 对授权取消显示拒绝并保持 helper 未启动）由单元/沙盒回归覆盖；真机"人眼可见的取消"在 empower 机器上无法发生。
-4. **授权 → helper 启动 VERIFIED**：journal 三次 `pkexec[…]: arlune_innersea: Executing command [USER=root] [COMMAND=/usr/libexec/memreduct-zamak-workingset-helper]`；helper 因无请求参数打印 usage 退出（exit 2）——无请求时不做任何事，fail-closed 正确。
+4. **授权 → helper 启动 VERIFIED**：journal 三次 `pkexec[…]: <user>: Executing command [USER=root] [COMMAND=/usr/libexec/memreduct-zamak-workingset-helper]`；helper 因无请求参数打印 usage 退出（exit 2）——无请求时不做任何事，fail-closed 正确。
 5. **权限与执行路径 VERIFIED**：journal `[USER=root]` + `[COMMAND=/usr/libexec/…]` 与 policy exec.path 注解逐字一致。
 6. **未授权不绕过 — FAILED（本机环境，非产品缺陷）**：empower 组规则使**任何**该组成员会话内的进程都能 pkexec 本 helper 而无需认证——polkit 挑战被系统级规则短路。产品侧独立防线保持完整：① 专属 action exec.path 逐字节绑定（策略文件+bridge preflight）；② helper 内四 UID/保护进程/应用作用域审计（R8-R1 A5）；③ fail-closed 压力门。**处置建议**（Owner 决定）：(a) 接受——这是 run0 --empower 的设计语义（该组成员本可无密码 run0 任意命令，polkit YES 不扩大实际权限）；(b) 若要恢复 per-action 挑战，将用户移出 empower 组或为 zamak action 加显式 return-polkit.Result.AUTH_ADMIN 规则。
 
