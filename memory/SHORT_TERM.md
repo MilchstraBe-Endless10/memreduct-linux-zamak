@@ -377,7 +377,7 @@
   helper/policy 新增、7 项不变、/usr/local/bin 残留已清）；备份根 0:0 0700。
 - C 4/6 VERIFIED：GUI 冒烟、helper root 启动（journal 三次 Executing [USER=
   root]）、exec.path 一致、无请求 usage 退出 fail-closed。**C.2/C.3 NOT
-  VERIFIED（环境性）、C.6 FAILED（环境性）**：本机 arlune_innersea 属 empower
+  VERIFIED（环境性）、C.6 FAILED（环境性）**：本机 <user> 属 empower
   组，empower.rules 对全部 action 返回 YES——polkit 永不挑战。非产品缺陷
   （empower 成员本可 run0 免密任意命令）；处置建议已列报告 §3.6。
 - D/E VERIFIED：回滚→重装 && 链实证"失败不续装"；重装后 11 目标复验全绿、
