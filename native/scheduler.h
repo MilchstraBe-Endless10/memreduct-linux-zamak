@@ -83,6 +83,11 @@ struct mr_sched_config {
     uint32_t min_yield_percent;  /* accepted/requested floor (0 = off) */
     uint32_t slab_fraction_percent; /* how much slab_reclaimable counts (50) */
     uint64_t cooldown_ms;
+    int32_t slab_enabled;        /* R9.1 Task A: default 0 — the scope-slab
+                                    write could not be attributed to real
+                                    reclaim on this kernel (EAGAIN + kernel
+                                    self-reclaim), so it lost its default
+                                    candidate claim; opt-in only */
     const char *proc_root;       /* default "/proc" */
     const char *sys_root;        /* default "/sys" */
     const char *coop_socket_dir; /* NULL = $XDG_RUNTIME_DIR/memreduct-coop */

@@ -151,3 +151,24 @@ int64_t mr_coop_request_trim(const char *scope_name, const char *dir_override)
                                                   must not count it */
     return r;
 }
+
+/* --- GUI surface (R9.1 Task C) ------------------------------------------- */
+/* A one-line honest status of the cooperative channel for the smart panel:
+ * how many applications have opted in (by listening on their own socket).
+ * No discovery beyond the socket directory, no probing of apps. */
+int64_t mr_coop_gui_optin_count(void)
+{
+    char dir[PATH_MAX];
+    default_dir(dir, sizeof(dir));
+    if (!dir[0]) return 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *e;
+    int64_t n = 0;
+    while ((e = readdir(d)) != NULL) {
+        size_t len = strlen(e->d_name);
+        if (len > 5 && !strcmp(e->d_name + len - 5, ".sock")) n++;
+    }
+    closedir(d);
+    return n;
+}

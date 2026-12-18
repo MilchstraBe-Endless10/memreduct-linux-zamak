@@ -1,0 +1,39 @@
+{
+ "psi_settled_centi": 184,
+ "t0": {
+  "memory_current": 79294464,
+  "slab_reclaimable": 17409040,
+  "inactive_file": 57421824,
+  "file": 57417728,
+  "mem_available_kib": 2582360
+ },
+ "request": {
+  "requested_bytes": 66126344,
+  "write_seconds": 0.0,
+  "note": "accepted = write returned without error; the kernel does not report per-call reclaimed"
+ },
+ "t_after": {
+  "memory_current": 79093760,
+  "slab_reclaimable": 17409040,
+  "inactive_file": 57421824,
+  "file": 57417728,
+  "mem_available_kib": 2582360,
+  "cold_reread_seconds": 0.099
+ },
+ "reclaimed": {
+  "scope_memory_current_delta_bytes": 200704,
+  "scope_slab_delta_bytes": 0,
+  "scope_file_delta_bytes": 0,
+  "mem_available_delta_kib": 0
+ },
+ "integrity": {
+  "checksum_unchanged": true,
+  "files_after_reclaim": 15000
+ },
+ "rebuild_cost": {
+  "touch_pass_seconds": "0.119",
+  "post_reclaim_reread_seconds": 0.099,
+  "note": "the post-reclaim read rebuilds dentry/inode entries from the (unchanged) directory tree; no data was touched by the harness before the reclaim deltas were taken"
+ },
+ "slab_candidate_verdict": "FAILED: slab_reclaimable did not drop; scope-slab loses its default-candidate claim"
+}

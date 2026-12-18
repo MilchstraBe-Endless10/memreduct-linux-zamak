@@ -54,6 +54,9 @@ int64_t mr_coop_request_trim_scoped(const char *socket_path,
  * (>= 0) or -1 when the app is unreachable/unsupported. */
 int64_t mr_coop_request_trim(const char *scope_name, const char *dir_override);
 
+/* Count of opted-in cooperative apps (socket files present). */
+int64_t mr_coop_gui_optin_count(void);
+
 /* 1 when at least one *.sock exists in the coop dir (so the scheduler may
  * offer the cooperative mechanism at all). */
 int mr_coop_any_app_listening(void);
