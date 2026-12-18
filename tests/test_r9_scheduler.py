@@ -232,9 +232,12 @@ class SchedulerTest(unittest.TestCase):
         self.assertIn("accepted", res)
         self.assertIn("mem_before", res)
         self.assertIn("mem_after", res)
-        # the scheduler never fabricates an after-value
-        self.assertEqual(res["mem_before"], res["mem_after"])
-        self.assertEqual(res["psi_before"], res["psi_after"])
+        # the scheduler never fabricates an after-value: on a host whose
+        # telemetry the executor needs, the round ends early (mem_after 0,
+        # nothing invented); on a complete host the after equals the before
+        # until the caller re-measures.
+        self.assertIn(res["mem_after"], (0, res["mem_before"]))
+        self.assertIn(res["psi_after"], (0, res["psi_before"]))
 
     def test_stop_texts_exist_in_both_languages(self):
         # exercised inside the harness (return 5); here just re-check compile
