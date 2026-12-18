@@ -1,0 +1,495 @@
+{
+ "stock": {
+  "machine_totals_kib": {
+   "MemTotal": 16189928,
+   "MemAvailable": 2766156,
+   "AnonPages": 6528416,
+   "Active_anon": 3033288,
+   "Inactive_anon": 3525628,
+   "Active_file": 847040,
+   "Inactive_file": 2245804,
+   "Cached": 3169856,
+   "Shmem": 89820,
+   "Slab": 1709012,
+   "SReclaimable": 642644,
+   "SUnreclaim": 1066368,
+   "PageTables": 565340,
+   "KernelStack": 89388
+  },
+  "zram": {
+   "disksize_kib": 16189440,
+   "orig_kib": 5662248960,
+   "compr_kib": 1621637392,
+   "mem_used_kib": 1655316480,
+   "ratio": 3.49
+  },
+  "swaps": [
+   {
+    "path": "/swap/swapfile",
+    "type": "file",
+    "size_kib": 16194160,
+    "used_kib": 7091440
+   },
+   {
+    "path": "/dev/zram0",
+    "type": "partition",
+    "size_kib": 16189436,
+    "used_kib": 5777332
+   },
+   {
+    "path": "/swap/swapfile2",
+    "type": "file",
+    "size_kib": 33554428,
+    "used_kib": 22754448
+   }
+  ],
+  "app_attribution_kib": {
+   "leaf_scope_count": 57,
+   "leaf_anon": 4651261952,
+   "leaf_file": 2262728704,
+   "leaf_inactive_file": 1546350592,
+   "leaf_active_file": 707948544,
+   "leaf_memory_current": 7906287616,
+   "app_slice_parent_memory_current": 8047001600,
+   "note": "leaf scopes only; parents never added into totals"
+  },
+  "kernel_owned_kib": {
+   "Slab": 1709012,
+   "SReclaimable": 642644,
+   "SUnreclaim": 1066368,
+   "PageTables": 565340,
+   "KernelStack": 89388,
+   "Shmem": 89820
+  },
+  "safely_reclaimable_estimate_kib": {
+   "leaf_inactive_file": 1546350592,
+   "sreclaimable_haircut_half": 321322,
+   "note": "inactive_file is file-first reclaim material the kernel would evict on its own under pressure; SReclaimable haircut is conservative — half"
+  },
+  "top_scopes": [
+   [
+    "dsh-subprocess-1984784-43f9015cf17a.scope",
+    2080256000,
+    58486784,
+    39571456,
+    2237292544
+   ],
+   [
+    "app-graphical.slice",
+    585347072,
+    342966272,
+    253014016,
+    1352663040
+   ],
+   [
+    "app-openbot-2199304.scope",
+    103301120,
+    678146048,
+    487403520,
+    804970496
+   ],
+   [
+    "deepseek-harness-desktop.service",
+    584679424,
+    60399616,
+    48246784,
+    665276416
+   ],
+   [
+    "app-org.deepai.code-323768.scope",
+    320270336,
+    159059968,
+    138227712,
+    496222208
+   ],
+   [
+    "deepai-code-manual.service",
+    326074368,
+    98684928,
+    71086080,
+    437743616
+   ],
+   [
+    "memguard-chatgpt.slice",
+    128946176,
+    156057600,
+    130920448,
+    363819008
+   ],
+   [
+    "uuremote-native.service",
+    162189312,
+    183709696,
+    128372736,
+    360538112
+   ]
+  ]
+ },
+ "window_delta": {
+  "window_seconds": 10,
+  "machine_totals_kib.MemAvailable": -173880,
+  "machine_totals_kib.AnonPages": 268640,
+  "machine_totals_kib.Active_anon": 516268,
+  "machine_totals_kib.Inactive_anon": -245660,
+  "machine_totals_kib.Active_file": -138356,
+  "machine_totals_kib.Inactive_file": -46044,
+  "machine_totals_kib.Cached": -185004,
+  "machine_totals_kib.Shmem": -872,
+  "machine_totals_kib.Slab": -132,
+  "machine_totals_kib.SReclaimable": -248,
+  "machine_totals_kib.SUnreclaim": 116,
+  "machine_totals_kib.PageTables": -984,
+  "machine_totals_kib.KernelStack": -572,
+  "app_attribution_kib.leaf_scope_count": 0,
+  "app_attribution_kib.leaf_anon": -89845760,
+  "app_attribution_kib.leaf_file": -232714240,
+  "app_attribution_kib.leaf_inactive_file": -67059712,
+  "app_attribution_kib.leaf_active_file": -165031936,
+  "app_attribution_kib.leaf_memory_current": -325902336,
+  "app_attribution_kib.app_slice_parent_memory_current": -304816128,
+  "per_scope": {
+   "app-com.google.Chrome-2587790.scope": {
+    "anon": 303104,
+    "file": -11071488,
+    "inactive_file": -11911168,
+    "_current": -10805248
+   },
+   "app-dbus\\x2d:1.1\\x2dorg.freedesktop.FileManager1.slice": {
+    "anon": 0,
+    "file": -61440,
+    "inactive_file": 0,
+    "_current": -61440
+   },
+   "app-dbus\\x2d:1.1\\x2dorg.freedesktop.impl.portal.desktop.hyprinput.slice": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-dbus\\x2d:1.1\\x2dorg.gnome.Mutter.RemoteDesktop.slice": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-dbus\\x2d:1.1\\x2dorg.gnome.Nautilus.slice": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-dbus\\x2d:1.1\\x2dorg.gnome.NautilusPreviewer.slice": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-dbus\\x2d:1.23\\x2dorg.a11y.atspi.Registry.slice": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-deepseek\\x2dai\\x2ddsh\\x2ddesktop-1984784.scope": {
+    "anon": 1429504,
+    "file": 0,
+    "inactive_file": 3338240,
+    "_current": 2146304
+   },
+   "app-graphical.slice": {
+    "anon": -23277568,
+    "file": 9326592,
+    "inactive_file": 2768896,
+    "_current": -13778944
+   },
+   "app-openbot-2199304.scope": {
+    "anon": -69623808,
+    "file": 7012352,
+    "inactive_file": 7012352,
+    "_current": -67350528
+   },
+   "app-org.chromium.Chromium-1871987.scope": {
+    "anon": -2621440,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -2318336
+   },
+   "app-org.chromium.Chromium-2700177.scope": {
+    "anon": 45056,
+    "file": -9080832,
+    "inactive_file": -10694656,
+    "_current": -9035776
+   },
+   "app-org.chromium.Chromium-3350684.scope": {
+    "anon": -8192,
+    "file": 0,
+    "inactive_file": 339968,
+    "_current": -8192
+   },
+   "app-org.chromium.Chromium-4178032.scope": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-org.deepai.code-2526649.scope": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-org.deepai.code-277568.scope": {
+    "anon": 0,
+    "file": -20480,
+    "inactive_file": 0,
+    "_current": 241664
+   },
+   "app-org.deepai.code-323768.scope": {
+    "anon": 24080384,
+    "file": -14073856,
+    "inactive_file": -26456064,
+    "_current": 10657792
+   },
+   "app-org.deepai.code-3687045.scope": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "app-org.deepai.code-3699578.scope": {
+    "anon": 118784,
+    "file": -3776512,
+    "inactive_file": -9248768,
+    "_current": -3665920
+   },
+   "app-r8-ab-1797592161.scope": {
+    "anon": -548864,
+    "file": -94433280,
+    "inactive_file": 98729984,
+    "_current": -95465472
+   },
+   "chromium-governor.service": {
+    "anon": -12288,
+    "file": 0,
+    "inactive_file": 32768,
+    "_current": -12288
+   },
+   "chromium-oom-guard.service": {
+    "anon": 16384,
+    "file": 0,
+    "inactive_file": 204800,
+    "_current": 20480
+   },
+   "dbus.socket": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "dconf.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "deepai-code-manual.service": {
+    "anon": -3416064,
+    "file": -22085632,
+    "inactive_file": -21336064,
+    "_current": -25804800
+   },
+   "deepai-gateway.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 16384,
+    "_current": 0
+   },
+   "deepseek-harness-desktop.service": {
+    "anon": -6668288,
+    "file": 3801088,
+    "inactive_file": 4820992,
+    "_current": -3211264
+   },
+   "dsh-anthropic-bridge.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "dsh-gateway.service": {
+    "anon": -3874816,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -3813376
+   },
+   "dsh-subprocess-1984784-43f9015cf17a.scope": {
+    "anon": 7725056,
+    "file": 16670720,
+    "inactive_file": 16666624,
+    "_current": 24780800
+   },
+   "gnome-keyring-daemon.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "hyprinput-portal.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "jobpilot.service": {
+    "anon": -20480,
+    "file": -262144,
+    "inactive_file": 45056,
+    "_current": -286720
+   },
+   "mako.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "mem-governor.service": {
+    "anon": -491520,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -503808
+   },
+   "mem-protect.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 16384,
+    "_current": 294912
+   },
+   "memguard-chatgpt.slice": {
+    "anon": -15495168,
+    "file": -27914240,
+    "inactive_file": -31498240,
+    "_current": -43479040
+   },
+   "memguard-csw.slice": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "memguard.service": {
+    "anon": -8192,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -8192
+   },
+   "mrl-r6-fixture-1797515286.scope": {
+    "anon": -20480,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -16384
+   },
+   "mrl-r6-fixture-1797515311.scope": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "mrl-r6-fixture-1797515406.scope": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "mrl-r6-fixture-1797515421.scope": {
+    "anon": -61440,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -53248
+   },
+   "mrl-r6-fixture-1797515744.scope": {
+    "anon": -114688,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -110592
+   },
+   "ofm-router.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 184320,
+    "_current": 0
+   },
+   "omarchy-crash-watch.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 16384,
+    "_current": 0
+   },
+   "omarchy-fcitx5.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 1167360,
+    "_current": 0
+   },
+   "omarchy-sleep-lock.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "owed.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "qq-screenshot-shim.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "run-p239292-i29579462.service": {
+    "anon": 790528,
+    "file": 565248,
+    "inactive_file": -835584,
+    "_current": 1351680
+   },
+   "theory-exam-p5b-api.service": {
+    "anon": -12288,
+    "file": 0,
+    "inactive_file": 667648,
+    "_current": -8192
+   },
+   "theory-exam-p5b-web-lan.service": {
+    "anon": -4096,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": -4096
+   },
+   "theory-exam-p5b-web-public.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 8192,
+    "_current": 0
+   },
+   "tmp-governor.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   },
+   "uuremote-native.service": {
+    "anon": 1925120,
+    "file": -87310336,
+    "inactive_file": -91115520,
+    "_current": -85594112
+   },
+   "xdg-desktop-portal-gtk.service": {
+    "anon": 0,
+    "file": 0,
+    "inactive_file": 0,
+    "_current": 0
+   }
+  }
+ }
+}
