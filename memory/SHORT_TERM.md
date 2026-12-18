@@ -413,3 +413,23 @@
   追加提交 25691ba 移除（不强推），R6 分支 c775f4c 恢复文件。
 - **待 Owner 两项批准**：①sudo useradd polkitest（A 组拒绝路径实测）
   ②真实 PAGEOUT 实验（B/C 执行）。
+
+## 2026-12-18 R8-R7 真实 PAGEOUT 与收益实测完成
+- Owner 批准：polkitest（uid=1004 仅自身组）+ 真实 PAGEOUT。
+- 第一组：A5 无 agent 拒绝/A4 取消/A5b 认证失败/A6 错误身份（UID 篡改
+  WRONG_OWNER、exe/maps 篡改 IDENTITY_CHANGED）全部 VERIFIED 零副作用；
+  A3 正常授权 NOT VERIFIED（action 需 admin 身份）。账户已 userdel -r。
+- 第二组：preflight 5/5；真实 PAGEOUT 4 次。途中三次被安全门拒绝（scope
+  命名须 app-*.scope、fixture 灌入 PSI 尖峰、gate 2 DISK_SWAP_ACTIVE——
+  本机双磁盘 swapfile 持续换入，pswpin +36k 页/10s，每轮限 1 批）。
+  成功轮：advised==accepted，67.1MiB/6 批或 4KiB/1 批，fixture 存活完整。
+- 第三组：3 对交织。**净收益被系统自身回收淹没**（对照组 RSS 同样
+  1.4GiB→5MiB）；t300 切回延迟 m1 组 +196ms（CI 全负，zram 解压主导）；
+  1 对不匹配样本如实保留。**harness 配对 bug**（按相邻对取 vs 洗牌序）
+  已修并验证复现正确数值。
+- 第四组决策：M1 维持 opt-in 不开放；per-app opt-in 值得做；默认均衡不调；
+  cgroup reclaim 不建议本轮开发。
+- 交付：docs/R8-R7-ACCEPTANCE.md（含全部修正与缺陷表）、
+  R8-R7-PAIRED-DATA.json、PRODUCT-STATUS.md、能力矩阵 §8。
+  PR #50 CI 10/10；discover 1098 OK；pub-hygiene 0 泄漏。
+- 纪律遵守：无模拟冒充、advised≠freed、RSS≠物理释放、异常即停不扩预算。
