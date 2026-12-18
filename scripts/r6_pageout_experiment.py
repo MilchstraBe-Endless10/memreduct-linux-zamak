@@ -201,7 +201,7 @@ while True:
     def __init__(self, mib=1536):
         self.mib = mib
         self.proc = None
-        self.unit = "mrl-r6-fixture-" + str(int(time.time()))
+        self.unit = "app-r6-fixture-" + str(int(time.time()))
         self.checksum = None
 
     def get_checksum(self):
@@ -360,7 +360,27 @@ def main():
     if not pid:
         print("FAIL fixture did not start")
         return 1
-    time.sleep(2)  # let pages fill and settle
+    time.sleep(2)  # let pages fill
+    # The 1.5 GiB fill spikes PSI; the helper's fail-closed gate refuses when
+    # some avg300 > 1000 centi. Wait for STEADY-STATE pressure (fill spike
+    # decayed), up to 10 minutes, sampling every 20 s. This is part of the
+    # design: the request must be made under the system's own pressure.
+    settle_deadline = time.time() + 600
+    while time.time() < settle_deadline:
+        psi = psi_some_avg300()
+        if psi is None:
+            print("FAIL: PSI unreadable")
+            fixture.stop()
+            return 1
+        if psi <= 1000:
+            break
+        print(f"settling: PSI some avg300 = {psi} centi (>1000)…")
+        time.sleep(20)
+    else:
+        print("FAIL: PSI did not settle below the gate in 10 min")
+        fixture.stop()
+        return 1
+    print(f"settled: PSI some avg300 = {psi} centi")
     print(f"fixture: unit={fixture.unit} pid={pid} checksum={fixture.checksum}")
 
     before = smaps_rollup(pid)
@@ -404,6 +424,12 @@ def main():
           f"accepted={reply.accepted_bytes}")
     print(f"batches: attempted={reply.batches_attempted} "
           f"accepted={reply.batches_accepted} rejected={reply.batches_rejected}")
+    print(f"pressure_reason={reply.pressure_reason} "
+          f"stopped_by_pressure={reply.stopped_by_pressure} "
+          f"mem_available_before={reply.mem_available_before_kib}KiB "
+          f"mem_available_after={reply.mem_available_after_kib}KiB "
+          f"psi_before={reply.psi_some_avg300_before_centi} "
+          f"psi_after={reply.psi_some_avg300_after_centi}")
     print(f"RSS: {before['Rss']} -> {after['Rss']} KiB")
     print(f"PSS: {before['Pss']} -> {after['Pss']} KiB")
     print(f"SwapPss: {before['SwapPss']} -> {after['SwapPss']} KiB")
