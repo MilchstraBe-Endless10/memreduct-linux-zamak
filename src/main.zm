@@ -1102,9 +1102,17 @@ fn bal_policy_result_text(s: &MainWindow) -> string:
         # and Chrome grew its file pages back past the starting point inside a
         # minute of a 33.5 MB reclaim (Q16 P1). Saying that plainly is cheaper
         # than a user discovering it on their own.
+        # R9 Agent D: the closing line now carries the machine context —
+        # ZRAM physical occupancy and MemAvailable are OBSERVATIONS, and the
+        # text says plainly that machine-wide movement is not the software's
+        # release figure (R8-R8 AB: the control arm self-reclaimed too).
+        let zram_used = mr_zram_gui_mem_used(0)
+        let avail_now = mr_mem_available_bytes()
+        let zram_note = if zram_used > 0: f" ZRAM physical {zram_used / 1048576} MiB." else: ""
+        let avail_note = if avail_now > 0: f" Machine MemAvailable {avail_now / 1048576} MiB (moves with unrelated activity; not the software's release figure)." else: ""
         return label(s.zh,
-            f"Balanced clean: {batches} file-only batch(es) against the enrolled applications; requested {bal_mib_short(requested)}, measured {bal_mib_short(accepted)} leaving those cgroups. Stopped: {stop}. Some file cache of the selected applications is reclaimed on demand; using them again may grow that cache back.",
-            f"均衡清理：对已纳入的应用执行 {batches} 批仅文件页回收；请求 {bal_mib_short(requested)}，实测 {bal_mib_short(accepted)} 离开这些 cgroup。停止原因：{stop}。按需回收所选应用的部分文件缓存；后续使用可能使缓存重新增长。") + " " + record
+            f"Balanced clean: {batches} file-only batch(es) against the enrolled applications; requested {bal_mib_short(requested)}, measured {bal_mib_short(accepted)} leaving those cgroups. Stopped: {stop}. Some file cache of the selected applications is reclaimed on demand; using them again may grow that cache back. Lasting gain not yet verified.{zram_note}{avail_note}",
+            f"均衡清理：对已纳入的应用执行 {batches} 批仅文件页回收；请求 {bal_mib_short(requested)}，实测 {bal_mib_short(accepted)} 离开这些 cgroup。停止原因：{stop}。按需回收所选应用的部分文件缓存；后续使用可能使缓存重新增长。持续收益尚未验证。{zram_note}{avail_note}") + " " + record
     if verdict == "anon_bound":
         let who = mr_bal_bridge_policy_anon_scope_label()
         return label(s.zh,

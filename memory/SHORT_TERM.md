@@ -433,3 +433,22 @@
   R8-R7-PAIRED-DATA.json、PRODUCT-STATUS.md、能力矩阵 §8。
   PR #50 CI 10/10；discover 1098 OK；pub-hygiene 0 泄漏。
 - 纪律遵守：无模拟冒充、advised≠freed、RSS≠物理释放、异常即停不扩预算。
+
+## 2026-12-18 R9 多机制引擎与统一集成完成
+- 统一集成 Draft PR #52 → main（53 提交，16/16 CI），取代堆叠链
+  #45–#51 与 #40–#43；处置方案在 R9 报告 §F；等 Owner 批准合并。
+- A：helper `slab` action（drop_caches=2，测试实写验证，未安装未执行，
+  真实全局回收=BLOCKED 待批）；scope-slab 候选（slab_reclaimable×50%
+  并入调度器估计）。
+- B：app_coop.c 适配器（TRIM 协议，5 类结果分离；SWAPPED 不计物理）；
+  fixture=真实进程 malloc_trim(0) over socket，4/4 测试；无接口=如实
+  不支持，无注入/信号。
+- C：scheduler.c 注册制调度器（5 机制、gate/预算独立、单轮单 (mech,
+  scope)、低收益/压力停、requested≠accepted≠freed、PAGEOUT 不注册）；
+  6/6 测试；经真实 balance_reclaim 写路径端到端（fake 树）。
+- D：bal_policy_result_text 接线 ZRAM 实占+MemAvailable+「机器波动≠软件
+  释放量」+「持续收益尚未验证」；构建+Xvfb 冒烟 OK。
+- E：scripts/r9_effect_regression.py（机制参数化，复用 R8 测量法）。
+- 八问答案在 docs/R9-IMPLEMENTATION-REPORT.md；unittest 1101+ OK。
+- /tmp 曾满（tmpfs 7.8G 100%，他者日志 3.9G+）——清理自己日志后恢复；
+  仓库在 tmpfs 上，注意 ENOSPC。
