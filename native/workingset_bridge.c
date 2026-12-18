@@ -45,6 +45,7 @@ extern char **environ;
 
 #define MR_WSBR_PKEXEC_PATH_OVERRIDE "MEMREDUCT_TEST_WSBR_PKEXEC"
 #define MR_WSBR_HELPER_PATH_OVERRIDE "MEMREDUCT_TEST_WSBR_HELPER"
+#define MR_WSBR_POLICY_PATH_OVERRIDE "MEMREDUCT_TEST_WSBR_POLICY"
 
 /* The reply is a fixed-size struct. Anything larger on stdout is foreign
  * output and cannot be an answer; anything smaller is an unreadable answer. */
@@ -513,6 +514,17 @@ static const char *wsbr_pkexec_path(void)
     return MR_WSBR_PKEXEC;
 }
 
+static const char *wsbr_policy_path(void)
+{
+#ifdef MEMREDUCT_TESTING
+    const char *override = getenv(MR_WSBR_POLICY_PATH_OVERRIDE);
+    if (override != NULL && override[0] == '/') {
+        return override;
+    }
+#endif
+    return MR_WSBR_POLICY_PATH;
+}
+
 /* The installed helper must carry the exact protocol marker. An older install
  * is reported incompatible and is never executed. */
 static int wsbr_helper_protocol_matches(int fd)
@@ -583,6 +595,32 @@ int64_t mr_wsbr_preflight(void)
         return MR_WSBR_PREFLIGHT_NEED_PKEXEC;
     }
     (void)close(pkexec);
+    /* R8-R1 (A6): the dedicated workingset Polkit action must be installed
+     * AND its exec.path annotation must pin the exact helper path this
+     * bridge spawns. A missing or stale policy would make pkexec fall
+     * through to the generic exec fallback — a wider, unreviewed grant. */
+    {
+        FILE *policy = fopen(wsbr_policy_path(), "r");
+        if (policy == NULL) {
+            return MR_WSBR_PREFLIGHT_NEED_HELPER; /* policy absent == not installed */
+        }
+        char expected[512];
+        int expected_len = snprintf(expected, sizeof(expected),
+                                    "<annotate key=\"org.freedesktop.policykit.exec.path\">%s</annotate>",
+                                    wsbr_helper_path());
+        char needle[512];
+        int found = 0;
+        while (fgets(needle, sizeof(needle), policy) != NULL) {
+            if (strstr(needle, expected) != NULL) {
+                found = 1;
+                break;
+            }
+        }
+        (void)fclose(policy);
+        if (!found || expected_len <= 0) {
+            return MR_WSBR_PREFLIGHT_HELPER_PROTOCOL;
+        }
+    }
     return MR_WSBR_PREFLIGHT_READY;
 }
 
@@ -1220,9 +1258,20 @@ int64_t mr_wsbr_result_mem_available_before_kib(void)
     return have_reply ? (int64_t)last_reply.mem_available_before_kib : 0;
 }
 
+/* R8-R1 (A2): 0 when that reading FAILED (show "unavailable", never "0 KiB"). */
+int64_t mr_wsbr_result_mem_available_before_valid(void)
+{
+    return have_reply ? (int64_t)last_reply.mem_available_before_valid : 0;
+}
+
 int64_t mr_wsbr_result_mem_available_after_kib(void)
 {
     return have_reply ? (int64_t)last_reply.mem_available_after_kib : 0;
+}
+
+int64_t mr_wsbr_result_mem_available_after_valid(void)
+{
+    return have_reply ? (int64_t)last_reply.mem_available_after_valid : 0;
 }
 
 int64_t mr_wsbr_result_psi_before_centi(void)
@@ -1248,6 +1297,14 @@ int64_t mr_wsbr_result_pressure_reason(void)
 int64_t mr_wsbr_result_error_code(void)
 {
     return have_reply ? last_reply.error_code : 0;
+}
+
+/* R8-R1 (A4): the approved, non-zero production reserve the GUI passes to
+ * the helper (which enforces the same floor itself — a caller cannot waive
+ * it by passing 0). */
+int64_t mr_workingset_reserve_bytes(void)
+{
+    return (int64_t)MR_WORKSET_RESERVE_FLOOR_BYTES;
 }
 
 int64_t mr_wsbr_result_exit_code(void)

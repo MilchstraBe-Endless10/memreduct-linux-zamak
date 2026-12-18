@@ -29,12 +29,17 @@ pub const PHASE_ANALYZING: i64 = 1
 pub const PHASE_EXECUTING: i64 = 2
 pub const PHASE_RESULT: i64 = 3
 pub const PHASE_DECLINED: i64 = 4
+# R8: the plan said worth cleaning; the user still confirms the scope (and
+# sees the risk page) before the first batch is enrolled. Nothing has been
+# executed in this phase — it is the four-step flow's step 2, carried over.
+pub const PHASE_CONFIRM: i64 = 5
 
 pub fn phase_name(phase: i64) -> string:
     if phase == PHASE_ANALYZING: return "analyzing"
     if phase == PHASE_EXECUTING: return "executing"
     if phase == PHASE_RESULT: return "result"
     if phase == PHASE_DECLINED: return "declined"
+    if phase == PHASE_CONFIRM: return "confirm"
     return "closed"
 
 # ---- the four honest buckets ----------------------------------------------
@@ -300,6 +305,10 @@ pub fn record_complete(r: &RunRecord) -> bool:
 # Which stop reasons mean "the run stopped before its budget was spent".
 # The executor's full name set lives in native/balance_policy.c
 # (mr_pol_stop_name); anything not listed here is simply not an early stop.
+# R8 executor names (native/balance_reclaim.c mr_bal_stop_name, appended
+# values only) are early stops too: measurement_unavailable fails closed on
+# an unreadable counter, and the three eagain_* states are all terminal for
+# the round exactly as the folded no_cold_pages was.
 pub fn stopped_early_name(name: &string) -> bool:
     if name == "refault": return true
     if name == "pressure_worse": return true
@@ -309,6 +318,10 @@ pub fn stopped_early_name(name: &string) -> bool:
     if name == "cancelled": return true
     if name == "swapping": return true
     if name == "no_gain": return true
+    if name == "measurement_unavailable": return true
+    if name == "eagain_ask_unmet": return true
+    if name == "eagain_partial_reclaimed": return true
+    if name == "eagain_unverifiable": return true
     return false
 
 # stop reason -> user sentence. The executor's stable names are shown to the
@@ -328,9 +341,23 @@ pub fn stop_reason_text(name: &string, zh: bool) -> string:
     if name == "no_target": return label(zh, "Nothing to do: no eligible application scope.", "无事可做：没有符合条件的应用范围。")
     if name == "swapping": return label(zh, "Stopped early: the machine started swapping to disk.", "提前停止：机器开始向磁盘换出。")
     if name == "no_gain": return label(zh, "Stopped early: further batches stopped paying off.", "提前停止：继续批次的收益不再划算。")
+    # R8 executor names (native/balance_reclaim.c mr_bal_stop_name). The
+    # three eagain_* states replace the old folded "no cold pages": the
+    # safety answer is unchanged (the round stops, nothing retries), only
+    # the report says which of the three things actually happened.
+    if name == "measurement_unavailable": return label(zh, "Stopped early: a counter the round needs to judge its own work became unreadable; nothing further was requested.", "提前停止：本轮用来评估自身效果的计数器变得不可读；未再提交后续请求。")
+    if name == "eagain_ask_unmet": return label(zh, "Stopped early: the kernel refused the request and the scope's counters did not drop — nothing measurable moved.", "提前停止：内核拒绝了请求，且范围计数没有下降——没有可测量的变化。")
+    if name == "eagain_partial_reclaimed": return label(zh, "Stopped early: the kernel refused the full request, but the scope's charge did drop partially — a partial reclaim, reported as one.", "提前停止：内核拒绝了完整请求，但范围计费部分下降——这是一次部分回收，如实计为部分。")
+    if name == "eagain_unverifiable": return label(zh, "Stopped early: the kernel refused the request and the counters needed to tell whether anything moved were unreadable — the honest answer is unknown.", "提前停止：内核拒绝了请求，而判断是否有变化的计数器不可读——诚实答案是未知。")
+    # Planner refusal tokens (docs/R7-SHARED-CONTRACT.md): these name why the
+    # PLAN refused, before any execution. They ride the same field.
+    if name == "plenty_available": return label(zh, "Nothing to do: memory is not scarce (plenty available).", "无事可做：内存并不紧张（可用内存充足）。")
+    if name == "no_eligible_scope": return label(zh, "Nothing to do: no eligible application scope.", "无事可做：没有符合条件的应用范围。")
     if name == "not_observed": return label(zh, "The round has not finished yet.", "本轮尚未结束。")
     if name == "": return label(zh, "No reason was recorded.", "没有记录原因。")
-    return label(zh, f"Reason: {name}.", f"原因：{name}。")
+    # Fallback for a name this UI does not know yet (append-only executor
+    # enums): never silence, never a guessed meaning.
+    return label(zh, f"Unknown stop reason ({name}).", f"未知停止原因（{name}）。")
 
 # ---- telemetry JSON (pure text in, pure text out) --------------------------
 #
@@ -661,21 +688,37 @@ fn test_record_completeness_requires_every_observation():
     assert record_complete(&r)
 
 fn test_stop_reason_mapping_covers_the_executor_names():
-    # The full set from native/balance_policy.c mr_pol_stop_name.
+    # The full set from native/balance_policy.c mr_pol_stop_name plus the
+    # R8 executor names from native/balance_reclaim.c mr_bal_stop_name
+    # (append-only; the mapping is by NAME, never by number).
     let names = ["none", "target_met", "refault", "pressure_worse",
                  "telemetry_missing", "cancelled", "cooldown", "no_trigger",
                  "budget_spent", "no_target", "pressure_baseline",
-                 "pressure_peak", "swapping", "no_gain", "invalid"]
+                 "pressure_peak", "swapping", "no_gain", "invalid",
+                 "measurement_unavailable", "eagain_ask_unmet",
+                 "eagain_partial_reclaimed", "eagain_unverifiable"]
     for name in names:
         let zh = stop_reason_text(&name, true)
         let en = stop_reason_text(&name, false)
         assert len(zh) > 0
         assert len(en) > 0
-        # Unknown names fall back to showing the stable name, never silence.
+        # Unknown names fall back to "unknown stop reason", never silence.
     let invalid = "invalid"
     assert "invalid" in stop_reason_text(&invalid, false)
     let empty = ""
     assert len(stop_reason_text(&empty, false)) > 0
+
+fn test_unknown_stop_reason_has_an_explicit_fallback():
+    # R8: a stop name this UI does not know yet (append-only executor enums)
+    # must render as "unknown stop reason" + the raw name, never silence and
+    # never a guessed meaning.
+    let never_heard = "some_future_stop"
+    let en = stop_reason_text(&never_heard, false)
+    let zh = stop_reason_text(&never_heard, true)
+    assert "Unknown stop reason" in en
+    assert "some_future_stop" in en
+    assert "未知停止原因" in zh
+    assert "some_future_stop" in zh
 
 fn test_stopped_early_set_is_exact():
     let a = "refault"

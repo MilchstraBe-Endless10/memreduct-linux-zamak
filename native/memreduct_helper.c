@@ -10,18 +10,24 @@
 /* Production actions use fixed values and a fixed path; never execute a shell or kill processes. */
 int main(int argc, char **argv) {
     if (argc != 2) {
-        fputs("usage: memreduct-zamak-helper {pagecache|--dry-run}\n", stderr);
+        fputs("usage: memreduct-zamak-helper {pagecache|slab|--dry-run}\n", stderr);
         return 2;
     }
     if (strcmp(argv[1], "--dry-run") == 0) {
         puts("dry run OK; no kernel state modified");
         return 0;
     }
-    if (strcmp(argv[1], "pagecache") != 0) {
+    int slab = strcmp(argv[1], "slab") == 0;
+    if (!slab && strcmp(argv[1], "pagecache") != 0) {
         fputs("unsupported cleanup action\n", stderr);
         return 2;
     }
-    const char value[] = "1\n";
+    /* pagecache: drop_caches=1 (page cache). slab: drop_caches=2
+     * (dentry/inode, R9 Agent A backend). Both fixed values, fixed path.
+     * The slab action ships CODE+TESTS only until its policy action and
+     * install wiring are owner-approved; the gate in the GUI build answers
+     * 0 by default (scheduler.c: mr_sched_gate_global_slab). */
+    const char *value = slab ? "2\n" : "1\n";
 #ifndef MEMREDUCT_TESTING
     if (geteuid() != 0) {
         fputs("root privileges required; use pkexec\n", stderr);

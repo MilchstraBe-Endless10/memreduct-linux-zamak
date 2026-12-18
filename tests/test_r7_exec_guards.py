@@ -40,8 +40,8 @@ MIB = 1024 * 1024
 KIB = 1024
 
 # enum mr_bal_stop — mirrored, so a value change is caught here and not
-# by a silent name lookup. Existing values 0..8 must never move; the R7
-# values are appended at 9/10.
+# by a silent name lookup. Existing values 0..10 must never move; the R8
+# values are appended at 11..14.
 STOP = {
     "none": 0,
     "no_cold_pages": 1,
@@ -54,6 +54,10 @@ STOP = {
     "local_psi_unavailable": 8,
     "zram_cost": 9,
     "swap_io": 10,
+    "measurement_unavailable": 11,
+    "eagain_ask_unmet": 12,
+    "eagain_partial_reclaimed": 13,
+    "eagain_unverifiable": 14,
 }
 
 RUN_STATUS = {"ok": 0, "partial": 1, "stopped": 2, "unsupported": 3}
@@ -103,16 +107,24 @@ class ExecGuardsTest(unittest.TestCase):
     def run_round(self, specs, budget=8 * MIB, batch_start=1 * MIB,
                   batch_min=1 * MIB, max_batches=8, psi_stop=0, psi_rise=0,
                   refault_limit_pages=0, min_yield=0, zram_limit=0,
-                  swap_limit=0, zram_list="none", swap_list="none"):
+                  swap_limit=0, zram_list="none", swap_list="none",
+                  probe_bytes=None, local_psi="none", stat_shape="default"):
         """One scripted round. Returns the parsed key=value output."""
         psi = "none"
-        ran = subprocess.run(
-            [self.runner, self.scope, specs, psi, str(budget),
-             str(batch_start), str(batch_min), str(max_batches),
-             str(psi_stop), str(psi_rise), str(refault_limit_pages),
-             str(min_yield), str(zram_limit), str(swap_limit),
-             zram_list, swap_list],
-            capture_output=True, text=True, timeout=120)
+        argv = [self.runner, self.scope, specs, psi, str(budget),
+                str(batch_start), str(batch_min), str(max_batches),
+                str(psi_stop), str(psi_rise), str(refault_limit_pages),
+                str(min_yield), str(zram_limit), str(swap_limit),
+                zram_list, swap_list]
+        # Optional R8 argv, appended only: the 16-argv contract is intact.
+        # Positional: probe_bytes (16), local-psi-list (17), stat-shape (18).
+        if probe_bytes is not None or local_psi != "none" or stat_shape != "default":
+            argv.append(str(probe_bytes) if probe_bytes is not None else "0")
+        if local_psi != "none" or stat_shape != "default":
+            argv.append(local_psi)
+        if stat_shape != "default":
+            argv.append(stat_shape)
+        ran = subprocess.run(argv, capture_output=True, text=True, timeout=120)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         out = {}
         for line in ran.stdout.splitlines():
@@ -254,19 +266,49 @@ class ExecGuardsTest(unittest.TestCase):
         self.assertEqual(fixed["stop"], "none")
         self.assertEqual(fixed["status"], "ok")
 
-    def test_dynamic_start_unreadable_counters_take_the_conservative_row(self):
-        """Acceptance unknown (unreadable memory.stat): the probe cannot
-        claim a rate, so the floor size holds and the round tightens —
-        an unknown is never folded into a confident 100%."""
+    def test_dynamic_start_unreadable_counters_fail_closed(self):
+        """R8 A3, superseding the R7 conservative-row behaviour: memory.stat
+        unreadable means the run cannot judge anything its writes move. It
+        does not fabricate a zero yield, does not take the conservative row
+        and keep writing at the floor — it stops BEFORE the first batch and
+        reports measurement_unavailable. A missing reading is unknown,
+        never 0 and never a confident either."""
         os.chmod(os.path.join(self.scope, "memory.stat"), 0o000)
         os.chmod(os.path.join(self.scope, "memory.current"), 0o000)
         out = self.run_round("accept:64:0;accept:256:0;accept:256:0",
                              budget=4 * MIB, batch_start=0)
+        self.assertEqual(out["stop"], "measurement_unavailable")
+        self.assertEqual(out["status"], "stopped")
+        self.assertEqual(int(out["attempts"]), 0)
+        # Only the zero-byte capability probe went out; no reclaim batch.
+        self.assertEqual(self.writes(out), [0])
         self.assertEqual(int(out["probe_accept_centi"]), -1)
-        self.assertEqual(self.writes(out)[1:],
-                         [1 * MIB, 1 * MIB, 1 * MIB, 1 * MIB])
         for name in ("memory.stat", "memory.current"):
             os.chmod(os.path.join(self.scope, name), 0o600)
+
+    def test_refault_counter_reset_fails_closed(self):
+        """A3: workingset_refault_file is cumulative. A mid-round drop means
+        the scope was rebuilt or the kernel reset the counter — folding that
+        into 'no refault' would fabricate a clean bill of health for a scope
+        whose identity just changed. The batch that landed still counts;
+        the stop binds the NEXT request."""
+        out = self.run_round("accept:256:1024;accept:0:-512", budget=8 * MIB,
+                             batch_start=1 * MIB, refault_limit_pages=4096)
+        self.assertEqual(out["stop"], "measurement_unavailable")
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(int(out["accepted_batches"]), 2)
+        self.assertEqual(int(out["attempts"]), 2)
+
+    def test_refault_guard_blind_source_fails_closed(self):
+        """A3: the refault guard armed but workingset_refault_file missing
+        was silently 'unmonitored' before R8; the R7 cost-guard discipline
+        (armed but unreadable = fail closed) now covers it too."""
+        out = self.run_round("accept:256:0;accept:256:0", budget=8 * MIB,
+                             batch_start=1 * MIB, refault_limit_pages=1024,
+                             stat_shape="no-refault-key")
+        self.assertEqual(out["stop"], "measurement_unavailable")
+        self.assertEqual(int(out["attempts"]), 0)
+        self.assertEqual(self.writes(out), [0])
 
     def test_batches_never_grow_after_the_derivation(self):
         """The probe is the ONE sanctioned size-up. After it, sizes only
@@ -281,6 +323,110 @@ class ExecGuardsTest(unittest.TestCase):
         for earlier, later in zip(sizes[1:], sizes[2:]):
             self.assertLessEqual(later, earlier)
 
+    # ---- R8 A1: probe batch decoupled from batch_min ---------------------
+
+    def test_probe_bytes_decoupled_from_batch_min(self):
+        """probe_bytes < batch_min: the dynamic probe writes the SMALL size
+        (the R7 retest finding: a 32 MiB probe lands on 'no cold pages' 5
+        rounds in 8 before the schedule can learn anything), and the first
+        real batch is still derived by the same acceptance table."""
+        out = self.run_round("accept:64:0;accept:1024:0;accept:1024:0;"
+                             "accept:1024:0", budget=16 * MIB, batch_start=0,
+                             batch_min=1 * MIB, probe_bytes=256 * KIB)
+        self.assertEqual(self.writes(out),
+                         [0, 256 * KIB, 4 * MIB, 4 * MIB, 4 * MIB,
+                          3 * MIB + 768 * KIB])
+        self.assertEqual(int(out["probe_accept_centi"]), 10000)
+        self.assertEqual(out["stop"], "none")
+
+    def test_probe_bytes_mid_acceptance_derives_twice_min(self):
+        out = self.run_round("accept:48:0;" + "accept:512:0;" * 6,
+                             budget=12 * MIB, batch_start=0,
+                             batch_min=1 * MIB, probe_bytes=256 * KIB)
+        # 48/64 pages = 75% -> the 2x row.
+        self.assertGreater(int(out["probe_accept_centi"]), 4000)
+        self.assertLess(int(out["probe_accept_centi"]), 8000)
+        self.assertEqual(self.writes(out)[2], 2 * MIB)
+
+    def test_probe_larger_than_batch_min_is_bad_request(self):
+        """A probe bigger than the shrink floor is not a probe. Refused,
+        zero writes, named status — not silently honoured."""
+        out = self.run_round("accept:256:0", budget=8 * MIB, batch_start=0,
+                             batch_min=1 * MIB, probe_bytes=2 * MIB)
+        self.assertEqual(out["status"], "bad_request")
+        self.assertEqual(self.writes(out), [])
+
+    def test_probe_bytes_default_zero_keeps_batch_min(self):
+        """Backward compatibility: probe_bytes absent (0) = the pre-R8
+        probe-at-batch_min behaviour, byte for byte."""
+        with_probe = self.run_round("accept:256:0;accept:1024:0;accept:1024:0",
+                                    budget=12 * MIB, batch_start=0,
+                                    batch_min=1 * MIB, probe_bytes=0)
+        without = self.run_round("accept:256:0;accept:1024:0;accept:1024:0",
+                                 budget=12 * MIB, batch_start=0,
+                                 batch_min=1 * MIB)
+        self.assertEqual(self.writes(with_probe), self.writes(without))
+        self.assertEqual(self.writes(with_probe)[1], 1 * MIB)
+
+    def test_probe_batch_capped_by_remaining_budget(self):
+        """The probe is a request like any other: clamped to what is left
+        of the budget."""
+        out = self.run_round("accept:64:0;accept:384:0", budget=1 * MIB +
+                             256 * KIB, batch_start=0, batch_min=1 * MIB,
+                             probe_bytes=256 * KIB)
+        self.assertEqual(self.writes(out), [0, 256 * KIB, 1 * MIB])
+        self.assertEqual(int(out["requested_bytes"]), 1 * MIB + 256 * KIB)
+
+    # ---- R8 A2: requested_bytes counts what was asked --------------------
+
+    def test_requested_bytes_last_batch_clamped_to_budget(self):
+        """A2: the last batch of a round is routinely smaller than the
+        schedule's size; charging the full batch there over-reported the
+        round by up to batch_min-1 bytes."""
+        out = self.run_round("accept:1024:0;accept:1024:0;accept:512:0",
+                             budget=10 * MIB, batch_start=4 * MIB,
+                             batch_min=4 * MIB)
+        self.assertEqual(self.writes(out)[1:], [4 * MIB, 4 * MIB, 2 * MIB])
+        self.assertEqual(int(out["requested_bytes"]), 10 * MIB,
+                         "requested must equal the writes actually issued")
+        self.assertEqual(int(out["accepted_bytes"]), 10 * MIB)
+
+    def test_requested_bytes_exact_budget_multiple(self):
+        out = self.run_round("accept:1024:0;accept:1024:0", budget=8 * MIB,
+                             batch_start=4 * MIB, batch_min=4 * MIB)
+        self.assertEqual(int(out["requested_bytes"]), 8 * MIB)
+        self.assertEqual(out["status"], "ok")
+
+    def test_requested_bytes_when_remaining_below_batch_min(self):
+        """A2 integer boundary: remaining < batch_min on the last batch.
+        The old code charged the full 4 MiB batch against a 5 MiB budget
+        and reported 8 MiB requested."""
+        out = self.run_round("accept:1024:0;accept:256:0", budget=5 * MIB,
+                             batch_start=4 * MIB, batch_min=4 * MIB)
+        self.assertEqual(self.writes(out)[1:], [4 * MIB, 1 * MIB])
+        self.assertEqual(int(out["requested_bytes"]), 5 * MIB)
+
+    # ---- R8 A4: probe amplification must not override a pressure shrink --
+
+    def test_probe_amplification_capped_by_local_psi_shrink(self):
+        """High probe acceptance (would derive 4x min) + a local PSI rise
+        during the probe batch: the derived batch must be capped by the
+        shrunken ceiling. Probe results never override pressure limits."""
+        common = dict(budget=16 * MIB, batch_start=0, batch_min=1 * MIB,
+                      probe_bytes=1 * MIB, psi_rise=1000)
+        # Local reads: baseline 100, then after the probe batch 1100 —
+        # a +10.00% rise, at the shrink threshold.
+        risen = self.run_round("accept:256:0;accept:1024:0;accept:1024:0",
+                               local_psi="100,1100,1100", **common)
+        self.assertEqual(int(risen["probe_accept_centi"]), 10000)
+        # Without the ceiling the 100% probe would derive 4 MiB here.
+        self.assertEqual(self.writes(risen)[2], 1 * MIB,
+                         "a pressure shrink must bound the derived batch")
+        # Control: the SAME probe with a calm local reading derives 4x.
+        calm = self.run_round("accept:256:0;accept:1024:0;accept:1024:0",
+                              local_psi="100,100,100", **common)
+        self.assertEqual(self.writes(calm)[2], 4 * MIB)
+
     # ---- non-regression ---------------------------------------------------
 
     def test_stop_enum_names_and_values_do_not_regress(self):
@@ -291,11 +437,36 @@ class ExecGuardsTest(unittest.TestCase):
                 self.lib.mr_bal_stop_name(value).decode(), name,
                 f"stop {name} must keep value {value}")
 
-    def test_eagain_stops_as_no_cold_pages_and_never_retries(self):
+    def test_eagain_stops_and_reports_ask_unmet(self):
+        """R8 A5: EAGAIN means 'the ask was not met in full', never a
+        partial success, and the stop-and-never-retry policy is unchanged.
+        What changed is the name: with the counters readable and nothing
+        dropped, the honest stop is eagain_ask_unmet, not no_cold_pages."""
         out = self.run_round("eagain;accept:256:0", max_batches=8)
-        self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["stop"], "eagain_ask_unmet")
         self.assertEqual(int(out["attempts"]), 1)
+        self.assertEqual(int(out["eagain_delta_bytes"]), 0)
         self.assertEqual(self.writes(out)[1:], [1 * MIB])
+
+    def test_eagain_with_observed_drop_reports_partial_reclaimed(self):
+        """A5, the measured case (ADR-0008: a 32 MiB swappiness=0 request
+        answered EAGAIN while the scope lost 4 MiB of file): the round still
+        stops and never retries, but the report says a partial reclaim WAS
+        observed instead of claiming nothing moved."""
+        out = self.run_round("eagain:512;accept:256:0", max_batches=8)
+        self.assertEqual(out["stop"], "eagain_partial_reclaimed")
+        self.assertEqual(int(out["eagain_delta_bytes"]), 512 * 4096)
+        self.assertEqual(int(out["attempts"]), 1)
+
+    def test_eagain_with_unreadable_counters_reports_unverifiable(self):
+        """A5: the counters needed to tell 'nothing moved' from 'something
+        moved' cannot be read after the refusal (the scope disappeared
+        under the run) — the honest stop is unverifiable, not a confident
+        zero and not a confident partial."""
+        out = self.run_round("eagain-gone;accept:256:0", max_batches=8)
+        self.assertEqual(out["stop"], "eagain_unverifiable")
+        self.assertEqual(int(out["eagain_delta_bytes"]), -1)
+        self.assertEqual(int(out["attempts"]), 1)
 
     def test_refault_stop_semantics_unchanged(self):
         out = self.run_round("accept:256:2048;accept:256:0",

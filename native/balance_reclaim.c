@@ -482,6 +482,81 @@ static int read_scope_stat(int scope_fd, const char *key, uint64_t *out)
     return -1;
 }
 
+/* ---- R8 executor fixes: charge sampling and EAGAIN classification ------
+ *
+ * The scoped "charge" is file + anon from memory.stat — the two counters
+ * a swappiness=0 reclaim can actually move. One struct, read at the two
+ * ends of a batch window, is what the EAGAIN report needs: EAGAIN means
+ * "the ask was not met in full" and says nothing about whether something
+ * DID move (measured on this host: a 32 MiB swappiness=0 request answered
+ * EAGAIN while the scope still lost 4 MiB of file pages). The three R8
+ * stop states below report which of the three things actually happened,
+ * and none of them fabricates a reading: ok=0 means unknown, and the
+ * caller answers "unverifiable", never 0 and never a confident either.
+ */
+struct mr_bal_charge_sample {
+    int ok;       /* 1 when BOTH keys were read */
+    uint64_t file;
+    uint64_t anon;
+};
+
+static void read_charge_sample(int scope_fd, struct mr_bal_charge_sample *s)
+{
+    s->ok = read_scope_stat(scope_fd, "file", &s->file) == 0 &&
+            read_scope_stat(scope_fd, "anon", &s->anon) == 0;
+}
+
+struct mr_bal_charge_delta {
+    int ok;        /* 1 when both endpoint samples were readable */
+    int64_t bytes; /* positive = charge dropped (reclaim observed) */
+};
+
+static struct mr_bal_charge_delta charge_delta(
+    const struct mr_bal_charge_sample *before,
+    const struct mr_bal_charge_sample *after)
+{
+    struct mr_bal_charge_delta d;
+    d.ok = before->ok && after->ok;
+    d.bytes = d.ok ? (int64_t)before->file - (int64_t)after->file +
+                           (int64_t)before->anon - (int64_t)after->anon
+                   : 0;
+    return d;
+}
+
+/* A real page moved, or the number is noise. One page is the smallest
+ * unit the kernel works in; a drop smaller than this across a batch
+ * window is indistinguishable from counter drift, so it does not claim
+ * a partial reclaim. */
+#define MR_BAL_EAGAIN_DELTA_MIN_BYTES 4096ull
+
+/* Which EAGAIN stop the observed delta deserves. The safety policy is
+ * unchanged from R7 — EAGAIN stops the round and is never retried — this
+ * only names the honest subset: partial reclaim observed, nothing
+ * measurable, or unverifiable. */
+static int64_t eagain_stop_for(const struct mr_bal_charge_delta *delta)
+{
+    if (!delta->ok) return MR_BAL_STOP_EAGAIN_UNVERIFIABLE;
+    if (delta->bytes >= (int64_t)MR_BAL_EAGAIN_DELTA_MIN_BYTES)
+        return MR_BAL_STOP_EAGAIN_PARTIAL_RECLAIMED;
+    return MR_BAL_STOP_EAGAIN_ASK_UNMET;
+}
+
+/* Refault counter of the scope, in bytes. Returns 0 with *out filled, or
+ * -1 when the kernel does not expose workingset_refault_file or the read
+ * failed. The old void-wrapper folded every absence into 0, which read
+ * as "no refault observed" — the exact fabrication the R8 telemetry rule
+ * forbids while the refault guard is armed. The caller decides: limit 0
+ * (guard disabled) treats -1 as "refault unmonitored", limit > 0 fails
+ * closed on it. */
+static int scope_refault_file_bytes(int scope_fd, uint64_t *out)
+{
+    uint64_t pages = 0;
+    if (read_scope_stat(scope_fd, "workingset_refault_file", &pages) != 0)
+        return -1;
+    *out = pages * 4096ull;
+    return 0;
+}
+
 int64_t mr_bal_caps_probe(int scope_fd, enum mr_bal_caps *out)
 {
     if (out == NULL) return -1;
@@ -698,6 +773,7 @@ int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
     out->zram_compr_delta_bytes = -1;
     out->swap_io_pages_per_s = -1;
     out->probe_accept_centi = -1;
+    out->eagain_observed_delta_bytes = -1;
     if (scope_fd < 0 || config->budget_bytes == 0 || config->batch_bytes == 0 ||
         config->batch_bytes > config->budget_bytes || config->max_batches == 0) {
         return 0;
@@ -744,9 +820,12 @@ int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
             }
         }
         /* Nothing left to take: asking again would only return EAGAIN and
-         * would look like progress in a batch counter. */
-        uint64_t file_now = 0;
-        if (read_scope_stat(scope_fd, "file", &file_now) == 0 && file_now == 0) {
+         * would look like progress in a batch counter. The same sample
+         * feeds the EAGAIN classifier below, so both ends of the batch
+         * window are one read pair. */
+        struct mr_bal_charge_sample charge_before;
+        read_charge_sample(scope_fd, &charge_before);
+        if (charge_before.ok && charge_before.file == 0) {
             out->stop_batch_index = out->batches_attempted;
             stopped = 1;
             stop_reason = MR_BAL_STOP_NO_COLD_PAGES;
@@ -772,11 +851,18 @@ int mr_bal_reclaim_run(int scope_fd, const struct mr_bal_run_config *config,
              * NOT mean nothing was reclaimed: a 32 MiB swappiness=0 request on
              * this host returned EAGAIN while the scope still lost 4 MiB of
              * file pages (see docs/ADR/0008 and the live run in
-             * docs/Q12_SAME_HOST_CONTROL.md). The honest report is "ask was
-             * not met", with the observed delta measured by the caller, which
-             * is why this backend stops rather than retries. */
+             * docs/Q12_SAME_HOST_CONTROL.md). R8 names the three states apart
+             * instead of folding all of them into no_cold_pages: the observed
+             * file+anon delta across the batch window decides between "ask
+             * unmet", "partial reclaim observed" and "unverifiable". The
+             * policy is unchanged: stop, never retry. */
+            struct mr_bal_charge_sample charge_after;
+            read_charge_sample(scope_fd, &charge_after);
+            struct mr_bal_charge_delta delta =
+                charge_delta(&charge_before, &charge_after);
+            out->eagain_observed_delta_bytes = delta.ok ? delta.bytes : -1;
             stopped = 1;
-            stop_reason = MR_BAL_STOP_NO_COLD_PAGES;
+            stop_reason = eagain_stop_for(&delta);
             out->stop_batch_index = out->batches_attempted;
             break;
         }
@@ -816,6 +902,11 @@ const char *mr_bal_stop_name(int64_t stop)
     case MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE: return "local_psi_unavailable";
     case MR_BAL_STOP_ZRAM_COST: return "zram_cost";
     case MR_BAL_STOP_SWAP_IO: return "swap_io";
+    case MR_BAL_STOP_MEASUREMENT_UNAVAILABLE: return "measurement_unavailable";
+    case MR_BAL_STOP_EAGAIN_ASK_UNMET: return "eagain_ask_unmet";
+    case MR_BAL_STOP_EAGAIN_PARTIAL_RECLAIMED:
+        return "eagain_partial_reclaimed";
+    case MR_BAL_STOP_EAGAIN_UNVERIFIABLE: return "eagain_unverifiable";
     default: return "invalid";
     }
 }
@@ -951,18 +1042,6 @@ int mr_bal_swap_pages(int64_t *pswpin_pages, int64_t *pswpout_pages)
     return 0;
 }
 
-/* Refault counter of the scope, in bytes, or 0 when the kernel does not
- * expose workingset_refault_file. Absence is recorded as 0 with the caller
- * warned by config: a limit of 0 also disables the refault stop, so a
- * missing key degrades to "refault unmonitored" rather than a false stop. */
-static uint64_t scope_refault_file_bytes(int scope_fd)
-{
-    uint64_t pages = 0;
-    if (read_scope_stat(scope_fd, "workingset_refault_file", &pages) != 0)
-        return 0;
-    return pages * 4096ull;
-}
-
 int mr_bal_reclaim_run_adaptive(int scope_fd,
                                 const struct mr_bal_adaptive_config *config,
                                 struct mr_bal_run_result *out)
@@ -979,14 +1058,19 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
     out->zram_compr_delta_bytes = -1;
     out->swap_io_pages_per_s = -1;
     out->probe_accept_centi = -1;
+    out->eagain_observed_delta_bytes = -1;
     /* batch_start_bytes == 0 is now the DYNAMIC entry: the first batch is
-     * a probe at batch_min, and the first real batch size is derived from
-     * the probe's measured acceptance. A positive value keeps the exact
-     * pre-R7 behaviour. */
+     * a probe and the first real batch size is derived from the probe's
+     * measured acceptance (mr_pol_batch_start_probe). A positive value
+     * keeps the exact pre-R7 behaviour. */
     if (scope_fd < 0 || config->budget_bytes == 0 ||
         config->batch_min_bytes == 0 || config->max_batches == 0 ||
         (config->batch_start_bytes != 0 &&
-         config->batch_min_bytes > config->batch_start_bytes)) {
+         config->batch_min_bytes > config->batch_start_bytes) ||
+        /* R8 A1: a probe larger than the shrink floor is not a probe —
+         * the caller meant to learn from a SMALL first ask. Refuse the
+         * configuration rather than silently honouring it. */
+        config->probe_bytes > config->batch_min_bytes) {
         return 0;
     }
 
@@ -1063,12 +1147,19 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
     }
 
     uint64_t remaining = config->budget_bytes;
-    /* Dynamic start: the probe batch opens at the floor; the derivation
-     * after the probe is the ONE sanctioned size-up in the loop, and
-     * every later change is a shrink (floored at batch_min). */
+    /* Dynamic start: the probe batch opens DECOUPLED from the floor (R8
+     * A1: probe_bytes, default 0 = the pre-R8 probe-at-batch_min); the
+     * derivation after the probe is the ONE sanctioned size-up in the
+     * loop, and every later change is a shrink (floored at batch_min).
+     * batch_ceiling is the A4 rule in one variable: any safety guard
+     * that shrinks the next batch also lowers the ceiling, and no probe
+     * result can ever raise the batch above it again. */
+    uint64_t probe_size = config->probe_bytes > 0 ? config->probe_bytes
+                                                  : config->batch_min_bytes;
     uint64_t batch = config->batch_start_bytes > 0
                          ? config->batch_start_bytes
-                         : config->batch_min_bytes;
+                         : probe_size;
+    uint64_t batch_ceiling = UINT64_MAX;
     int dynamic_start = config->batch_start_bytes == 0;
     int probe_done = 0;
     int32_t tightened = 0;
@@ -1102,10 +1193,29 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
             }
         }
 
-        uint64_t file_before = 0, refault_before = 0;
-        int file_before_ok =
-            read_scope_stat(scope_fd, "file", &file_before) == 0;
-        refault_before = scope_refault_file_bytes(scope_fd);
+        struct mr_bal_charge_sample charge_before;
+        read_charge_sample(scope_fd, &charge_before);
+        uint64_t file_before = charge_before.file;
+        int file_before_ok = charge_before.ok;
+        uint64_t refault_before = 0;
+        int refault_before_ok =
+            scope_refault_file_bytes(scope_fd, &refault_before) == 0;
+
+        /* A3 (R8): telemetry that the run's own judgement depends on must
+         * be readable BEFORE the next write. The scoped file charge is
+         * what every yield number and the probe acceptance are made of;
+         * workingset_refault_file is what the armed refault guard judges.
+         * Either missing is fail closed: no zero is fabricated, no batch
+         * is sized on an invisible yield, no further request is written —
+         * the round stops under its own name, exactly like an armed cost
+         * guard whose source went dark. */
+        if (!file_before_ok ||
+            (config->refault_limit_bytes > 0 && !refault_before_ok)) {
+            stopped = 1;
+            stop_reason = MR_BAL_STOP_MEASUREMENT_UNAVAILABLE;
+            out->stop_batch_index = out->batches_attempted;
+            break;
+        }
 
         /* R7 cost-guard window: the swap rate is measured across the
          * batch (before the write .. after the post-write reads), so the
@@ -1129,8 +1239,14 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         unsigned long long cost_t0 = mr_bal_reclaim_mono_ms();
 
         out->batches_attempted++;
-        out->requested_bytes += batch;
+        /* A2 (R8): the request is what the WRITE asked for, clamped to
+         * the remaining budget — not the unclamped batch size. The last
+         * batch of a round is routinely smaller than the schedule asks
+         * for; charging the full batch there over-reported the round by
+         * up to batch_min-1 bytes and made the kernel's answer
+         * (accepted/rejected) apply to bytes never requested. */
         uint64_t size = batch < remaining ? batch : remaining;
+        out->requested_bytes += size;
         uint32_t batch_errno = 0;
         unsigned long long t0 = mr_bal_reclaim_mono_ms();
         int rc = reclaim_once(scope_fd, size, &batch_errno);
@@ -1142,7 +1258,8 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         uint64_t file_after = 0, refault_after = 0;
         int file_after_ok =
             read_scope_stat(scope_fd, "file", &file_after) == 0;
-        refault_after = scope_refault_file_bytes(scope_fd);
+        int refault_after_ok =
+            scope_refault_file_bytes(scope_fd, &refault_after) == 0;
         unsigned long long cost_ms = mr_bal_reclaim_mono_ms() - cost_t0;
         uint64_t moved = file_before < file_after ? 0 : file_before - file_after;
         uint64_t refault = refault_after < refault_before
@@ -1151,13 +1268,27 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         if (rc != 0) {
             out->batches_rejected++;
             if (out->error_code == 0) out->error_code = (int32_t)batch_errno;
-            /* Same EAGAIN semantics as strategy A: the ask was not met,
-             * this is not a partial success, and no retry follows. */
+            /* EAGAIN (R8 A5): the ask was not met in full — never a
+             * partial success, and no retry follows (the R7 safety policy
+             * is untouched). What changed is the REPORT: the observed
+             * file+anon delta across the batch window decides which of
+             * the three honest subsets happened — partial reclaim
+             * observed, nothing measurable moved, or unverifiable —
+             * instead of folding all three into no_cold_pages. Any other
+             * errno stays a hard stop. */
+            if (batch_errno == (uint32_t)EAGAIN) {
+                struct mr_bal_charge_sample charge_after;
+                read_charge_sample(scope_fd, &charge_after);
+                struct mr_bal_charge_delta delta =
+                    charge_delta(&charge_before, &charge_after);
+                out->eagain_observed_delta_bytes = delta.ok ? delta.bytes : -1;
+                stopped = 1;
+                stop_reason = eagain_stop_for(&delta);
+            } else {
+                stopped = 1;
+                stop_reason = MR_BAL_STOP_ERROR;
+            }
             psi_stop_record(out, out->batches_attempted, 0, 0, 0);
-            stopped = 1;
-            stop_reason = batch_errno == (uint32_t)EAGAIN
-                              ? MR_BAL_STOP_NO_COLD_PAGES
-                              : MR_BAL_STOP_ERROR;
             break;
         }
 
@@ -1165,6 +1296,23 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
         out->accepted_bytes += size;
         remaining -= size;
 
+        /* A3 (R8): the POST-write readings are just as load-bearing. A
+         * missing file counter would fabricate a fake "moved" (a real
+         * before against a defaulted 0 after reads as a FULL yield), and
+         * a CUMULATIVE counter that went backwards (workingset_refault_file
+         * lower than earlier in the round) is not a reading at all: the
+         * scope was rebuilt or the kernel reset the counter, and the
+         * refault guard must not silently treat that as "no refault".
+         * Fail closed; this batch already landed, so the stop binds the
+         * next one. */
+        if (!file_after_ok ||
+            (config->refault_limit_bytes > 0 &&
+             (!refault_after_ok || refault_after < refault_before))) {
+            stopped = 1;
+            stop_reason = MR_BAL_STOP_MEASUREMENT_UNAVAILABLE;
+            out->stop_batch_index = out->batches_attempted;
+            break;
+        }
 
         /* Review the step. A batch that took longer than the clock can
          * express (never, in practice) or one that moved nothing yields
@@ -1284,6 +1432,15 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
                         batch = batch / 2ull;
                         if (batch < config->batch_min_bytes)
                             batch = config->batch_min_bytes;
+                        /* A4 (R8): the shrink also lowers the CEILING.
+                         * The probe derivation below runs after this
+                         * block in the same iteration; without the
+                         * ceiling a high-acceptance probe would overwrite
+                         * the shrunken batch with 4x min and the pressure
+                         * limit would constrain nothing. A safety guard's
+                         * limit bounds the final batch; probe results
+                         * never override pressure. */
+                        batch_ceiling = batch;
                     }
                 }
             }
@@ -1305,6 +1462,12 @@ int mr_bal_reclaim_run_adaptive(int scope_fd,
             if (file_before_ok && file_after_ok &&
                 mr_pol_batch_start_probe(size, moved, config->batch_min_bytes,
                                          &next, &probe_tightened) == 0) {
+                /* A4 (R8): the probe may size UP to its table's row, but
+                 * never past the ceiling any safety guard has set this
+                 * round — a local-PSI shrink that fired on the probe
+                 * batch itself included. Batches still never grow after
+                 * this one derivation. */
+                if (next > batch_ceiling) next = batch_ceiling;
                 batch = next;
                 tightened = probe_tightened;
                 uint64_t capped = moved < size ? moved : size;
