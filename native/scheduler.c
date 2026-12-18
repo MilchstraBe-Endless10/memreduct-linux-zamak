@@ -62,6 +62,7 @@ void mr_sched_config_default(struct mr_sched_config *cfg)
     cfg->min_yield_percent = 20;  /* accept < 20% of asked => low yield */
     cfg->slab_fraction_percent = 50;
     cfg->cooldown_ms = 5 * 60 * 1000;
+    cfg->slab_enabled = 0; /* R9.1: not a default candidate anymore */
     cfg->proc_root = "/proc";
     cfg->sys_root = "/sys";
     cfg->coop_socket_dir = NULL;
@@ -270,7 +271,12 @@ void mr_sched_round(const struct mr_sched_config *cfg,
                                                   const struct mr_sched_config *); } cand[] = {
             { MR_SCHED_SCOPE_FILE_FIRST, mr_sched_gate_scope_mechanisms(),
               mr_sched_estimate_scope_file_first },
-            { MR_SCHED_SCOPE_SLAB, mr_sched_gate_scope_mechanisms(),
+            /* R9.1 Task A verdict: the slab estimate was not backed by
+             * attributable reclaim on the real machine (the channel answers
+             * EAGAIN on young cache; the rest is the kernel's own work), so
+             * this mechanism is opt-in only */
+            { MR_SCHED_SCOPE_SLAB,
+              mr_sched_gate_scope_mechanisms() && cfg->slab_enabled,
               mr_sched_estimate_scope_slab },
         };
         for (size_t m = 0; m < sizeof(cand) / sizeof(cand[0]); m++) {

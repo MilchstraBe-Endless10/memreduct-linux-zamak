@@ -87,6 +87,7 @@ int main(int argc, char **argv) {
     struct mr_sched_config cfg;
     mr_sched_config_default(&cfg);
     cfg.sys_root = argv[1];
+    cfg.slab_enabled = 1; /* decide-mode tests verify the slab path opt-in */
     cfg.coop_socket_dir = "/nonexistent-coop";
     struct mr_sched_evidence ev = {0};
     ev.now_ms = 1000;
