@@ -2,7 +2,9 @@
 
 - 日期：2026-12-20
 - 工作分支：`feat/r9-2-scheduler-coop-safety`（从 PR #53 HEAD `3958c8d` 起）
-- Draft PR：见本文件提交后的 PR（base=`feat/r9-1-real-effect-closure`，不自动合并）
+- 提交 SHA 链：`3958c8d5b4b3d7d61c8ecfd88b96613744e601a4` → 实现提交
+  `92eadc57efec66c8a03766b9c12a96b6b7db3f9f` → 本报告更新提交（`git log -1`）
+- Draft PR：见本文件更新提交后的 PR（base=`feat/r9-1-real-effect-closure`，不自动合并）
 - 基线核对（GitHub 独立核对，2026-12-20）：
 
 | 项 | 值 |
