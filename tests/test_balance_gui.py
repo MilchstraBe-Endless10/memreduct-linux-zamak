@@ -178,9 +178,39 @@ class GuiTextTest(unittest.TestCase):
         self.assertNotEqual(ok, stopped)
 
     def test_stop_line_names_the_reason(self):
-        self.assertIn("no eligible file pages",
-                      self.result(RESULT["stop"], stop=1))
-        self.assertIn("不" if False else "冷文件页", self.result(RESULT["stop"], zh=1, stop=1))
+        self.assertIn("no eligible file pages", self.result(RESULT["stop"], stop=1))
+        self.assertIn("冷文件页", self.result(RESULT["stop"], zh=1, stop=1))
+
+    def test_stop_line_uses_the_exec_stop_vocabulary(self):
+        """The stop line is keyed by MR_BAL_EXEC_STOP_* (native/balance_exec.h):
+        3 is a kernel error and 4 is a completed budget. The old table was
+        written against the reclaim vocabulary and called 3 "not supported"
+        and 4 "an error", mislabelling the most common finish as a failure."""
+        cases = {
+            3: ("kernel returned an error", "内核返回错误"),
+            4: ("requested budget was reclaimed", "已回收请求预算"),
+            5: ("refaulted too quickly", "页面回访过快"),
+            6: ("yield was too low", "回收产出过低"),
+        }
+        for stop, (en_needle, zh_needle) in cases.items():
+            self.assertIn(en_needle, self.result(RESULT["stop"], stop=stop))
+            self.assertIn(zh_needle, self.result(RESULT["stop"], zh=1, stop=stop))
+
+    def test_stop_line_zero_is_a_finish_and_differs_from_budget_met(self):
+        """0 (NONE) means the requested batches ran, possibly reclaiming
+        nothing; 4 (BUDGET_MET) means the budget was actually reclaimed.
+        The two must stay distinguishable."""
+        zero = self.result(RESULT["stop"], stop=0)
+        budget = self.result(RESULT["stop"], stop=4)
+        self.assertIn("Finished the requested batches", zero)
+        self.assertIn("已按请求批次完成", self.result(RESULT["stop"], zh=1, stop=0))
+        self.assertNotEqual(zero, budget)
+
+    def test_stop_line_uncategorized_reason_refuses_to_claim_success(self):
+        """A stop value outside the exec vocabulary must not fall through to
+        the "finished" wording (the old default did exactly that)."""
+        self.assertIn("uncategorized", self.result(RESULT["stop"], stop=7))
+        self.assertIn("未归类", self.result(RESULT["stop"], zh=1, stop=7))
 
     def test_observed_line_labels_the_delta_as_an_observation(self):
         text = self.result(RESULT["observed"], delta=100 * MIB)

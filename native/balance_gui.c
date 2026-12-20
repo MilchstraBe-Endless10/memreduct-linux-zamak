@@ -92,25 +92,35 @@ const char *mr_bal_gui_plan_line(int64_t line, int32_t zh,
     }
 }
 
+/* Key values are MR_BAL_EXEC_STOP_* from native/balance_exec.h: the bridge's
+ * result_set producers pass exec stop codes straight through, so this table
+ * must stay in the exec vocabulary. A new exec stop reason has to be added
+ * here and pinned in tests/test_balance_gui.py. */
 static const char *stop_en(int64_t reason)
 {
     switch (reason) {
+    case 0: return "Finished the requested batches.";
     case 1: return "Stopped: no eligible file pages remained.";
     case 2: return "Stopped: memory pressure rose while reclaiming.";
-    case 3: return "Stopped: this kernel does not support file-only reclaim.";
-    case 4: return "Stopped: the kernel returned an error.";
-    default: return "Finished the requested batches.";
+    case 3: return "Stopped: the kernel returned an error.";
+    case 4: return "Finished: the requested budget was reclaimed.";
+    case 5: return "Stopped: reclaimed pages refaulted too quickly.";
+    case 6: return "Stopped: reclaim yield was too low.";
+    default: return "Reclaim stopped for an uncategorized reason.";
     }
 }
 
 static const char *stop_zh(int64_t reason)
 {
     switch (reason) {
+    case 0: return "已按请求批次完成。";
     case 1: return "已停止：没有合格的冷文件页。";
     case 2: return "已停止：回收过程中内存压力上升。";
-    case 3: return "已停止：此内核不支持仅回收文件页。";
-    case 4: return "已停止：内核返回错误。";
-    default: return "已按请求批次完成。";
+    case 3: return "已停止：内核返回错误。";
+    case 4: return "已回收请求预算，批次完成。";
+    case 5: return "页面回访过快，回收中止。";
+    case 6: return "回收产出过低，中止。";
+    default: return "回收已停止，原因未归类。";
     }
 }
 
