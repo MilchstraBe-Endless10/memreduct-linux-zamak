@@ -452,3 +452,22 @@
 - 八问答案在 docs/R9-IMPLEMENTATION-REPORT.md；unittest 1101+ OK。
 - /tmp 曾满（tmpfs 7.8G 100%，他者日志 3.9G+）——清理自己日志后恢复；
   仓库在 tmpfs 上，注意 ENOSPC。
+
+## 2026-12-21 R10-B 协作回收安全收口（feat/r10-b-coop-safety，45aa501）
+- 基于 d194dfe（统一 Draft PR #54 的 B 线）。实现提交
+  45aa50149b3bf6474340b484c95e28535247f518（5 文件 +241/−23：native/app_coop.c、
+  native/scheduler.c/.h、tests/test_r9_scheduler.py、docs/R10-COOP-SAFETY.md）。
+  scheduler coop 门默认关、fail-closed；安全审计与调用点清单见
+  docs/R10-COOP-SAFETY.md（认证≠授权专节 + 五不变量代码证据）。
+- 五项安全不变量一句话结论：①coop socket 收发全走 MSG_NOSIGNAL（app_coop.c:272/:311，
+  全文件唯一 send/recv 对）；②全部等待锚定 CLOCK_MONOTONIC（:36）绝对截止，
+  无无界等待；③coop 目录校验 fail-closed（:88-110，绝对路径+O_NOFOLLOW+euid 属主
+  +mode 0077 全零，任一失败=MR_COOP_UNSAFE）；④授权先于 TRIM（连接后 :248-251
+  授权，AUTHORIZED 才发，未确认对端收不到任何字节）；⑤CLOCK_REALTIME 仅限
+  取证日志时间戳（mr_bal_reclaim_wall_unix，balance_reclaim.c:102），
+  从不参与等待/截止。
+- 回归基线：tests.test_r9_app_coop 10/10；tests.test_r9_scheduler 17/17；
+  zam test 180/180；zam check / zam build OK；bash -n scripts/*.sh 干净。
+- 语义备忘：仅 RETURNED_PHYSICAL/LOGICAL_ONLY 计真实回收，SWAPPED/LOGICAL
+  低接受措辞不计物理产出；畸形回复=MR_COOP_MALFORMED（app_coop.c:491-507）；
+  GUI 计数器只读。分支仅本地提交、未推送，由 coordinator 统一集成进 PR #54。
