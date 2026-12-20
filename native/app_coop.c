@@ -17,11 +17,31 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "app_coop.h"
 
 #define MR_COOP_PROBE_TIMEOUT_MS 1000
+#define MR_COOP_IO_TIMEOUT_MS 2000
+
+/* All cooperative socket deadlines are computed against CLOCK_MONOTONIC:
+ * a wall-clock (CLOCK_REALTIME) jump — NTP step, manual date change, VM
+ * pause — would otherwise extend or collapse the timeout unpredictably.
+ * poll(2) itself is already monotonic in the kernel; the explicit absolute
+ * deadline below keeps the send/recv loops honest across retries. */
+static int64_t mr_coop_now_monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int64_t mr_coop_deadline_after_ms(int timeout_ms)
+{
+    int limit = timeout_ms > 0 ? timeout_ms : MR_COOP_IO_TIMEOUT_MS;
+    return mr_coop_now_monotonic_ms() + limit;
+}
 
 static int default_dir(char *buf, size_t n)
 {
@@ -71,6 +91,10 @@ static enum mr_coop_state open_coop_dir(const char *dir_override,
         path = dir;
     }
     if (!path || !path[0]) return MR_COOP_STATE_NONE;
+    /* dir_override is a test/CLI affordance only: a relative path would be
+     * resolved against the process CWD, which no caller controls reliably.
+     * Reject anything that is not an absolute path (fail-closed). */
+    if (path[0] != '/') return MR_COOP_STATE_UNSAFE;
 
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
@@ -234,53 +258,63 @@ static enum mr_coop_state connect_verified(int dir_fd,
     return MR_COOP_STATE_AUTHORIZED;
 }
 
+/* Send the whole buffer on a non-blocking socket. Every byte crosses the
+ * kernel with MSG_NOSIGNAL so a peer that closes mid-write can never raise
+ * SIGPIPE (we do not install a SIGPIPE handler — a crashed cooperative app
+ * must not kill the scheduler). The absolute CLOCK_MONOTONIC deadline bounds
+ * the total call, not any single poll. */
 static int write_all_timeout(int fd, const char *buf, size_t len, int timeout_ms)
 {
     size_t off = 0;
-    int elapsed = 0;
-    int limit = timeout_ms > 0 ? timeout_ms : 2000;
-    while (off < len && elapsed < limit) {
-        ssize_t n = write(fd, buf + off, len - off);
+    const int64_t deadline = mr_coop_deadline_after_ms(timeout_ms);
+    while (off < len) {
+        if (mr_coop_now_monotonic_ms() >= deadline) return -1;
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
         if (n > 0) {
             off += (size_t)n;
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t now = mr_coop_now_monotonic_ms();
+            if (now >= deadline) return -1;
+            int64_t remain = deadline - now;
             struct pollfd p = { fd, POLLOUT, 0 };
-            int pr = poll(&p, 1, 50);
+            int pr = poll(&p, 1,
+                          remain > INT_MAX ? INT_MAX : (int)remain);
             if (pr < 0 && errno != EINTR) return -1;
-            if (pr == 0) elapsed += 50;
             continue;
         }
         return -1;
     }
-    return off == len ? 0 : -1;
+    return 0;
 }
 
+/* Receive one \n-terminated reply line on a non-blocking socket with
+ * MSG_NOSIGNAL (recv on a stream socket can also raise SIGPIPE on some
+ * paths; keep the rule uniform). Same absolute CLOCK_MONOTONIC deadline. */
 static ssize_t read_reply_timeout(int fd, char *buf, size_t cap, int timeout_ms)
 {
     size_t used = 0;
-    int elapsed = 0;
-    int limit = timeout_ms > 0 ? timeout_ms : 2000;
-    while (used < cap - 1 && elapsed < limit) {
+    const int64_t deadline = mr_coop_deadline_after_ms(timeout_ms);
+    while (used < cap - 1) {
+        int64_t now = mr_coop_now_monotonic_ms();
+        if (now >= deadline) break;
+        int64_t remain = deadline - now;
         struct pollfd p = { fd, POLLIN, 0 };
-        int pr = poll(&p, 1, 50);
+        int pr = poll(&p, 1, remain > INT_MAX ? INT_MAX : (int)remain);
         if (pr < 0) {
             if (errno == EINTR) continue;
             return -1;
         }
-        if (pr == 0) {
-            elapsed += 50;
-            continue;
-        }
-        ssize_t n = read(fd, buf + used, cap - 1 - used);
+        if (pr == 0) break; /* deadline reached */
+        ssize_t n = recv(fd, buf + used, cap - 1 - used, MSG_NOSIGNAL);
         if (n > 0) {
             used += (size_t)n;
             if (memchr(buf, '\n', used)) break;
             continue;
         }
-        if (n == 0) break;
+        if (n == 0) break; /* peer closed: treat as incomplete */
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
             continue;
         return -1;

@@ -95,6 +95,10 @@ struct mr_sched_config {
                                     reclaim on this kernel (EAGAIN + kernel
                                     self-reclaim), so it lost its default
                                     candidate claim; opt-in only */
+    /* R10 Task B: cooperative release is a default-off mechanism. The
+     * scheduler must never probe or execute a coop TRIM unless the operator
+     * (or the user-visible settings surface) explicitly enabled it. */
+    int32_t coop_enabled;        /* default 0 — explicit opt-in only */
     const char *proc_root;       /* default "/proc" */
     const char *sys_root;        /* default "/sys" */
     const char *coop_socket_dir; /* NULL = $XDG_RUNTIME_DIR/memreduct-coop */
