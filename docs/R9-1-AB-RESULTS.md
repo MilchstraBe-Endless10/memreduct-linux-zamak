@@ -51,3 +51,33 @@ EAGAIN**——内核语义="本轮没有回收任何页"。时间线：
 `cfg->slab_enabled=0`，gate 变为 opt-in；`mr_sched_estimate_scope_slab`
 保留——它是诚实的上界，但不再默认代表可回收量）。文件页优先机制
 （file-first）不受影响，仍是默认引擎。
+
+## R9.2 测量方法限制勘误（不修改历史观测值）
+
+以上 R9.1 数据与结论保留原样（`docs/R9-1-SLAB-DATA.json` 未修改），但事后
+代码审计确认原 `scripts/r9_1_slab_verify.py` 存在取证缺陷，因此下列历史结论
+只能标注为 **测量方法限制（measurement method limitation）**，不能用 R9.2
+新代码追认旧结果：
+
+1. **请求紧后快照被覆盖**：原脚本在 `timed_reread`/`checksum_tree` 之后再次
+   执行 `s1 = scope_stat(...)`，覆盖了请求紧后的 `s1`。因此历史
+   `t_after.memory_current`、`slab_reclaimable`、`file` 实际是**重读后**的
+   读数，却被用于 `reclaimed` 差值；历史 `mem_available_kib` 又来自重读前
+   的 `meminfo()`，同一份 `t_after` 混用了两个时间点。
+2. **完整性校验未真实比对**：原脚本 `integrity.checksum_unchanged` 硬编码为
+   `true`，操作前未计算 SHA-256，操作后 `checksum_tree()` 的摘要也未与任何
+   基线比较。“15000 文件全在”只代表数量/可读性，不能证明 SHA-256 未变。
+3. **write 返回值未记录**：原脚本用 `Path.write_text()` 写 `memory.reclaim`，
+   正常路径未记录 `os.write()` 的实际返回值；只有变体试验记录了 `EAGAIN`。
+4. **请求字节数口径有误**：原脚本记录 `requested_bytes = cap`，但实际写入
+   字符串为 `f"{cap // 1024} swappiness=0"`，即把字节数又除以 1024；历史
+   “requested 66 MB”并非实际写给内核的字节数。
+
+受影响的结论（包括但不限于）：`slab_reclaimable Δ=0`、`memory.current Δ≈0.2 MB`、
+`file Δ=0`、“完整性 15000 文件全在”以及基于这些数字的“EAGAIN + 内核自回收”
+机理描述，均受上述测量方法限制；它们不能作为请求紧后即时结果的准确证据。
+R9.1 据此把 scope-slab 降级为 opt-in 的产品处置保持，但本勘误不把该处置
+当作已被新脚本复验的结论。R9.2 修复后的脚本改为操作前真实 SHA-256、操作后
+重新计算并比较、`before_request` / `immediately_after_request` /
+`after_reread` 三份独立快照、真实 write 返回/EAGAIN 记录；未重做 Slab 回收
+效果实验，详见 `docs/R9-2-ACCEPTANCE.md`。

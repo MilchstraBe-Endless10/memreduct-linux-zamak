@@ -67,6 +67,7 @@ extern fn mr_cap_gui_class_report(zh: i64) -> string
 # controlled policy F-06 calls optional is not in this build, and
 # mr_zram_gui_policy_state() is a constant 0 that nothing branches on.
 extern fn mr_coop_gui_optin_count() -> i64
+extern fn mr_coop_gui_rejected_count() -> i64
 extern fn mr_zram_gui_refresh() -> i64
 extern fn mr_zram_gui_reason() -> string
 extern fn mr_zram_gui_device_count() -> i64
@@ -3555,16 +3556,24 @@ fn smart_draw_advanced(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, start_ro
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, "· " + line, panel), secondary, size=7.0)
         row += 1
     if row <= 10:
-        # R9.1 Task C: the cooperative-release channel state, from the real
-        # adapter (socket directory probe only — nothing is probed in apps).
+        # R9.1 Task C / R9.2: the cooperative-release channel state comes from
+        # the adapter's verified endpoint scan (directory permissions, real
+        # socket type, live listener, SO_PEERCRED + cgroup scope membership).
+        # Filenames alone never count as an opted-in application.
         let coop = mr_coop_gui_optin_count()
-        let coop_text = if coop > 0:
-            label(s.zh, f"Cooperative release: {coop} app(s) opted in.",
-                  f"协作式释放：{coop} 个应用已通过官方接口加入。")
+        let rejected = mr_coop_gui_rejected_count()
+        let mut coop_text = ""
+        if coop > 0:
+            coop_text = label(s.zh, f"Cooperative release: {coop} verified app(s) opted in.",
+                  f"协作式释放：{coop} 个应用已通过官方接口验证并加入。")
+        elif rejected > 0:
+            coop_text = label(s.zh,
+                    f"Cooperative release: unsupported/unverified ({rejected} endpoint(s) rejected; not opted in).",
+                    f"协作式释放：暂不支持/未验证（{rejected} 个端点未通过身份校验，不计为已加入）。")
         else:
-            label(s.zh,
-                "Cooperative release: no app exposes an official interface yet (shown as unsupported, never faked).",
-                "协作式释放：暂无应用提供官方协作接口（如实显示不支持，不伪造兼容）。")
+            coop_text = label(s.zh,
+                    "Cooperative release: no app exposes an official interface yet (shown as unsupported, never faked).",
+                    "协作式释放：暂无应用提供官方协作接口（如实显示不支持，不伪造兼容）。")
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, coop_text, panel), secondary, size=7.0)
         row += 1
     if row <= 10:

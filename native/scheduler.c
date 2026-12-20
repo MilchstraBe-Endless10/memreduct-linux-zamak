@@ -5,7 +5,7 @@
  * mechanisms write the user's own delegated cgroups via balance_reclaim;
  * global mechanisms are gated behind production gates that answer 0 in a
  * default build; the cooperative mechanism only talks to apps that opted in
- * by listening on their own socket.
+ * and passed endpoint identity verification.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <fcntl.h>
@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +34,7 @@ int mr_sched_gate_scope_mechanisms(void) { return 1; }
 
 int mr_sched_gate_app_coop(void)
 {
-    return mr_coop_any_app_listening();
+    return mr_coop_any_app_authorized(NULL, (uint64_t)geteuid(), "/proc");
 }
 
 int mr_sched_gate_global_pagecache(void)
@@ -59,20 +60,13 @@ void mr_sched_config_default(struct mr_sched_config *cfg)
     cfg->max_request = 256ull * 1024 * 1024;
     cfg->psi_stop_centi = 3000;   /* 30% absolute machine ceiling */
     cfg->psi_rise_stop_centi = 500;
-    cfg->min_yield_percent = 20;  /* accept < 20% of asked => low yield */
+    cfg->min_accept_percent = 20; /* accept < 20% of asked => low acceptance */
     cfg->slab_fraction_percent = 50;
     cfg->cooldown_ms = 5 * 60 * 1000;
     cfg->slab_enabled = 0; /* R9.1: not a default candidate anymore */
     cfg->proc_root = "/proc";
     cfg->sys_root = "/sys";
     cfg->coop_socket_dir = NULL;
-}
-
-static uint64_t now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static uint64_t pct(uint64_t v, uint32_t percent)
@@ -84,9 +78,13 @@ int mr_sched_read_scope(const char *cgroup_dir, struct mr_sched_scope *out)
 {
     char path[PATH_MAX];
     if (!cgroup_dir || !out) return -1;
-    snprintf(out->name, sizeof(out->name), "%s",
-             strrchr(cgroup_dir, '/') ? strrchr(cgroup_dir, '/') + 1 : cgroup_dir);
-    snprintf(path, sizeof(path), "%s/memory.stat", cgroup_dir);
+    memset(out, 0, sizeof(*out));
+    const char *slash = strrchr(cgroup_dir, '/');
+    const char *name = slash ? slash + 1 : cgroup_dir;
+    if (!name[0] || strlen(name) >= sizeof(out->name)) return -1;
+    snprintf(out->name, sizeof(out->name), "%s", name);
+    int wrote = snprintf(path, sizeof(path), "%s/memory.stat", cgroup_dir);
+    if (wrote < 0 || (size_t)wrote >= sizeof(path)) return -1;
     FILE *f = fopen(path, "re");
     if (!f) return -1;
     char line[256];
@@ -105,28 +103,46 @@ int mr_sched_read_scope(const char *cgroup_dir, struct mr_sched_scope *out)
     return found ? 0 : -1;
 }
 
+static int scope_name_cmp(const void *a, const void *b)
+{
+    const struct mr_sched_scope *sa = a;
+    const struct mr_sched_scope *sb = b;
+    return strcmp(sa->name, sb->name);
+}
+
 int mr_sched_scopes(const char *sys_root, uint64_t user_uid,
                     struct mr_sched_scope *out, int max)
 {
     char base[PATH_MAX];
-    snprintf(base, sizeof(base),
-             "%s/fs/cgroup/user.slice/user-%llu.slice/user@%llu.service/app.slice",
-             sys_root, (unsigned long long)user_uid,
-             (unsigned long long)user_uid);
+    if (!out || max <= 0) return 0;
+    const char *root = (sys_root && sys_root[0]) ? sys_root : "/sys";
+    int wrote = snprintf(base, sizeof(base),
+                         "%s/fs/cgroup/user.slice/user-%llu.slice/user@%llu.service/app.slice",
+                         root, (unsigned long long)user_uid,
+                         (unsigned long long)user_uid);
+    if (wrote < 0 || (size_t)wrote >= sizeof(base)) return 0;
     DIR *d = opendir(base);
     if (!d) return 0;
     int n = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL && n < max) {
         if (e->d_name[0] == '.') continue;
+        size_t len = strlen(e->d_name);
+        /* Leaf app scopes only: .slice entries are parents and would double
+         * count their children if treated as candidates. */
+        if (len <= 6 || strcmp(e->d_name + len - 6, ".scope") != 0) continue;
+        if (len >= sizeof(out[n].name)) continue;
         char path[PATH_MAX];
-        snprintf(path, sizeof(path), "%s/%s", base, e->d_name);
+        wrote = snprintf(path, sizeof(path), "%s/%s", base, e->d_name);
+        if (wrote < 0 || (size_t)wrote >= sizeof(path)) continue;
         if (mr_sched_read_scope(path, &out[n]) == 0) {
-            snprintf(out[n].name, sizeof(out[n].name), "%s", e->d_name);
+            memcpy(out[n].name, e->d_name, len + 1);
+            out[n].cooldown_until_ms = 0;
             n++;
         }
     }
     closedir(d);
+    if (n > 1) qsort(out, (size_t)n, sizeof(out[0]), scope_name_cmp);
     return n;
 }
 
@@ -137,7 +153,7 @@ int64_t mr_sched_estimate_scope_file_first(const struct mr_sched_scope *s,
     (void)cfg;
     if (!s || s->inactive_file <= 0) return 0;
     /* the engine's active-workset guard: near-active scopes are left alone */
-    if (s->active_file > 0 && s->inactive_file < s->active_file / 8ull) return 0;
+    if (s->active_file > 0 && s->inactive_file < s->active_file / 8) return 0;
     return s->inactive_file;
 }
 
@@ -153,7 +169,7 @@ int64_t mr_sched_estimate_scope_slab(const struct mr_sched_scope *s,
      * application is its hot dentry/inode cache too, so a near-active scope
      * is left alone in full (same policy line as file-first). */
     if (s->inactive_file <= 0 && s->slab_reclaimable <= 0) return 0;
-    if (s->active_file > 0 && s->inactive_file < s->active_file / 8ull)
+    if (s->active_file > 0 && s->inactive_file < s->active_file / 8)
         return 0;
     uint64_t file = (uint64_t)(s->inactive_file > 0 ? s->inactive_file : 0);
     uint64_t slab = 0;
@@ -169,11 +185,17 @@ static int64_t scope_execute(const struct mr_sched_scope *s,
                              int64_t request_bytes, int64_t *out_accepted,
                              const char *sys_root, uint64_t user_uid)
 {
+    (void)cfg;
+    if (out_accepted) *out_accepted = 0;
+    if (!s || !s->name[0] || !mr_coop_scope_name_valid(s->name) ||
+        request_bytes <= 0 || !sys_root)
+        return -1;
     char path[PATH_MAX];
-    snprintf(path, sizeof(path),
-             "%s/fs/cgroup/user.slice/user-%llu.slice/user@%llu.service/app.slice/%s",
-             sys_root, (unsigned long long)user_uid,
-             (unsigned long long)user_uid, s->name);
+    int wrote = snprintf(path, sizeof(path),
+                         "%s/fs/cgroup/user.slice/user-%llu.slice/user@%llu.service/app.slice/%s",
+                         sys_root, (unsigned long long)user_uid,
+                         (unsigned long long)user_uid, s->name);
+    if (wrote < 0 || (size_t)wrote >= sizeof(path)) return -1;
     int dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirfd < 0) return -1;
     struct mr_bal_run_config rc;
@@ -182,11 +204,17 @@ static int64_t scope_execute(const struct mr_sched_scope *s,
                          ? 64ull * 1024 * 1024
                          : (uint64_t)request_bytes;
     struct mr_bal_run_result res;
+    memset(&res, 0, sizeof(res));
     int rc_int = mr_bal_reclaim_run(dirfd, &rc, &res);
     close(dirfd);
     if (out_accepted) *out_accepted = res.accepted_bytes;
-    if (rc_int != 0 && res.accepted_bytes == 0) {
-        /* refused before anything was accepted */
+    if (res.accepted_bytes == 0 &&
+        (rc_int != 0 || res.status == MR_BAL_RUN_UNSUPPORTED ||
+         res.status == MR_BAL_RUN_NO_SCOPE ||
+         res.status == MR_BAL_RUN_BAD_REQUEST ||
+         res.status == MR_BAL_RUN_STOPPED)) {
+        /* refused before anything was accepted: report failure, not a
+         * successful zero-byte round */
         return -1;
     }
     return res.accepted_bytes;
@@ -216,34 +244,202 @@ int64_t mr_sched_execute_scope_slab(const struct mr_sched_scope *s,
                          (uint64_t)geteuid());
 }
 
-/* --- cooperative: only apps that opted in -------------------------------- */
+/* --- cooperative: only verified apps that opted in ----------------------- */
 int64_t mr_sched_execute_app_coop(const struct mr_sched_scope *s,
                                   const struct mr_sched_config *cfg,
+                                  uint64_t expected_uid,
                                   int64_t request_bytes,
                                   int64_t *out_accepted)
 {
     (void)request_bytes;
-    int64_t returned = mr_coop_request_trim(s->name, cfg ? cfg->coop_socket_dir
-                                                         : NULL);
+    if (out_accepted) *out_accepted = 0;
+    if (!s || !s->name[0] || !cfg) return -1;
+    const char *proc_root = cfg->proc_root ? cfg->proc_root : "/proc";
+    enum mr_coop_outcome oc = MR_COOP_UNREACHABLE;
+    int64_t returned = mr_coop_request_trim_verified(
+        s->name, cfg->coop_socket_dir, expected_uid, proc_root, 2000, &oc);
+    if (returned < 0) return -1;
+    if (oc == MR_COOP_REFUSED || oc == MR_COOP_UNREACHABLE ||
+        oc == MR_COOP_UNVERIFIED || oc == MR_COOP_MALFORMED ||
+        oc == MR_COOP_WENT_TO_SWAP) {
+        return -1; /* swap is not physical; never count it */
+    }
     if (out_accepted) *out_accepted = returned > 0 ? returned : 0;
     return returned;
 }
 
+/* --- real post-operation machine samples ---------------------------------- */
+static int64_t read_mem_available_bytes(const char *proc_root)
+{
+    const char *root = (proc_root && proc_root[0]) ? proc_root : "/proc";
+    char path[PATH_MAX];
+    int wrote = snprintf(path, sizeof(path), "%s/meminfo", root);
+    if (wrote < 0 || (size_t)wrote >= sizeof(path)) return -1;
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    char line[256];
+    int64_t result = -1;
+    while (fgets(line, sizeof(line), f)) {
+        long long kib = 0;
+        if (sscanf(line, "MemAvailable: %lld", &kib) == 1 && kib >= 0) {
+            if (kib <= INT64_MAX / 1024) result = (int64_t)kib * 1024;
+            break;
+        }
+    }
+    fclose(f);
+    return result;
+}
+
+static int read_psi_some_centi(const char *proc_root, uint32_t *out)
+{
+    if (!out) return -1;
+    const char *root = (proc_root && proc_root[0]) ? proc_root : "/proc";
+    char path[PATH_MAX];
+    int wrote = snprintf(path, sizeof(path), "%s/pressure/memory", root);
+    if (wrote < 0 || (size_t)wrote >= sizeof(path)) return -1;
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    char line[512];
+    int got = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "some ", 5) != 0) continue;
+        char *p = line + 5;
+        while (*p) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "avg10=", 6) == 0) {
+                char *end = NULL;
+                double v = strtod(p + 6, &end);
+                if (end != p + 6 && v >= 0.0 && v <= 100.0) {
+                    long long c = (long long)(v * 100.0 + 0.5);
+                    if (c >= 0 && c <= (long long)UINT32_MAX) {
+                        *out = (uint32_t)c;
+                        got = 0;
+                    }
+                }
+                break;
+            }
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n') p++;
+        }
+        break;
+    }
+    fclose(f);
+    return got;
+}
+
+/* Returns 1 when real post-op pressure crossed a configured guard, 0 when
+ * calm or unmeasurable (valid=0 is reported; nothing is fabricated). */
+static int sample_after(const struct mr_sched_config *cfg,
+                        struct mr_sched_result *out)
+{
+    int64_t mem = read_mem_available_bytes(cfg->proc_root);
+    if (mem >= 0) {
+        out->mem_available_after = mem;
+        out->mem_available_after_valid = 1;
+    } else {
+        out->mem_available_after = -1;
+        out->mem_available_after_valid = 0;
+    }
+    uint32_t psi = 0;
+    if (read_psi_some_centi(cfg->proc_root, &psi) == 0) {
+        out->psi_after_centi = psi;
+        out->psi_after_valid = 1;
+    } else {
+        out->psi_after_centi = 0;
+        out->psi_after_valid = 0;
+    }
+    if (!out->psi_after_valid) return 0;
+    int worse = 0;
+    if (cfg->psi_stop_centi > 0 &&
+        out->psi_after_centi >= cfg->psi_stop_centi)
+        worse = 1;
+    if (cfg->psi_rise_stop_centi > 0 &&
+        (uint64_t)out->psi_after_centi >=
+            (uint64_t)out->psi_before_centi +
+                (uint64_t)cfg->psi_rise_stop_centi)
+        worse = 1;
+    return worse;
+}
+
+/* --- cross-round cooldown state ------------------------------------------- */
+void mr_sched_state_init(struct mr_sched_state *state)
+{
+    if (state) memset(state, 0, sizeof(*state));
+}
+
+static uint64_t state_cooldown(const struct mr_sched_state *state,
+                               uint64_t uid, const char *scope)
+{
+    if (!state || !scope) return 0;
+    int n = state->count;
+    if (n > MR_SCHED_STATE_MAX) n = MR_SCHED_STATE_MAX;
+    for (int i = 0; i < n; i++) {
+        if (state->entries[i].user_uid == uid &&
+            !strcmp(state->entries[i].scope, scope))
+            return state->entries[i].cooldown_until_ms;
+    }
+    return 0;
+}
+
+static void state_set_cooldown(struct mr_sched_state *state, uint64_t uid,
+                               const char *scope, uint64_t until_ms)
+{
+    if (!state || !scope || !scope[0]) return;
+    int n = state->count;
+    if (n > MR_SCHED_STATE_MAX) n = MR_SCHED_STATE_MAX;
+    int free_idx = -1;
+    int oldest = -1;
+    uint64_t oldest_until = UINT64_MAX;
+    for (int i = 0; i < n; i++) {
+        if (state->entries[i].scope[0] == '\0' &&
+            state->entries[i].user_uid == 0 && free_idx < 0)
+            free_idx = i;
+        if (state->entries[i].user_uid == uid &&
+            !strcmp(state->entries[i].scope, scope)) {
+            state->entries[i].cooldown_until_ms = until_ms;
+            return;
+        }
+        if (state->entries[i].cooldown_until_ms < oldest_until) {
+            oldest_until = state->entries[i].cooldown_until_ms;
+            oldest = i;
+        }
+    }
+    int idx;
+    if (free_idx >= 0) idx = free_idx;
+    else if (n < MR_SCHED_STATE_MAX) idx = n;
+    else idx = oldest;
+    if (idx < 0) return;
+    if (idx == n && state->count < MR_SCHED_STATE_MAX)
+        state->count = n + 1;
+    state->entries[idx].user_uid = uid;
+    snprintf(state->entries[idx].scope, sizeof(state->entries[idx].scope),
+             "%s", scope);
+    state->entries[idx].cooldown_until_ms = until_ms;
+}
+
+static uint64_t cooldown_deadline(uint64_t now, uint64_t cooldown_ms)
+{
+    if (cooldown_ms == 0) return 0;
+    if (now > UINT64_MAX - cooldown_ms) return UINT64_MAX;
+    return now + cooldown_ms;
+}
+
 /* --- the round ----------------------------------------------------------- */
-void mr_sched_round(const struct mr_sched_config *cfg,
-                    const struct mr_sched_evidence *ev,
-                    struct mr_sched_result *out)
+void mr_sched_round_with_state(const struct mr_sched_config *cfg,
+                               const struct mr_sched_evidence *ev,
+                               struct mr_sched_state *state,
+                               struct mr_sched_result *out)
 {
     struct mr_sched_config local;
     if (!cfg) { mr_sched_config_default(&local); cfg = &local; }
     if (!out) return;
     memset(out, 0, sizeof(*out));
+    out->mem_available_after = -1;
     if (!ev) { out->status = 3; out->stop = MR_SCHED_STOP_NO_MECHANISM; return; }
 
     out->mem_available_before = (int64_t)ev->mem_available;
     out->psi_before_centi = ev->psi_some_centi;
 
-    if (ev->psi_some_centi >= cfg->psi_stop_centi) {
+    if (cfg->psi_stop_centi > 0 && ev->psi_some_centi >= cfg->psi_stop_centi) {
         out->status = 3; /* refuse outright: the machine is under real pressure */
         out->stop = MR_SCHED_STOP_PRESSURE_WORSE;
         return;
@@ -252,6 +448,7 @@ void mr_sched_round(const struct mr_sched_config *cfg,
     /* enumerate candidates once; every mechanism estimates against the SAME
      * snapshot so attribution cannot drift between mechanisms */
     struct mr_sched_scope scopes[64];
+    memset(scopes, 0, sizeof(scopes));
     int n = mr_sched_scopes(cfg->sys_root, ev->user_uid, scopes, 64);
     if (n <= 0) {
         out->status = 2;
@@ -259,14 +456,21 @@ void mr_sched_round(const struct mr_sched_config *cfg,
         return;
     }
 
+    /* load persisted cooldowns into this round's scope snapshot */
+    for (int i = 0; i < n; i++)
+        scopes[i].cooldown_until_ms =
+            state_cooldown(state, ev->user_uid, scopes[i].name);
+
     /* pick the (mechanism, scope) with the largest estimate that passes its
      * gate, its cooldown, and has not been consumed this round */
     int64_t best_estimate = 0;
     int best_mech = MR_SCHED_NONE;
     int best_idx = -1;
     int any_gate_open = 0;
+    int any_not_cooling = 0;
     for (int i = 0; i < n; i++) {
         if (scopes[i].cooldown_until_ms > ev->now_ms) continue;
+        any_not_cooling = 1;
         struct { int id; int gate; int64_t (*est)(const struct mr_sched_scope *,
                                                   const struct mr_sched_config *); } cand[] = {
             { MR_SCHED_SCOPE_FILE_FIRST, mr_sched_gate_scope_mechanisms(),
@@ -291,48 +495,69 @@ void mr_sched_round(const struct mr_sched_config *cfg,
         }
     }
 
-    /* cooperative: no scope estimate exists before asking, but an opted-in
-     * app can always be offered the round when nothing else was chosen */
-    if (best_idx < 0 && mr_sched_gate_app_coop()) {
-        best_mech = MR_SCHED_APP_COOP;
+    /* cooperative: explicitly select ONE enumerated scope that has a
+     * verified, authorized endpoint. No NULL target and no expansion to
+     * sockets belonging to other applications/scopes. */
+    if (best_idx < 0 && any_not_cooling) {
+        for (int i = 0; i < n; i++) {
+            if (scopes[i].cooldown_until_ms > ev->now_ms) continue;
+            if (!mr_coop_scope_name_valid(scopes[i].name)) continue;
+            enum mr_coop_state st = mr_coop_probe_scope(
+                scopes[i].name, cfg->coop_socket_dir, ev->user_uid,
+                cfg->proc_root);
+            if (st == MR_COOP_STATE_AUTHORIZED) {
+                best_idx = i;
+                best_mech = MR_SCHED_APP_COOP;
+                break;
+            }
+        }
     }
 
     if (best_mech == MR_SCHED_NONE) {
         out->status = 2;
-        /* gates closed vs nothing safe to act on: report the honest one */
-        out->stop = any_gate_open ? MR_SCHED_STOP_NO_CANDIDATE
-                                  : MR_SCHED_STOP_NO_MECHANISM;
+        if (!any_not_cooling)
+            out->stop = MR_SCHED_STOP_COOLDOWN;
+        else
+            out->stop = any_gate_open ? MR_SCHED_STOP_NO_CANDIDATE
+                                      : MR_SCHED_STOP_NO_MECHANISM;
         return;
     }
 
-    int64_t budget = cfg->round_budget;
-    if (budget > cfg->max_request) budget = cfg->max_request;
     out->mechanism = best_mech;
-    int64_t accepted = 0;
-    int64_t requested = 0;
+    snprintf(out->scope, sizeof(out->scope), "%s", scopes[best_idx].name);
 
     if (best_mech == MR_SCHED_APP_COOP) {
-        int64_t r = mr_sched_execute_app_coop(NULL, cfg, 0, &accepted);
+        int64_t accepted = 0;
+        int64_t r = mr_sched_execute_app_coop(&scopes[best_idx], cfg,
+                                              ev->user_uid, 0, &accepted);
         if (r < 0) {
             out->status = 2;
             out->stop = MR_SCHED_STOP_APP_UNSUPPORTED;
+            out->accepted_bytes = 0;
             out->app_returned_bytes = 0;
             return;
         }
         out->app_returned_bytes = r;
-        out->mem_available_after = (int64_t)ev->mem_available; /* re-measured
-                                          by the caller; not fabricated here */
-        out->psi_after_centi = out->psi_before_centi;
+        out->accepted_bytes = 0; /* app-reported bytes are NOT kernel accepted */
+        if (cfg->cooldown_ms > 0)
+            state_set_cooldown(state, ev->user_uid, scopes[best_idx].name,
+                               cooldown_deadline(ev->now_ms, cfg->cooldown_ms));
+        if (sample_after(cfg, out)) {
+            out->status = 1;
+            out->stop = MR_SCHED_STOP_PRESSURE_WORSE;
+            return;
+        }
         out->status = 0;
         out->stop = MR_SCHED_STOP_NONE;
         return;
     }
 
-    requested = best_estimate;
-    if (requested > budget) requested = budget;
+    uint64_t budget = cfg->round_budget;
+    if (budget > cfg->max_request) budget = cfg->max_request;
+    int64_t requested = best_estimate;
+    if ((uint64_t)requested > budget) requested = (int64_t)budget;
     out->requested_bytes = requested;
-    snprintf(out->scope, sizeof(out->scope), "%s", scopes[best_idx].name);
-
+    int64_t accepted = 0;
     int64_t r;
     if (best_mech == MR_SCHED_SCOPE_FILE_FIRST)
         r = mr_sched_execute_scope_file_first(&scopes[best_idx], cfg,
@@ -347,21 +572,39 @@ void mr_sched_round(const struct mr_sched_config *cfg,
         return;
     }
     out->accepted_bytes = accepted;
+    if (cfg->cooldown_ms > 0 && r >= 0)
+        state_set_cooldown(state, ev->user_uid, scopes[best_idx].name,
+                           cooldown_deadline(ev->now_ms, cfg->cooldown_ms));
 
-    /* low-yield stop: accepted below the floor of what we asked */
-    if (cfg->min_yield_percent > 0 && requested > 0 &&
-        (uint64_t)accepted < pct((uint64_t)requested, cfg->min_yield_percent)) {
+    /* Real post-operation PSI sample: no copied/fabricated after-values. */
+    if (sample_after(cfg, out)) {
         out->status = 1;
-        out->stop = MR_SCHED_STOP_LOW_YIELD;
+        out->stop = MR_SCHED_STOP_PRESSURE_WORSE;
         return;
     }
 
-    /* the caller re-measures psi/avail after the round; the scheduler only
-     * reports what it observed when it started — no fabricated after-values */
-    out->mem_available_after = out->mem_available_before;
-    out->psi_after_centi = out->psi_before_centi;
-    out->status = 0;
+    /* request-acceptance stop: accepted/requested — NOT physical reclaim */
+    if (cfg->min_accept_percent > 0 && requested > 0 &&
+        (uint64_t)accepted < pct((uint64_t)requested, cfg->min_accept_percent)) {
+        out->status = 1;
+        out->stop = MR_SCHED_STOP_LOW_ACCEPT;
+        return;
+    }
+
+    out->status = (r < 0 && accepted > 0) ? 1 : 0;
     out->stop = MR_SCHED_STOP_NONE;
+}
+
+static struct mr_sched_state fallback_state;
+static pthread_mutex_t fallback_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void mr_sched_round(const struct mr_sched_config *cfg,
+                    const struct mr_sched_evidence *ev,
+                    struct mr_sched_result *out)
+{
+    pthread_mutex_lock(&fallback_lock);
+    mr_sched_round_with_state(cfg, ev, &fallback_state, out);
+    pthread_mutex_unlock(&fallback_lock);
 }
 
 const char *mr_sched_stop_text(int64_t stop, int zh)
@@ -377,17 +620,18 @@ const char *mr_sched_stop_text(int64_t stop, int zh)
                   : "no safe candidate (active apps are protected)";
     case MR_SCHED_STOP_BUDGET:
         return zh ? "本轮预算已用尽" : "round budget spent";
-    case MR_SCHED_STOP_LOW_YIELD:
-        return zh ? "实际收益低于预期下限（内核已在自行回收）"
-                  : "yield below floor (the kernel is already reclaiming)";
+    case MR_SCHED_STOP_LOW_ACCEPT:
+        return zh
+            ? "请求接受率低于下限（accepted/requested 是请求接受率，不是物理回收收益）"
+            : "request acceptance below floor (accepted/requested is request acceptance, not physical reclaim)";
     case MR_SCHED_STOP_PRESSURE_WORSE:
-        return zh ? "系统压力过高或正在恶化，已拒绝操作"
-                  : "machine pressure too high or worsening; refused";
+        return zh ? "系统压力过高或操作后恶化，已拒绝或停止"
+                  : "machine pressure too high or worsened after the operation; refused or stopped";
     case MR_SCHED_STOP_COOLDOWN:
         return zh ? "该应用刚清理过，处于冷却期" : "target is cooling down";
     case MR_SCHED_STOP_APP_UNSUPPORTED:
-        return zh ? "该应用没有提供官方协作释放接口（未伪造支持）"
-                  : "app exposes no official cooperative-release interface";
+        return zh ? "该应用没有提供可验证的官方协作释放接口（未伪造支持）"
+                  : "app exposes no verified official cooperative-release interface";
     default:
         return zh ? "未知原因" : "unknown reason";
     }
