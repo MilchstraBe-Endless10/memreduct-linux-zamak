@@ -4,6 +4,12 @@
 - 分支：`feat/r9-1-real-effect-closure`（base=PR #52 HEAD `a973009`）
 - Draft PR：见链接（base=`feat/r9-unified-reclaim`）；不自动合并
 
+> **R9.2 测量方法限制勘误**：本报告 Task A 所依据的 R9.1 实验脚本在事后审计中
+> 发现取证缺陷（请求紧后快照被重读后读数覆盖、SHA-256 未做前后真实比对、
+> write 返回值未记录、请求字节数口径错误）。原数据/数字未改动，但相关 Task A
+> 结论受“测量方法限制”，不能作为请求紧后即时结果的准确证据，也不能用 R9.2
+> 新代码追认；详见 `docs/R9-1-AB-RESULTS.md` 末尾勘误与 `docs/R9-2-ACCEPTANCE.md`。
+
 ## 状态总表
 
 | 任务 | 项 | 状态 |
