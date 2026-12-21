@@ -126,6 +126,16 @@ pub struct ScopeBudget:
     budget_bytes: i64
     est_refault_risk: i64
 
+# Why one scope was left out (R10-A item 3): the machine-readable reason
+# code from scope_exclusion() recorded next to the scope it applies to, so
+# a caller can key behaviour off the code instead of parsing rationale
+# prose. The same code also appears in the rationale line; this record is
+# the structured twin of that line, never a replacement for it.
+pub struct ScopeExclusion:
+    scope_path: string
+    app_name: string
+    reason: string
+
 # The plan (contract §2): pure data, zero side effects.
 pub struct Plan:
     worth_cleaning: bool
@@ -138,6 +148,7 @@ pub struct Plan:
     predicted_refault_pages: i64
     rationale: [string]
     targets: [ScopeBudget]
+    exclusions: [ScopeExclusion]
 
 fn known(v: i64) -> bool:
     v >= 0
@@ -206,7 +217,7 @@ fn est_refault_risk(psi_centi: i64) -> i64:
 
 # A refusal plan: nothing to do, everything the caller needs to say why.
 # Built at each return site so the rationale moves out once, here.
-fn refuse(r: [string], targets: [ScopeBudget]) -> Plan:
+fn refuse(r: [string], targets: [ScopeBudget], exclusions: [ScopeExclusion]) -> Plan:
     Plan(
         worth_cleaning: false,
         strategy: STRATEGY_NONE,
@@ -218,6 +229,7 @@ fn refuse(r: [string], targets: [ScopeBudget]) -> Plan:
         predicted_refault_pages: -1,
         rationale: r,
         targets: targets,
+        exclusions: exclusions,
     )
 
 # The one planner entry point (contract §2: plan(snapshot, scopes, config)).
@@ -227,10 +239,10 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
 
     if cfg.round_budget_bytes <= 0 or cfg.batch_min_bytes <= 0 or cfg.max_batches <= 0:
         r.push("not worth: config_invalid (budget, batch_min and max_batches must be positive)")
-        return refuse(r, targets)
+        return refuse(r, targets, [])
     if not known(sys.memtotal_kib) or sys.memtotal_kib <= 0 or not known(sys.memavailable_kib):
         r.push("not worth: telemetry_missing (meminfo unreadable)")
-        return refuse(r, targets)
+        return refuse(r, targets, [])
 
     # Plenty-available gate: a machine this far from scarcity does not need
     # its caches cleared, and clearing them would only cost refaults.
@@ -238,23 +250,29 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
         let plenty = percent_of(sys.memtotal_kib * 1024, cfg.plenty_available_centi)
         if sys.memavailable_kib * 1024 >= plenty:
             r.push("not worth: plenty_available (MemAvailable above the configured share)")
-            return refuse(r, targets)
+            return refuse(r, targets, [])
 
     # Pressure ceiling: at/above this some-rate the pressure itself is the
     # problem and a clean would add to it. Only down, never up.
     if cfg.psi_stop_centi > 0 and known(sys.psi_some_avg10_centi) and sys.psi_some_avg10_centi >= cfg.psi_stop_centi:
         r.push("not worth: pressure_baseline (machine PSI at/above the ceiling)")
-        return refuse(r, targets)
+        return refuse(r, targets, [])
 
     # Target selection. Exclusions are recorded per scope so the GUI can
     # show why an app was left out; ranking is EXPECTED GAIN descending:
     # cold material discounted by the scope's own refault risk (R10-A ③),
     # so a big-but-stalling scope no longer outranks a smaller calm one.
     let mut eligible: [Candidate] = []
+    let mut exclusions: [ScopeExclusion] = []
     for s in scopes:
         let why = scope_exclusion(&s, cfg)
         if len(why) > 0:
             r.push(f"exclude {s.app_name}: {why}")
+            exclusions.push(ScopeExclusion(
+                scope_path: s.scope_path,
+                app_name: s.app_name,
+                reason: why,
+            ))
             continue
         let risk = est_refault_risk(s.psi_some_avg10_centi)
         eligible.push(Candidate(
@@ -298,7 +316,7 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
     let round_budget = min(cfg.round_budget_bytes, cold_total)
     if len(eligible) == 0 or round_budget < cfg.batch_min_bytes:
         r.push("not worth: no_eligible_scope (cold material below one batch)")
-        return refuse(r, targets)
+        return refuse(r, targets, exclusions)
 
     # Per-scope budgets (R10-A item 2): scarce rounds are split by EXPECTED
     # GAIN share, not by rank order alone. Each scope's gain becomes a
@@ -378,6 +396,7 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
         predicted_refault_pages: predicted_refault,
         rationale: r,
         targets: targets,
+        exclusions: exclusions,
     )
 
 # ---------------------------------------------------------------- fixtures --
@@ -494,6 +513,34 @@ fn test_planner_excludes_fast_growing_workset():
     let p = plan(&fixture_sys(), [s], &cfg)
     assert not p.worth_cleaning
     assert "workset_growing_fast" in p.rationale[0]
+
+# R10-A ③: the exclusion is not only prose in rationale — the Plan carries
+# it as structured data (scope_path / app_name / reason) so the GUI can
+# render per-app reasons without parsing strings.
+fn test_planner_refusal_carries_structured_exclusions():
+    let cfg = config_default()
+    let mut s = fixture_scope("chromium", 700, 100)
+    s.delta_60s_bytes = cfg.delta60_growth_limit_bytes + 1
+    let p = plan(&fixture_sys(), [s], &cfg)
+    assert not p.worth_cleaning
+    assert len(p.exclusions) == 1
+    assert p.exclusions[0].reason == "workset_growing_fast"
+    assert p.exclusions[0].app_name == "chromium"
+    assert p.exclusions[0].scope_path == "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-chromium.scope"
+
+fn test_planner_success_plan_reports_exclusions_alongside_targets():
+    let cfg = config_default()
+    let mut growing = fixture_scope("firefox", 500, 100)
+    growing.delta_60s_bytes = cfg.delta60_growth_limit_bytes + 1
+    let p = plan(&fixture_sys(), [fixture_scope("chromium", 700, 100), growing], &cfg)
+    assert p.worth_cleaning
+    assert len(p.targets) == 1 and p.targets[0].app_name == "chromium"
+    assert len(p.exclusions) == 1
+    assert p.exclusions[0].app_name == "firefox"
+    assert p.exclusions[0].reason == "workset_growing_fast"
+    # A plan with nothing excluded carries an empty list, not garbage.
+    let clean = plan(&fixture_sys(), [fixture_scope("chromium", 700, 100)], &cfg)
+    assert len(clean.exclusions) == 0
 
 fn test_planner_delta60_at_the_limit_still_eligible():
     let cfg = config_default()

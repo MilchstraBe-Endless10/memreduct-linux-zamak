@@ -542,6 +542,7 @@ pub fn mock_declined_plan() -> planner.Plan:
         round_budget_bytes: 0, batch_start_bytes: 0, batch_min_bytes: 0,
         max_batches: 0, predicted_accept_bytes: 0,
         predicted_refault_pages: -1, rationale: r, targets: [],
+        exclusions: [],
     )
 
 # A one-line refused plan for the two degenerate branches that happen after
@@ -555,6 +556,7 @@ pub fn declined_plan_with(reason: &string) -> planner.Plan:
         round_budget_bytes: 0, batch_start_bytes: 0, batch_min_bytes: 0,
         max_batches: 0, predicted_accept_bytes: 0,
         predicted_refault_pages: -1, rationale: r, targets: [],
+        exclusions: [],
     )
 
 # The stable refusal token behind a not-worth plan ("plenty_available",
