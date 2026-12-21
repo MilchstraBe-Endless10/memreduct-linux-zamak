@@ -106,6 +106,21 @@ static const char *stop_en(int64_t reason)
     case 4: return "Finished: the requested budget was reclaimed.";
     case 5: return "Stopped: reclaimed pages refaulted too quickly.";
     case 6: return "Stopped: reclaim yield was too low.";
+    /* 7..16 are the R10 additions: mr_bal_exec_run_on_fd translates the
+     * reclaim runner's stops into this vocabulary (see
+     * mr_bal_exec_translate_reclaim_stop in native/balance_exec.c), so every
+     * MR_BAL_STOP_* the runner can report now arrives here under its own
+     * exec value. Same facts the reclaim-side wording states, in exec names. */
+    case 7: return "Stopped: memory.reclaim is not supported here.";
+    case 8: return "Stopped: global memory pressure passed the absolute ceiling.";
+    case 9: return "Stopped: the scope's pressure file became unreadable.";
+    case 10: return "Stopped: zram compression cost passed the limit.";
+    case 11: return "Stopped: swap in/out traffic passed the limit.";
+    case 12: return "Stopped: a counter the run judges itself by became unreadable.";
+    case 13: return "Stopped: the kernel refused and the scope's counters did not drop.";
+    case 14: return "Stopped: the kernel refused after a partial reclaim.";
+    case 15: return "Stopped: the kernel refused and the counters were unreadable.";
+    case 16: return "Stopped: an unrecognized stop value arrived.";
     default: return "Reclaim stopped for an uncategorized reason.";
     }
 }
@@ -120,6 +135,16 @@ static const char *stop_zh(int64_t reason)
     case 4: return "已回收请求预算，批次完成。";
     case 5: return "页面回访过快，回收中止。";
     case 6: return "回收产出过低，中止。";
+    case 7: return "已停止：此环境不支持 memory.reclaim。";
+    case 8: return "已停止：整机内存压力越过绝对上限。";
+    case 9: return "已停止：范围的内存压力文件不可读。";
+    case 10: return "已停止：zram 压缩代价越过上限。";
+    case 11: return "已停止：换入换出流量越过上限。";
+    case 12: return "已停止：评估自身效果的计数器不可读。";
+    case 13: return "已停止：内核拒绝请求，且范围计数没有下降。";
+    case 14: return "已停止：内核拒绝请求，但已部分回收。";
+    case 15: return "已停止：内核拒绝请求，计数器不可读，结果未知。";
+    case 16: return "已停止：收到无法识别的停止值。";
     default: return "回收已停止，原因未归类。";
     }
 }
