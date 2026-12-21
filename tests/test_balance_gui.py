@@ -208,9 +208,28 @@ class GuiTextTest(unittest.TestCase):
 
     def test_stop_line_uncategorized_reason_refuses_to_claim_success(self):
         """A stop value outside the exec vocabulary must not fall through to
-        the "finished" wording (the old default did exactly that)."""
-        self.assertIn("uncategorized", self.result(RESULT["stop"], stop=7))
-        self.assertIn("未归类", self.result(RESULT["stop"], zh=1, stop=7))
+        the "finished" wording (the old default did exactly that).
+
+        The probe values must stay outside MR_BAL_EXEC_STOP_*: 7 stopped being
+        out-of-vocabulary when R10 appended values 7..16 to the enum (7 is now
+        MR_BAL_EXEC_STOP_UNSUPPORTED), so an old probe on 7 would fail against
+        the honest "not supported" wording instead of the default branch.
+        Out-of-vocabulary values are anything >= 17 and negative numbers."""
+        for out_of_vocab in (17, -1):
+            self.assertIn("uncategorized",
+                          self.result(RESULT["stop"], stop=out_of_vocab))
+            self.assertIn("未归类",
+                          self.result(RESULT["stop"], zh=1, stop=out_of_vocab))
+
+    def test_stop_line_r10_unsupported_value_keeps_its_own_honest_wording(self):
+        """7 (MR_BAL_EXEC_STOP_UNSUPPORTED) is in the exec vocabulary since
+        R10 and must say "not supported", never the uncategorized default
+        and never a success claim."""
+        text = self.result(RESULT["stop"], stop=7)
+        self.assertIn("not supported", text)
+        self.assertIn("不支持", self.result(RESULT["stop"], zh=1, stop=7))
+        self.assertNotIn("uncategorized", text)
+        self.assertNotIn("未归类", self.result(RESULT["stop"], zh=1, stop=7))
 
     def test_observed_line_labels_the_delta_as_an_observation(self):
         text = self.result(RESULT["observed"], delta=100 * MIB)
