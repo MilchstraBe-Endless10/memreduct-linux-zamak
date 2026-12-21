@@ -16,7 +16,12 @@ decision function. Covers:
 - whitelist: empty mask = NO_MECHANISM, unknown mechanism bits dropped,
   a cooperative+scope whitelist propagates unchanged;
 - editor values out of range fall back to defaults (never refuse);
-- user-readable decision texts (zh/en) exist for every decision.
+- user-readable decision texts (zh/en) exist for every decision;
+- R10-D bridge (native/auto_exec.c): editor whitelist bits translate to
+  scheduler mechanism ids (scope-file -> FILE_FIRST, coop -> APP_COOP,
+  globals -> unschedulable) and the executable set is the gate
+  intersection - global drop_caches paths stay unreachable even under a
+  permissive gate (AutoExecBridgeTest).
 No real reclaim happens anywhere: the engine only decides.
 """
 import json
@@ -143,6 +148,85 @@ int main(int argc, char **argv) {
     return 2;
 }
 '''
+
+
+EXEC_HARNESS = r'''
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include "auto_rules.h"
+#include "scheduler.h"
+
+/* gate_sel: 0 = permissive gate (everything passes), 1 = real prod gate.
+ * The permissive gate is the deterministic probe: it isolates what the
+ * bridge itself does with each whitelist bit, independent of the host
+ * environment (coop authorization etc.). */
+static int gate_permissive(int sched_mech_id) {
+    (void)sched_mech_id;
+    return 1;
+}
+static int gate_prod(int sched_mech_id) {
+    return mr_auto_sched_gate_default(sched_mech_id);
+}
+
+static uint32_t exec_with(uint32_t mask, int use_prod_gate) {
+    struct mr_auto_rules rules;
+    memset(&rules, 0, sizeof(rules));
+    rules.mechanism_mask = mask;
+    return mr_auto_executable_mechanisms(&rules,
+                                         use_prod_gate ? gate_prod
+                                                       : gate_permissive);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    if (!strcmp(argv[1], "map")) {
+        /* bit -> sched id; unknown bits must be -1, never an index into
+         * the scheduler enum */
+        printf("scope_file->%d\n", mr_auto_mech_to_sched(MR_AUTO_MECH_SCOPE_FILE));
+        printf("coop->%d\n", mr_auto_mech_to_sched(MR_AUTO_MECH_COOP_APP));
+        printf("pagecache->%d\n", mr_auto_mech_to_sched(MR_AUTO_MECH_GLOBAL_PAGECACHE));
+        printf("slab->%d\n", mr_auto_mech_to_sched(MR_AUTO_MECH_GLOBAL_SLAB));
+        printf("unknown->%d\n", mr_auto_mech_to_sched(1u << 7));
+        return 0;
+    }
+    if (!strcmp(argv[1], "gate")) {
+        if (argc < 3) return 2;
+        int id = atoi(argv[2]);
+        printf("gate->%d\n", mr_auto_sched_gate_default(id));
+        return 0;
+    }
+    if (!strcmp(argv[1], "exec")) {
+        /* exec mask gate_sel */
+        if (argc < 4) return 2;
+        uint32_t out = exec_with((uint32_t)strtoul(argv[2], NULL, 10),
+                                 atoi(argv[3]));
+        printf("exec=%u\n", out);
+        return 0;
+    }
+    if (!strcmp(argv[1], "null")) {
+        printf("exec=%u\n", mr_auto_executable_mechanisms(NULL, gate_prod));
+        return 0;
+    }
+    return 2;
+}
+'''
+
+# Authoritative link set for the bridge binary: the same translation units
+# tests/test_r9_scheduler.py uses for scheduler.c, plus the R10-D bridge.
+EXEC_SOURCES = [
+    "auto_rules.c",
+    "auto_exec.c",
+    "scheduler.c",
+    "app_coop.c",
+    "balance_reclaim.c",
+    "balance_policy.c",
+    "balance_snapshot.c",
+    "balance_pulse.c",
+    "zram_status.c",
+]
 
 
 class AutoRulesTest(unittest.TestCase):
@@ -387,6 +471,107 @@ class AutoRulesTest(unittest.TestCase):
         self.assertEqual(d99, "99")
         self.assertTrue(zh99)
         self.assertTrue(en99)
+
+
+class AutoExecBridgeTest(unittest.TestCase):
+    """R10-D bridge: native/auto_exec.c under ASan + UBSan.
+
+    The permissive custom gate isolates what the bridge itself does with
+    each whitelist bit (pure bit translation). The product gate is only
+    asserted where its scheduler mirror is constant: scope mechanisms are
+    always executable for the user's own cgroups, global drop_caches paths
+    are never schedulable, unknown ids gate to 0. The cooperative gate
+    depends on the host's authorized opted-in endpoints, so its expected
+    executable bit is derived from the live gate answer instead of being
+    hardcoded to one environment.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp_build = tempfile.mkdtemp(prefix="r10-auto-exec-build-")
+        csrc = os.path.join(cls.tmp_build, "exec_harness.c")
+        with open(csrc, "w") as f:
+            f.write(EXEC_HARNESS)
+        cls.bin = os.path.join(cls.tmp_build, "r10-auto-exec-test")
+        cmd = ["cc", "-std=c11", "-Wall", "-Wextra", "-g", "-O1",
+               "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+               "-I", NATIVE, "-o", cls.bin, csrc]
+        cmd += [os.path.join(NATIVE, name) for name in EXEC_SOURCES]
+        cmd += ["-lpthread"]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr[-4000:])
+        cls.env_base = dict(os.environ)
+        cls.env_base["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1"
+        cls.env_base["UBSAN_OPTIONS"] = "halt_on_error=1:print_stacktrace=1"
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp_build, ignore_errors=True)
+
+    def run_bin(self, *args):
+        r = subprocess.run([self.bin, *map(str, args)],
+                           capture_output=True, text=True, timeout=40,
+                           env=self.env_base)
+        if r.returncode != 0:
+            self.fail(f"harness rc={r.returncode}: {r.stderr}")
+        return r.stdout.strip()
+
+    # ---- editor bit -> scheduler mechanism id ------------------------------
+
+    def test_editor_bits_map_to_sched_ids(self):
+        out = dict(line.split("->")
+                   for line in self.run_bin("map").splitlines())
+        self.assertEqual(out["scope_file"], "1")   # MR_SCHED_SCOPE_FILE_FIRST
+        self.assertEqual(out["coop"], "3")         # MR_SCHED_APP_COOP
+        self.assertEqual(out["pagecache"], "-1")   # not a registered candidate
+        self.assertEqual(out["slab"], "-1")        # not a registered candidate
+        self.assertEqual(out["unknown"], "-1")     # never an enum index
+
+    # ---- pure intersection under a permissive gate -------------------------
+
+    def test_permissive_gate_translates_whitelist_to_sched_bits(self):
+        cases = {
+            "1": "2",    # SCOPE_FILE -> 1u << MR_SCHED_SCOPE_FILE_FIRST
+            "2": "8",    # COOP_APP   -> 1u << MR_SCHED_APP_COOP
+            "4": "0",    # GLOBAL_PAGECACHE: no execution path at all
+            "8": "0",    # GLOBAL_SLAB: no execution path at all
+            "15": "10",  # full whitelist = file-first + coop only
+            "240": "0",  # unknown editor bits never become executable
+            "0": "0",    # empty whitelist = nothing executable
+        }
+        for mask, expected in cases.items():
+            self.assertEqual(self.run_bin("exec", mask, 0),
+                             f"exec={expected}", msg=f"mask={mask}")
+
+    # ---- product gate: constant mirrors only -------------------------------
+
+    def test_prod_gate_scope_always_on_and_globals_never(self):
+        # scope-mechanism mirror is environment-independent
+        self.assertEqual(self.run_bin("gate", 1), "gate->1")
+        self.assertEqual(self.run_bin("gate", 2), "gate->1")
+        # global drop_caches paths: never schedulable through this bridge
+        self.assertEqual(self.run_bin("gate", 4), "gate->0")
+        self.assertEqual(self.run_bin("gate", 5), "gate->0")
+        # MR_SCHED_NONE and unknown ids gate to 0
+        self.assertEqual(self.run_bin("gate", 0), "gate->0")
+        self.assertEqual(self.run_bin("gate", 99), "gate->0")
+
+    def test_prod_gate_intersection_derives_coop_from_live_gate(self):
+        coop_gate = int(self.run_bin("gate", 3).split("->")[1])
+        self.assertIn(coop_gate, (0, 1))
+        # file-first always survives the product gate
+        self.assertEqual(self.run_bin("exec", 1, 1), "exec=2")
+        # coop-only whitelist is executable iff the host has a verified
+        # opted-in endpoint; full whitelist never gains the global bits
+        expected_coop = 0x8 if coop_gate else 0
+        self.assertEqual(self.run_bin("exec", 2, 1),
+                         f"exec={expected_coop}")
+        self.assertEqual(self.run_bin("exec", 15, 1),
+                         f"exec={0x2 | expected_coop}")
+
+    def test_null_rules_yields_empty_set(self):
+        self.assertEqual(self.run_bin("null"), "exec=0")
 
 
 if __name__ == "__main__":
