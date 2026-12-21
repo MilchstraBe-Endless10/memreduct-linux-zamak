@@ -444,6 +444,7 @@ class ExecGuardsTest(unittest.TestCase):
         dropped, the honest stop is eagain_ask_unmet, not no_cold_pages."""
         out = self.run_round("eagain;accept:256:0", max_batches=8)
         self.assertEqual(out["stop"], "eagain_ask_unmet")
+        self.assertEqual(out["status"], "stopped")
         self.assertEqual(int(out["attempts"]), 1)
         self.assertEqual(int(out["eagain_delta_bytes"]), 0)
         self.assertEqual(self.writes(out)[1:], [1 * MIB])
@@ -455,6 +456,7 @@ class ExecGuardsTest(unittest.TestCase):
         observed instead of claiming nothing moved."""
         out = self.run_round("eagain:512;accept:256:0", max_batches=8)
         self.assertEqual(out["stop"], "eagain_partial_reclaimed")
+        self.assertEqual(out["status"], "stopped")
         self.assertEqual(int(out["eagain_delta_bytes"]), 512 * 4096)
         self.assertEqual(int(out["attempts"]), 1)
 
@@ -465,6 +467,7 @@ class ExecGuardsTest(unittest.TestCase):
         zero and not a confident partial."""
         out = self.run_round("eagain-gone;accept:256:0", max_batches=8)
         self.assertEqual(out["stop"], "eagain_unverifiable")
+        self.assertEqual(out["status"], "stopped")
         self.assertEqual(int(out["eagain_delta_bytes"]), -1)
         self.assertEqual(int(out["attempts"]), 1)
 
