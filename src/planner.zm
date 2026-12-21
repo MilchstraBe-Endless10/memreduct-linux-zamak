@@ -300,24 +300,54 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
         r.push("not worth: no_eligible_scope (cold material below one batch)")
         return refuse(r, targets)
 
-    # Per-scope budgets: the cold fraction of each scope's inactive list,
-    # bounded by what is left of the round budget. Iterates in ranked
-    # (gain-descending) order, so scarce budget lands on the scopes the
-    # ranking trusts most first.
-    let mut remaining = round_budget
+    # Per-scope budgets (R10-A item 2): scarce rounds are split by EXPECTED
+    # GAIN share, not by rank order alone. Each scope's gain becomes a
+    # centi-weight of the gain total (multiply-then-divide keeps the
+    # product inside i64 for any realistic cache size), the round budget
+    # is cut with the overflow-safe percent_of, and every share is capped
+    # at the scope's cold fraction. Whatever the proportional pass leaves
+    # unspent - rounding remainders, clamped caps, or a zero-gain round -
+    # flows back in ranked (gain-descending) order within the same caps,
+    # which degenerates to the old rank-order fill when nothing is
+    # measurable.
+    let mut caps: [i64] = []
     for c in ranked:
-        if remaining <= 0: break
-        let mut share = percent_of(c.inactive_file_bytes, cfg.cold_fraction_centi)
-        if share == 0: share = c.inactive_file_bytes
-        if share > remaining: share = remaining
-        targets.push(ScopeBudget(
-            scope_path: c.scope_path,
-            app_name: c.app_name,
-            budget_bytes: share,
-            est_refault_risk: est_refault_risk(c.psi_some_avg10_centi),
-        ))
-        remaining -= share
-        r.push(f"target {c.app_name}: budget {share} of inactive {c.inactive_file_bytes} (risk {c.risk_penalty} gain {c.gain})")
+        let mut cap = percent_of(c.inactive_file_bytes, cfg.cold_fraction_centi)
+        if cap == 0: cap = c.inactive_file_bytes
+        caps.push(cap)
+    let mut gain_total: i64 = 0
+    for c in ranked:
+        gain_total += c.gain
+    let mut shares: [i64] = []
+    if gain_total > 0:
+        for i in 0..len(ranked):
+            let c = &ranked[i]
+            let w = (c.gain * 10000) // gain_total
+            let mut share = percent_of(round_budget, w)
+            if share > caps[i]: share = caps[i]
+            shares.push(share)
+    let mut spent: i64 = 0
+    for s in shares:
+        spent += s
+    let mut remaining = round_budget - spent
+    for i in 0..len(ranked):
+        let mut share = 0
+        if i < len(shares): share = shares[i]
+        let headroom = caps[i] - share
+        if headroom > 0 and remaining > 0:
+            let mut give = headroom
+            if give > remaining: give = remaining
+            share += give
+            remaining -= give
+        if share > 0:
+            let c = &ranked[i]
+            targets.push(ScopeBudget(
+                scope_path: c.scope_path,
+                app_name: c.app_name,
+                budget_bytes: share,
+                est_refault_risk: est_refault_risk(c.psi_some_avg10_centi),
+            ))
+            r.push(f"target {c.app_name}: budget {share} of inactive {c.inactive_file_bytes} (risk {c.risk_penalty} gain {c.gain})")
 
     # PREDICTIONS. Computed here, from the snapshot and the config only.
     # The executor's measured accepted/refault numbers live in the run
@@ -503,13 +533,18 @@ fn test_planner_ranks_targets_by_inactive_and_splits_the_budget():
     assert p.worth_cleaning
     assert p.targets[0].app_name == "big"
     assert p.targets[1].app_name == "mid"
-    # 25% of 1400 MiB = 350 MiB cold demand, capped by the 256 MiB round
-    # budget: big takes its full 25% share, mid gets what is left, small
-    # gets nothing and is not named a target.
+    assert p.targets[2].app_name == "small"
+    # R10-A item 2: the 256 MiB round budget is split by GAIN share, not
+    # gobbled rank-order by the first scope's cap. Equal risk (50 centi)
+    # makes the weights track cold size: 900/400/100 -> weights
+    # 6428/2857/714 of the 9999-centi total. Proportional pass cuts
+    # 172550311 / 76692009 / 19166291 (each floored by percent_of); the
+    # 26845-byte rounding remainder flows back in ranked order to big.
     assert p.round_budget_bytes == 256 * 1024 * 1024
-    assert p.targets[0].budget_bytes == 235929600  # 25% of 900 MiB
-    assert p.targets[1].budget_bytes == p.round_budget_bytes - 235929600
-    assert len(p.targets) == 2
+    assert p.targets[0].budget_bytes == 172577156
+    assert p.targets[1].budget_bytes == 76692009
+    assert p.targets[2].budget_bytes == 19166291
+    assert p.targets[0].budget_bytes + p.targets[1].budget_bytes + p.targets[2].budget_bytes == p.round_budget_bytes
 
 fn test_planner_refault_risk_maps_scope_psi_and_unknown_stays_unknown():
     let cfg = config_default()
@@ -561,6 +596,29 @@ fn test_planner_ranks_by_expected_gain_not_raw_size():
     # is left of the 256 MiB round budget.
     assert p.targets[0].budget_bytes == 157286400
     assert p.targets[1].budget_bytes == 111149056
+
+# R10-A item 2 discriminating test: with the caps out of the way (budget
+# far below either scope's cold fraction), the split follows GAIN share -
+# not rank-order fill (which would hand calm the whole 64 MiB and leave
+# busy unnamed) and not raw size share (which would be 50:50). Equal
+# 600 MiB scopes, PSI 0 vs 8000 centi: gains 629145600 vs 125829120,
+# weights 8333 vs 1666 of the 9999-centi total.
+fn test_planner_budget_follows_gain_share_not_rank_order():
+    let mut cfg = config_default()
+    cfg.round_budget_bytes = 64 * 1024 * 1024
+    let mut calm = fixture_scope("calm", 600, 10)
+    calm.psi_some_avg10_centi = 0
+    let mut busy = fixture_scope("busy", 600, 10)
+    busy.psi_some_avg10_centi = 8000
+    let p = plan(&fixture_sys(), [busy, calm], &cfg)
+    assert p.worth_cleaning
+    assert p.targets[0].app_name == "calm"
+    assert p.targets[1].app_name == "busy"
+    # The proportional pass floors to 55921816/11180336; the 6712-byte
+    # rounding remainder flows back in ranked order to calm.
+    assert p.targets[0].budget_bytes == 55928528
+    assert p.targets[1].budget_bytes == 11180336
+    assert p.targets[0].budget_bytes + p.targets[1].budget_bytes == p.round_budget_bytes
 
 # Unknown risk (-1) is discounted like the riskiest MEASURED peer of the
 # round, never as zero risk and never with an invented number: an 800 MiB
