@@ -373,6 +373,43 @@ int64_t mr_bal_exec_session_file_bytes(int fd)
     return -1;
 }
 
+int64_t mr_bal_exec_translate_reclaim_stop(int64_t reclaim_stop)
+{
+    /* Boundary translation between the reclaim runner's MR_BAL_STOP_* and this
+     * executor's MR_BAL_EXEC_STOP_* vocabulary. The two enums grew
+     * independently and collide on numbers (reclaim 3/4 are
+     * unsupported/error; exec 3/4 are error/budget_met), so the mapping is an
+     * explicit per-value table, never arithmetic. The shared prefix 0,1,2,5,6
+     * keeps its number; reclaim 3 gets its own exec name because "this kernel
+     * does not support memory.reclaim" is a different answer from "the kernel
+     * returned an error"; reclaim 7..14 map one-to-one onto the exec values
+     * appended with them; anything unknown becomes UNKNOWN, never a guess. */
+    switch (reclaim_stop) {
+    case MR_BAL_STOP_NONE: return MR_BAL_EXEC_STOP_NONE;
+    case MR_BAL_STOP_NO_COLD_PAGES: return MR_BAL_EXEC_STOP_NO_COLD_PAGES;
+    case MR_BAL_STOP_STALL_RISING: return MR_BAL_EXEC_STOP_STALL;
+    case MR_BAL_STOP_UNSUPPORTED: return MR_BAL_EXEC_STOP_UNSUPPORTED;
+    case MR_BAL_STOP_ERROR: return MR_BAL_EXEC_STOP_ERROR;
+    case MR_BAL_STOP_REFAULT: return MR_BAL_EXEC_STOP_REFAULT;
+    case MR_BAL_STOP_LOW_YIELD: return MR_BAL_EXEC_STOP_LOW_YIELD;
+    case MR_BAL_STOP_GLOBAL_PSI_ABSOLUTE:
+        return MR_BAL_EXEC_STOP_GLOBAL_PSI_ABSOLUTE;
+    case MR_BAL_STOP_LOCAL_PSI_UNAVAILABLE:
+        return MR_BAL_EXEC_STOP_LOCAL_PSI_UNAVAILABLE;
+    case MR_BAL_STOP_ZRAM_COST: return MR_BAL_EXEC_STOP_ZRAM_COST;
+    case MR_BAL_STOP_SWAP_IO: return MR_BAL_EXEC_STOP_SWAP_IO;
+    case MR_BAL_STOP_MEASUREMENT_UNAVAILABLE:
+        return MR_BAL_EXEC_STOP_MEASUREMENT_UNAVAILABLE;
+    case MR_BAL_STOP_EAGAIN_ASK_UNMET:
+        return MR_BAL_EXEC_STOP_EAGAIN_ASK_UNMET;
+    case MR_BAL_STOP_EAGAIN_PARTIAL_RECLAIMED:
+        return MR_BAL_EXEC_STOP_EAGAIN_PARTIAL_RECLAIMED;
+    case MR_BAL_STOP_EAGAIN_UNVERIFIABLE:
+        return MR_BAL_EXEC_STOP_EAGAIN_UNVERIFIABLE;
+    default: return MR_BAL_EXEC_STOP_UNKNOWN;
+    }
+}
+
 int64_t mr_bal_exec_run_on_fd(int fd, const struct mr_bal_run_config *config,
                               struct mr_bal_exec_result *out)
 {
@@ -451,7 +488,12 @@ int64_t mr_bal_exec_run_on_fd(int fd, const struct mr_bal_run_config *config,
     out->batches_rejected = run.batches_rejected;
     out->observed_on_reject_bytes = 0;
     out->error_code = run.error_code;
-    out->stop_reason = run.stop_reason;
+    /* run.stop_reason speaks the reclaim vocabulary (MR_BAL_STOP_*, see
+     * native/balance_reclaim.h); this result and everything above it — GUI
+     * tables, ZM text, tests — speak MR_BAL_EXEC_STOP_*. The raw numbers
+     * collide (reclaim error 4 vs exec budget_met 4), so the boundary
+     * translates by name instead of copying the value through. */
+    out->stop_reason = mr_bal_exec_translate_reclaim_stop(run.stop_reason);
     out->status = run.status == 0 ? MR_BAL_EXEC_OK
                 : (run.batches_accepted > 0 ? MR_BAL_EXEC_PARTIAL : MR_BAL_EXEC_REFUSED);
     return 0;
@@ -726,6 +768,19 @@ const char *mr_bal_exec_stop_name(int64_t stop)
     case MR_BAL_EXEC_STOP_BUDGET_MET: return "budget_met";
     case MR_BAL_EXEC_STOP_REFAULT: return "refault";
     case MR_BAL_EXEC_STOP_LOW_YIELD: return "low_yield";
+    case MR_BAL_EXEC_STOP_UNSUPPORTED: return "unsupported";
+    case MR_BAL_EXEC_STOP_GLOBAL_PSI_ABSOLUTE: return "global_psi_absolute";
+    case MR_BAL_EXEC_STOP_LOCAL_PSI_UNAVAILABLE:
+        return "local_psi_unavailable";
+    case MR_BAL_EXEC_STOP_ZRAM_COST: return "zram_cost";
+    case MR_BAL_EXEC_STOP_SWAP_IO: return "swap_io";
+    case MR_BAL_EXEC_STOP_MEASUREMENT_UNAVAILABLE:
+        return "measurement_unavailable";
+    case MR_BAL_EXEC_STOP_EAGAIN_ASK_UNMET: return "eagain_ask_unmet";
+    case MR_BAL_EXEC_STOP_EAGAIN_PARTIAL_RECLAIMED:
+        return "eagain_partial_reclaimed";
+    case MR_BAL_EXEC_STOP_EAGAIN_UNVERIFIABLE: return "eagain_unverifiable";
+    case MR_BAL_EXEC_STOP_UNKNOWN: return "unknown";
     default: return "invalid";
     }
 }
