@@ -138,6 +138,48 @@ void mr_auto_rules_decide(const struct mr_auto_rules *rules,
 /* User-facing reason text, zh (zh=1) or English (zh=0). Never NULL. */
 const char *mr_auto_decision_text(int32_t decision, int zh);
 
+/* ---- whitelist -> scheduler mechanism mapping (R10-D) -------------------
+ * The decision engine speaks editor whitelist bits; the scheduler speaks
+ * its own mechanism enum and keeps its own registered candidate table.
+ * These functions are the ONLY place the two vocabularies meet; the table
+ * must mirror the candidate list inside mr_sched_round (native/scheduler.c):
+ * scope file-first is the always-on registered candidate, cooperative trim
+ * is the fallback probe behind its own verified-endpoint gate, and the two
+ * global drop_caches paths are deliberately NOT registered with the
+ * scheduler, so no whitelist combination can reach them from automatic
+ * mode. */
+
+/* Map one editor whitelist bit to the scheduler mechanism id that actually
+ * executes it, or -1 when the scheduler has no registered execution path
+ * for that bit. Current table:
+ *   MR_AUTO_MECH_SCOPE_FILE       -> MR_SCHED_SCOPE_FILE_FIRST
+ *   MR_AUTO_MECH_COOP_APP         -> MR_SCHED_APP_COOP (runtime-gated: only
+ *                                    runs with a verified opted-in endpoint,
+ *                                    see mr_sched_gate_app_coop)
+ *   MR_AUTO_MECH_GLOBAL_PAGECACHE -> -1 (no scheduler candidate registered)
+ *   MR_AUTO_MECH_GLOBAL_SLAB      -> -1 (no scheduler candidate registered)
+ * Unknown bits map to -1. Pure table lookup: no I/O, no clock. */
+int mr_auto_mech_to_sched(uint32_t mechanism_bit);
+
+/* Production runtime gate: route a scheduler mechanism id to the real
+ * mr_sched_gate_* mirrors (scope mechanisms always on; cooperative trim
+ * only with a verified opted-in endpoint; global paths never — they have
+ * no scheduler candidate anyway). Callers pass this to
+ * mr_auto_executable_mechanisms; linking it pulls the scheduler gate
+ * symbols, so pure-engine tests that never call it stay dependency-free. */
+int mr_auto_sched_gate_default(int sched_mech_id);
+
+/* Intersect the editor whitelist with the scheduler's runnable mechanisms.
+ * Returns a bitmask of scheduler mechanism ids (bit (1 << id)); an empty
+ * result means an automatic round must not run at all even though the
+ * engine may report TRIGGER against the raw whitelist. gate_fn receives
+ * the scheduler mechanism id and returns non-zero when that mechanism may
+ * run right now (production passes mr_auto_sched_gate_default); NULL skips
+ * the runtime gate and keeps every statically-mapped bit. Pure: no I/O,
+ * no environment reads. */
+uint32_t mr_auto_executable_mechanisms(const struct mr_auto_rules *rules,
+                                       int (*gate_fn)(int sched_mech_id));
+
 #ifdef __cplusplus
 }
 #endif
