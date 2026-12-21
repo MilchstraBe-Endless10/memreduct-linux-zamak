@@ -16,9 +16,14 @@
 #
 # Target selection (contract §2.1), one exclusion per reason, every decision
 # line written into rationale[] so the GUI can show WHY:
+#   rank: EXPECTED GAIN = cold material discounted by the scope's own
+#         refault risk (R10-A); ties fall back to raw cold size;
 #   prefer: high inactive_file, low refault risk, confirmed identity;
 #   exclude: fast-growing working set (delta_60s), active_file dominated,
 #            unconfirmed identity, unreadable telemetry.
+# Unknown risk (-1) is never a green light and never an invented number: an
+# unmeasured scope is discounted exactly like the riskiest MEASURED peer of
+# the round; when nothing is measured, nothing is discounted.
 
 # List-field sizes are unbounded ([T] grows); the caps below bound only what
 # the planner itself emits, so a caller passing 100 scopes still gets 100
@@ -143,12 +148,29 @@ fn percent_of(total: i64, centi: i64) -> i64:
     (total // 10000) * centi + ((total % 10000) * centi) // 10000
 
 # The fields a target needs, copied out of the snapshot so the plan owns
-# its own data and nothing in it can alias the caller's list.
+# its own data and nothing in it can alias the caller's list. The gain is
+# the ranking weight R10 adds: cold material discounted by refault risk,
+# so a big but stalling scope no longer outranks a smaller calm one.
 struct Candidate:
     scope_path: string
     app_name: string
     inactive_file_bytes: i64
     psi_some_avg10_centi: i64
+    risk_penalty: i64
+    gain: i64
+
+# Expected reclaim gain of one candidate, in bytes, used only for RANKING:
+# the cold material it holds, discounted by its refault risk. risk is the
+# capped est_refault_risk value (0..10000; -1 unknown discounts nothing —
+# unknown risk is never a penalty, matching contract §2.1 "prefer low
+# refault risk" without inventing a number for unmeasured scopes).
+fn expected_gain(inactive_bytes: i64, risk: i64) -> i64:
+    let mut r = risk
+    if r < 0: r = 0
+    if r > 10000: r = 10000
+    let disc = 10000 - r
+    # inactive * disc / 10000, overflow-conscious like percent_of.
+    (inactive_bytes // 10000) * disc + ((inactive_bytes % 10000) * disc) // 10000
 
 # Why one scope is NOT a target (contract §2.1 exclusions). Returns "" when
 # the scope is eligible. Order is fixed and documented: identity before
@@ -225,20 +247,48 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
         return refuse(r, targets)
 
     # Target selection. Exclusions are recorded per scope so the GUI can
-    # show why an app was left out; ranking is inactive_file descending.
+    # show why an app was left out; ranking is EXPECTED GAIN descending:
+    # cold material discounted by the scope's own refault risk (R10-A ③),
+    # so a big-but-stalling scope no longer outranks a smaller calm one.
     let mut eligible: [Candidate] = []
     for s in scopes:
         let why = scope_exclusion(&s, cfg)
         if len(why) > 0:
             r.push(f"exclude {s.app_name}: {why}")
             continue
+        let risk = est_refault_risk(s.psi_some_avg10_centi)
         eligible.push(Candidate(
             scope_path: s.scope_path,
             app_name: s.app_name,
             inactive_file_bytes: s.inactive_file_bytes,
             psi_some_avg10_centi: s.psi_some_avg10_centi,
+            risk_penalty: risk,
+            gain: 0,
         ))
-    eligible.sort_by(fn(a, b): a.inactive_file_bytes > b.inactive_file_bytes)
+    # Unknown risk (-1) must not rank as if it were zero risk ("never a
+    # green light"), but the planner also invents no number for it: it
+    # discounts an unknown scope exactly as much as the riskiest MEASURED
+    # peer in this round. When nothing is measured, nothing is assumed.
+    let mut max_measured_risk = 0
+    for c in eligible:
+        if c.risk_penalty > max_measured_risk: max_measured_risk = c.risk_penalty
+    let mut ranked: [Candidate] = []
+    for c in eligible:
+        let mut eff = c.risk_penalty
+        if eff < 0: eff = max_measured_risk
+        ranked.push(Candidate(
+            scope_path: c.scope_path,
+            app_name: c.app_name,
+            inactive_file_bytes: c.inactive_file_bytes,
+            psi_some_avg10_centi: c.psi_some_avg10_centi,
+            risk_penalty: c.risk_penalty,
+            gain: expected_gain(c.inactive_file_bytes, eff),
+        ))
+    # Gain first; ties fall back to raw cold size so the order stays
+    # deterministic when two scopes discount to the same gain.
+    ranked.sort_by(fn(a, b):
+        if a.gain == b.gain: a.inactive_file_bytes > b.inactive_file_bytes
+        else: a.gain > b.gain)
 
     # The round budget is what the config allows, capped by the cold
     # material that actually exists across the eligible scopes.
@@ -251,9 +301,11 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
         return refuse(r, targets)
 
     # Per-scope budgets: the cold fraction of each scope's inactive list,
-    # bounded by what is left of the round budget.
+    # bounded by what is left of the round budget. Iterates in ranked
+    # (gain-descending) order, so scarce budget lands on the scopes the
+    # ranking trusts most first.
     let mut remaining = round_budget
-    for c in eligible:
+    for c in ranked:
         if remaining <= 0: break
         let mut share = percent_of(c.inactive_file_bytes, cfg.cold_fraction_centi)
         if share == 0: share = c.inactive_file_bytes
@@ -265,7 +317,7 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
             est_refault_risk: est_refault_risk(c.psi_some_avg10_centi),
         ))
         remaining -= share
-        r.push(f"target {c.app_name}: budget {share} of inactive {c.inactive_file_bytes} (risk {est_refault_risk(c.psi_some_avg10_centi)})")
+        r.push(f"target {c.app_name}: budget {share} of inactive {c.inactive_file_bytes} (risk {c.risk_penalty} gain {c.gain})")
 
     # PREDICTIONS. Computed here, from the snapshot and the config only.
     # The executor's measured accepted/refault numbers live in the run
@@ -490,3 +542,57 @@ fn test_planner_empty_scope_list_is_not_worth():
     let p = plan(&fixture_sys(), [], &cfg)
     assert not p.worth_cleaning
     assert "no_eligible_scope" in p.rationale[0]
+
+# R10-A ③: ranking is expected gain (cold material discounted by the
+# scope's own PSI), not raw inactive size. Equal cold material: the calm
+# scope outranks the stalling one, and the scarce round budget lands on
+# the calm scope first.
+fn test_planner_ranks_by_expected_gain_not_raw_size():
+    let cfg = config_default()
+    let mut calm = fixture_scope("calm", 600, 10)
+    calm.psi_some_avg10_centi = 0
+    let mut busy = fixture_scope("busy", 600, 10)
+    busy.psi_some_avg10_centi = 8000
+    let p = plan(&fixture_sys(), [busy, calm], &cfg)
+    assert p.worth_cleaning
+    assert p.targets[0].app_name == "calm"
+    assert p.targets[1].app_name == "busy"
+    # 25% of 600 MiB = 150 MiB to the calm scope; the busy one gets what
+    # is left of the 256 MiB round budget.
+    assert p.targets[0].budget_bytes == 157286400
+    assert p.targets[1].budget_bytes == 111149056
+
+# Unknown risk (-1) is discounted like the riskiest MEASURED peer of the
+# round, never as zero risk and never with an invented number: an 800 MiB
+# unmeasured scope ranks below a 100 MiB measured-calm scope when a
+# 10000-centi peer sets the round's measured ceiling.
+fn test_planner_unknown_risk_discounts_like_riskiest_measured_peer():
+    let cfg = config_default()
+    let mut calm = fixture_scope("calm", 100, 10)
+    calm.psi_some_avg10_centi = 0
+    let mut unknown = fixture_scope("unknown", 800, 10)
+    unknown.psi_some_avg10_centi = -1
+    let mut busy = fixture_scope("busy", 700, 10)
+    busy.psi_some_avg10_centi = 10000
+    let p = plan(&fixture_sys(), [unknown, busy, calm], &cfg)
+    assert p.worth_cleaning
+    assert p.targets[0].app_name == "calm"
+    # Gain ties (both discounted to zero by the 10000-centi peer) fall
+    # back to raw cold size, deterministically: 800 MiB before 700 MiB.
+    assert p.targets[1].app_name == "unknown"
+    assert p.targets[2].app_name == "busy"
+    # The reported risk field keeps the honest -1: discounting is ranking
+    # policy, not a measurement.
+    assert p.targets[1].est_refault_risk == -1
+
+# When NO scope in the round has a measured PSI, nothing is discounted:
+# ranking falls back to raw cold size, the pre-R10 behaviour.
+fn test_planner_all_unknown_risk_falls_back_to_cold_size():
+    let cfg = config_default()
+    let mut unknown_big = fixture_scope("big", 900, 10)
+    unknown_big.psi_some_avg10_centi = -1
+    let mut unknown_small = fixture_scope("small", 400, 10)
+    unknown_small.psi_some_avg10_centi = -1
+    let p = plan(&fixture_sys(), [unknown_small, unknown_big], &cfg)
+    assert p.targets[0].app_name == "big"
+    assert p.targets[1].app_name == "small"
