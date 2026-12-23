@@ -142,11 +142,14 @@ class ReclaimTest(unittest.TestCase):
         out = self.run_harness("accept", budget=32 * MIB)
         self.assertRegex(out["last_write"], r"^33554432 swappiness=0$")
 
-    def test_eagain_is_no_cold_pages_and_stops_the_loop(self):
+    def test_eagain_is_ask_unmet_and_stops_the_loop(self):
+        # R8 A5: EAGAIN is "ask not met", reported under its own name now
+        # (readable counters, nothing moved); the stop-and-never-retry
+        # policy is unchanged.
         self.install_scope()
         out = self.run_harness("eagain", budget=256 * MIB, batch=32 * MIB, max_batches=8)
         self.assertEqual(out["status"], "stopped")
-        self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["stop"], "eagain_ask_unmet")
         self.assertEqual(out["attempted"], "1", "EAGAIN must stop the loop, not be retried")
         self.assertEqual(out["accepted"], "0")
         self.assertEqual(out["error_code"], str(errno.EAGAIN))
@@ -169,12 +172,25 @@ class ReclaimTest(unittest.TestCase):
         self.assertEqual(out["stopped_early"], "1")
 
     def test_hard_error_stops_immediately(self):
+        """R10 pin (pre-switch): a non-EAGAIN write error is the STALL_RISING
+        stop, and exactly one batch was asked for. The capability probe ran
+        once (probe_calls=1, counted separately from reclaim writes), the
+        single batch write was attempted and rejected with EPERM
+        (write_calls=1, accepted=0), and the loop did not retry. Pinned BEFORE
+        the adaptive-runner switch so any stop-naming drift the switch
+        introduces is a named, reviewed difference instead of a silent one."""
         self.install_scope()
         out = self.run_harness("eperm", budget=256 * MIB, batch=32 * MIB, max_batches=8)
         self.assertEqual(out["status"], "stopped")
         self.assertEqual(out["stop"], "stall_rising")
         self.assertEqual(out["attempted"], "1")
+        self.assertEqual(out["rejected_batches"], "1")
+        self.assertEqual(out["stopped_early"], "1")
         self.assertEqual(out["error_code"], str(errno.EPERM))
+        self.assertEqual(out["write_calls"], "1")
+        self.assertEqual(out["probe_calls"], "1")
+        self.assertEqual(out["requested"], str(32 * MIB))
+        self.assertEqual(out["accepted"], "0")
 
     def test_short_write_is_uncertain_not_success(self):
         self.install_scope()
@@ -208,10 +224,20 @@ class ReclaimTest(unittest.TestCase):
         self.assertEqual(out["accepted"], "0")
 
     def test_empty_file_bucket_stops_before_asking(self):
+        """R10 pin (pre-switch): an empty file bucket stops early under
+        NO_COLD_PAGES with ZERO batch attempts — no reclaim write is issued,
+        nothing is requested, nothing is accepted. The adaptive-runner switch
+        must preserve this same-semantics early stop."""
         self.install_scope(file_bytes=0)
         out = self.run_harness("accept", budget=256 * MIB, batch=32 * MIB, max_batches=8)
         self.assertEqual(out["attempted"], "0")
         self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["status"], "stopped")
+        self.assertEqual(out["stopped_early"], "1")
+        self.assertEqual(out["write_calls"], "0")
+        self.assertEqual(out["probe_calls"], "1")
+        self.assertEqual(out["requested"], "0")
+        self.assertEqual(out["accepted"], "0")
 
     def test_budget_is_never_exceeded(self):
         self.install_scope()

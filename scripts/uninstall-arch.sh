@@ -18,10 +18,12 @@ manifest_targets() {
         /usr/bin/memreduct-zamak \
         /usr/libexec/memreduct-zamak-helper \
         /usr/libexec/memreduct-zamak-crossproc-helper \
+        /usr/libexec/memreduct-zamak-workingset-helper \
         /usr/local/bin/memreduct-zamak-workingset-helper \
         /usr/share/applications/memreduct-zamak.desktop \
         /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy \
         /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy \
+        /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy \
         /usr/share/licenses/memreduct-zamak/LICENSE \
         /usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md
 }
@@ -30,6 +32,11 @@ if ((manifest_only)); then
     exit 0
 fi
 
+# R8-R3 (B): uninstall removes the product; it is NOT the rollback path.
+# Backup directories under /var/lib/memreduct-zamak-backup are deliberately
+# kept — they are the only evidence of the pre-install state and belong to
+# scripts/rollback-arch.sh.
+#
 # A removal list and a manifest that disagree is the bug this pair exists to
 # prevent, so the removal list is derived from the same function.
 mapfile -t targets < <(manifest_targets)

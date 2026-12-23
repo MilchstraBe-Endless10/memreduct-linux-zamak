@@ -274,3 +274,181 @@
   DISK_SWAP_NEAR_FULL(1<<6) 只拒匿名预算、端到端 PAGEOUT 99344→1040KiB 校验和
   一致。换出 33.9GiB 磁盘+6.5GiB zram=过去回执永不计入可释放。
   C（r8-calib，定标筛选→8 配对）与 D（r8-ui，merge B 分支）运行中。
+- **R8 完成（四线交付+集成验证，PR #40-#43 全 CLEAN 待审）**：A @ccf10fb 六缺陷
+  全修（probe_bytes/累计序/遥测 fail-closed/batch_ceiling/EAGAIN 三态/min-yield
+  保留）；B @0509258 工作集突破（PAGEOUT 端到端 99344→1040KiB、M1 opt-in
+  profile、ZRAM 拒绝门）；C @3e385d0 定标（guard_dyn 接受量 152 vs 96MiB 更优、
+  显著性与留存未证实——诚实结论）；D @406b49f GUI 闭环（死代码删除、高级入口、
+  四列结果页）。集成 @d9b9a96：1037 OK、zam 180/0、build OK。
+  R8-DEVELOPMENT-REPORT.md 答 Owner 四问。GiB 级障碍：inactive_file 2.8GiB
+  天花板+CAP_SYS_NICE 权限墙+ZRAM 反噬+噪声地板+slab 无机制。
+
+## 2026-12-16 R8-R1 整改（Issue #44）完成
+- **分支 feat/r8-r1-remediation → PR #45（Draft，指向 feat/r8-integration @ 8aee631c，不自动合并）**
+  整改 HEAD 7bf9017+CI 修复两提交（npm zam 装链、gate 断言改 gate-disassembly.txt 行）。
+- A1-A7：helper 批间全重验证（start_time+4UID+exe/maps digest+protection）、
+  MemAvailable fail-closed（MEASUREMENT_UNAVAILABLE 零写）、压力遥测逐项
+  fail-closed（swaps strict/WS_SWAP_NONE 仅确认空/mm_stat<5 MISSING_ZRAM/
+  PSI+pswpin 拒）、reserve floor 512MiB 双点强制、helper 内四 UID+protected+
+  app-scope 审计、专属 Polkit action（exec.path=/usr/libexec/…workingset-helper，
+  preflight 逐字节校验 exec.path==spawn 路径）、预算 ceiling 8×64MiB 上 UI。
+- B：MR_CAP_BN_SWAP_TELEMETRY(1<<7)+mm_stat 高水位字段完整性验证+4 负向测试。
+- C：GUI 改 immediate before/after（NOT settled）+valid 标志（reserved[6]→
+  4valid+2，ABI 不变）；+16.4MiB 归属修正为 settled_30s（R8-DEVELOPMENT-REPORT
+  §2 列全四指标均跨零）；r8_calibration.py 平衡轮序+order_seed 记录（--seed）。
+- 证据：discover 1060 OK（skip6/xfail1=基线）、zam test 180-0、zam check/build OK、
+  4/4 gate 反汇编 PASS（clean=0，其余=1）、SHA：GUI 56076868…/ws-helper
+  baacd564…（与 build-arch 产物一致）、CI 11/11 pass（含独立 opt-in job+默认
+  gate=0 断言）。tests/test_workingset_policy.py 5 OK（新增）。
+- **NOT VERIFIED**：真机 pkexec→专属 action→helper 全链（需 sudo 安装系统文件，
+  等用户批准；命令与验证步骤见 docs/R8-R1-REMEDIATION-REPORT.md A6）。
+- zam 缺陷再证：fresh ZAMAK_CACHE_DIR+filter→corrupt cache entry 确定性；
+  test_r7_planner 改默认缓存（与 smart_clean_ui 同规避）。/tmp≥94% 时默认缓存
+  偶现同类，重跑即恢复。
+
+## 2026-12-16 R8-R3 复审修复 + M1 安装事务加固
+- **分支 feat/r8-r3-hardening（基于 850b194，堆叠 PR base=feat/r8-r1-remediation）**
+- A（helper 短返回）：process_madvise short/zero → 新枚举 MR_WS_SHORT_RETURN(12)，
+  停止不重试不静默跳过，缺口=advised−accepted 可见；negative→IO_ERROR+errno、
+  超返回→EPROTO 协议违规；测试钩子支持返回值覆盖+use_errno；+6 测试。
+  GUI：wsbr 专用状态映射（11→measurement-unavailable、12→short-return，不再
+  冒充授权取消/失败）；crossproc 原映射分函数保留。
+- B（安装事务）：install-arch.sh 重写为事务——全目标预检（symlink/owner/mode）、
+  ws policy 预检、root:root 0700 备份目录+manifest+sha256sums、失败 EXIT trap
+  自动恢复、装后逐文件 SHA/属主/权限/policy 复验；独立 scripts/rollback-arch.sh
+  （拒绝损坏/缺失备份 exit 2，恢复逐条 SHA 校验）；测试沙盒 prefix
+  MEMREDUCT_ZAMAK_INSTALL_PREFIX + MEMREDUCT_ZAMAK_TEST_FAIL_AT_TARGET 注入；
+  tests/test_install_rollback.py 8 OK（中断/半途失败/备份缺失/回滚失败全覆盖）。
+- C：#40-#43 全 base=main、MERGEABLE；"重复修改"=A→B→C→D 堆叠产物（D 含 B 的
+  文件）；建议合并序 #40→#41→#43→#42→#45；#45 diff 恰为整改面（23 文件），
+  不重复 R8 内容——确认包含全部整改。
+- D：五产物 SHA + gate 全核对（见 docs/R8-M1-INSTALL-PLAN.md §7）：默认 GUI
+  clean/ws gate 反汇编均=0、无 M1 符号；candidate 4/4 PASS（SHA 8a2883bc…）。
+- E：docs/R8-M1-INSTALL-PLAN.md（10 目标原始/新 SHA、备份/回滚命令、失败处理、
+  沙盒身份、预算与压力停止条件）。本机实测：M0/crossproc/desktop/LICENSE/
+  notices/两 policy 已装且与仓库一致；GUI 过期（235e0471→950c69b7）；workingset
+  helper+policy 未装=M1 真实增量。
+- 全量：discover 1074 OK（skip6/xfail1）、zam test 180/0、zam check/build OK、
+  bash -n 全过。未执行 sudo install / 真实 PAGEOUT / 系统写入（权限边界 F）。
+- **CI 修订（R3 两次）**：/usr/local/bin 从目录预检移除（安装器从不写它；
+  CI runner 该目录 world-writable 属 runner 现实）；严格目录/目标预检限定
+  真实安装时执行（--manifest 须无 root 可用=F-07 契约，candidate preflight
+  永不写入）。PR #46 CI 10/10 pass（HEAD 含两修订）。
+
+## 2026-12-16 R8-R4 安装器事务完整性（复审任务）
+- **分支 feat/r8-r4-transaction @ 5a65642 → PR #47（Draft，base=feat/r8-r3-hardening）**
+- 原漏洞：R3 在安装循环后立即 install_active=0，装后验证（SHA/属主/权限/
+  policy 绑定/pkaction/pkexec）失败不回滚。
+- 修复：transaction_committed 状态机——仅在全部装后验证通过时置 1；EXIT trap
+  未提交即全量恢复（逐文件 SHA+mode 校验）；恢复失败 exit 1+备份位置+人工命令；
+  INT/TERM/HUP 走同一恢复路径，恢复期间屏蔽再入信号；staging/备份阶段用
+  discard-only trap；flock 串行化 install/rollback（第二事务快速失败）。
+- 备份信任：新共享库 scripts/lib/install_transaction.sh（manifest 逐行校验：
+  白名单=uninstall --manifest、禁 ..与 shell 元字符、字段良构；备份目录 owner/
+  mode 强制；sha256sums 预检；恢复拒 symlink 目标/父目录；恢复后再校验）。
+- 测试：tests/test_install_rollback.py 20 OK（R4-01..R4-12 矩阵：安装中途/
+  GUI SHA/helper SHA/owner/mode/policy/pkaction/TERM/伪造 manifest/恢复失败
+  指引/提交不回滚/并发竞争）。沙盒 prefix + 注入环境变量（prefix 限定生效）。
+- 全量：discover 1086 OK（skip6/xfail1）、zam test 180-0、zam check/build OK
+  （产物与 R3 逐字节一致：native 未动）、bash -n 全过。CI 10/10 pass。
+- CI 噪声记录：runner 的 packages.microsoft.com 403 曾致两 job 装依赖失败，
+  rerun --failed 后恢复（与本改动无关）。
+- 未执行 sudo install/真实 PAGEOUT/系统写入；等待 Owner 审查与真机验收。
+
+## 2026-12-16 R8-R5 真机验收（A 组完成，B–E BLOCKED）
+- **分支 feat/r8-r5-acceptance @ c5059ab→PR #48（Draft，base=feat/r8-r4-transaction）**
+  远端刷新：main 实为 0ae2100（任务书 99c3ccf 过期）；#45/#46/#47 全 OPEN 未合并。
+- A 组 VERIFIED：11 目标清单+SHA/owner/mode 快照（docs/R8-R5-PRE-INSTALL-SNAPSHOT.txt）；
+  GUI 过期 235e0471→待装 950c69b7；pkaction 实测 pagecache+crossproc 注册、
+  workingset 未注册；备份根不存在（首次安装）；rollback 拒缺失备份 exit 2 实测。
+- 勘误：M0 action 真实 id=…zamak.pagecache（R3 报告/PLAN 笔误已修）。
+- **新发现**：/usr/local/bin/memreduct-zamak-workingset-helper 旧残留（12/9 装，
+  ABI=1，26.5KB，A6 改路径前遗留）——不注册 action，低风险；建议随 sudo 授权
+  一并 rm（命令已列入报告 §7）。
+- B 真实安装/C Polkit 对话链/D 真实回滚/E 重装：**BLOCKED**——等 Owner 明确授权
+  （三条命令在 R8-R5-NATIVE-ACCEPTANCE.md §7）；C 组对话框须 Owner 屏幕完成。
+  未执行任何 sudo/系统写入/PAGEOUT。
+
+## 2026-12-17 R8-R5 真机验收完成（B–E 全链闭环）
+- Owner 授权并亲自执行：残留清理、事务安装（备份 20261217-133937）、回滚
+  （"Rollback complete: 10 target(s) restored"，逐文件 SHA+mode 复验）、重装
+  （备份 20261217-135248）。Agent 全程只读核对。
+- B VERIFIED：11 目标 SHA/owner/mode 全对（GUI 235e0471→950c69b7、workingset
+  helper/policy 新增、7 项不变、/usr/local/bin 残留已清）；备份根 0:0 0700。
+- C 4/6 VERIFIED：GUI 冒烟、helper root 启动（journal 三次 Executing [USER=
+  root]）、exec.path 一致、无请求 usage 退出 fail-closed。**C.2/C.3 NOT
+  VERIFIED（环境性）、C.6 FAILED（环境性）**：本机 <user> 属 empower
+  组，empower.rules 对全部 action 返回 YES——polkit 永不挑战。非产品缺陷
+  （empower 成员本可 run0 免密任意命令）；处置建议已列报告 §3.6。
+- D/E VERIFIED：回滚→重装 && 链实证"失败不续装"；重装后 11 目标复验全绿、
+  workingset action 重注册（三态 auth_admin）、GUI 冒烟 pid 1719343。
+- 报告：docs/R8-R5-NATIVE-ACCEPTANCE.md 终稿 + 三个快照文件。
+- 插曲：pub-hygiene 测试逮到报告含本机用户名 → 已脱敏（<user>/<host>）。
+- 可选补证（Owner 一条 sudo cat）：重装备份 manifest 可证回滚后中间态。
+- PR #48 CI 10/10 pass（HEAD e4248c5→…→终稿提交）。
+
+## 2026-12-17 R8-R6 开工（能力证明轮）
+- 分支 feat/r8-r6-capability（基于 R5 终稿），Draft PR #49（base=
+  feat/r8-r5-acceptance），CI 10/10。main 未动，未合并任何 PR。
+- A 组：empower.rules 分析（本机 polkit 全放行→对话框路径环境性不可测）；
+  独立测试用户设计完成，**BLOCKED 等 Owner 跑 sudo useradd polkitest**；
+  产品侧四 UID/exe/maps digest 身份检查单元级 VERIFIED。
+- B 组：helper 执行路径全审（唯一可执行动作=ACTION_PROCESS→
+  process_madvise；ACTION_SCOPE=零副作用拒绝）。harness
+  scripts/r6_pageout_experiment.py：fixture=systemd-run --user --scope
+  python（1.5GiB anon+sha256 图案，每秒触 1 字节），预算≤512MiB/次、
+  硬顶 2GiB，校验和漂移/短返回=FAILED 停止不重试；ctypes ABI 镜像经
+  编译器核对 request=160B/reply=96B（初版镜像字段序错，测试逮到已修）。
+  **真实 PAGEOUT 未执行，等 Owner 批准**。
+- C 组：scripts/r6_product_experiment.py 交织配对（control vs M1，
+  0/30/60/300s，切回延迟代理+majflt+PSI，bootstrap 95% CI 全对报告），
+  --dry-run 确定性；无批准 exit 2。执行 BLOCKED 依赖 B。
+- D 组：条件性建议——M1 维持 opt-in（gate=0 不变）；适用=大冷匿名内存
+  常驻进程；卡顿=冷页被前台重触→major fault+zram 解压；边界=默认均衡
+  清理 vs 实验性 PAGEOUT，ACTION_SCOPE 未实现不得宣称 cgroup 级回收；
+  建议暂不开放 M1，待 B/C 实测后 Owner 决策。
+- 交付：docs/R8-R6-ACCEPTANCE.md（逐项状态）、能力矩阵 §7 增补、
+  tests/test_r6_experiments.py 12 项；discover 1098 OK、zam test 180-0。
+- 插曲：17c9ea0 误把 R6 未跟踪文件带进 R5 分支提交（add -A 扫入）；
+  追加提交 25691ba 移除（不强推），R6 分支 c775f4c 恢复文件。
+- **待 Owner 两项批准**：①sudo useradd polkitest（A 组拒绝路径实测）
+  ②真实 PAGEOUT 实验（B/C 执行）。
+
+## 2026-12-18 R8-R7 真实 PAGEOUT 与收益实测完成
+- Owner 批准：polkitest（uid=1004 仅自身组）+ 真实 PAGEOUT。
+- 第一组：A5 无 agent 拒绝/A4 取消/A5b 认证失败/A6 错误身份（UID 篡改
+  WRONG_OWNER、exe/maps 篡改 IDENTITY_CHANGED）全部 VERIFIED 零副作用；
+  A3 正常授权 NOT VERIFIED（action 需 admin 身份）。账户已 userdel -r。
+- 第二组：preflight 5/5；真实 PAGEOUT 4 次。途中三次被安全门拒绝（scope
+  命名须 app-*.scope、fixture 灌入 PSI 尖峰、gate 2 DISK_SWAP_ACTIVE——
+  本机双磁盘 swapfile 持续换入，pswpin +36k 页/10s，每轮限 1 批）。
+  成功轮：advised==accepted，67.1MiB/6 批或 4KiB/1 批，fixture 存活完整。
+- 第三组：3 对交织。**净收益被系统自身回收淹没**（对照组 RSS 同样
+  1.4GiB→5MiB）；t300 切回延迟 m1 组 +196ms（CI 全负，zram 解压主导）；
+  1 对不匹配样本如实保留。**harness 配对 bug**（按相邻对取 vs 洗牌序）
+  已修并验证复现正确数值。
+- 第四组决策：M1 维持 opt-in 不开放；per-app opt-in 值得做；默认均衡不调；
+  cgroup reclaim 不建议本轮开发。
+- 交付：docs/R8-R7-ACCEPTANCE.md（含全部修正与缺陷表）、
+  R8-R7-PAIRED-DATA.json、PRODUCT-STATUS.md、能力矩阵 §8。
+  PR #50 CI 10/10；discover 1098 OK；pub-hygiene 0 泄漏。
+- 纪律遵守：无模拟冒充、advised≠freed、RSS≠物理释放、异常即停不扩预算。
+
+## 2026-12-18 R9 多机制引擎与统一集成完成
+- 统一集成 Draft PR #52 → main（53 提交，16/16 CI），取代堆叠链
+  #45–#51 与 #40–#43；处置方案在 R9 报告 §F；等 Owner 批准合并。
+- A：helper `slab` action（drop_caches=2，测试实写验证，未安装未执行，
+  真实全局回收=BLOCKED 待批）；scope-slab 候选（slab_reclaimable×50%
+  并入调度器估计）。
+- B：app_coop.c 适配器（TRIM 协议，5 类结果分离；SWAPPED 不计物理）；
+  fixture=真实进程 malloc_trim(0) over socket，4/4 测试；无接口=如实
+  不支持，无注入/信号。
+- C：scheduler.c 注册制调度器（5 机制、gate/预算独立、单轮单 (mech,
+  scope)、低收益/压力停、requested≠accepted≠freed、PAGEOUT 不注册）；
+  6/6 测试；经真实 balance_reclaim 写路径端到端（fake 树）。
+- D：bal_policy_result_text 接线 ZRAM 实占+MemAvailable+「机器波动≠软件
+  释放量」+「持续收益尚未验证」；构建+Xvfb 冒烟 OK。
+- E：scripts/r9_effect_regression.py（机制参数化，复用 R8 测量法）。
+- 八问答案在 docs/R9-IMPLEMENTATION-REPORT.md；unittest 1101+ OK。
+- /tmp 曾满（tmpfs 7.8G 100%，他者日志 3.9G+）——清理自己日志后恢复；
+  仓库在 tmpfs 上，注意 ENOSPC。

@@ -372,9 +372,11 @@ class AdaptiveRunTest(unittest.TestCase):
         self.assertEqual(out["batch_calls"], "4")
 
     def test_eagain_stops_without_retry(self):
+        # R8 A5: EAGAIN keeps the stop-and-never-retry policy but reports
+        # the honest state — readable counters, nothing moved = ask_unmet.
         out = self.run_scenario("eagain", "300,300,300,300")
         self.assertEqual(out["status"], "stopped")
-        self.assertEqual(out["stop"], "no_cold_pages")
+        self.assertEqual(out["stop"], "eagain_ask_unmet")
         self.assertEqual(out["attempted"], "1")
         self.assertEqual(out["error_code"], str(errno.EAGAIN))
 

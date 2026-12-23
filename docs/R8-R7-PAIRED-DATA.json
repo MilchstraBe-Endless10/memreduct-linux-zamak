@@ -1,0 +1,877 @@
+{
+ "order": [
+  "m1",
+  "m1",
+  "control",
+  "control",
+  "control",
+  "m1"
+ ],
+ "pairs": [
+  {
+   "arm": "m1",
+   "reclaim": {
+    "arm": "m1",
+    "settled_psi_centi": 616,
+    "status": 9,
+    "error_code": 0,
+    "requested_bytes": 536870912,
+    "advised_bytes": 67129344,
+    "accepted_bytes": 67129344,
+    "batches_attempted": 6,
+    "batches_accepted": 6,
+    "batches_rejected": 0,
+    "pressure_reason": 2,
+    "mem_available_before_kib": 2210568,
+    "mem_available_after_kib": 2201308
+   },
+   "samples": [
+    {
+     "label": "m1-t0",
+     "t": 1797566057.0411663,
+     "mem_available_kib": 1834504,
+     "psi_some_avg300_centi": 616,
+     "zram_mem_used": 2408232954,
+     "swap_io_totals": [
+      18816165828,
+      19146633651
+     ],
+     "rss_kib": 1434096,
+     "pss_kib": 1427000,
+     "swappss_kib": 0,
+     "switch_latency_ns": 1134838,
+     "switch_major_faults": 1
+    },
+    {
+     "label": "m1-immediate",
+     "t": 1797566087.290629,
+     "mem_available_kib": 2200880,
+     "psi_some_avg300_centi": 713,
+     "zram_mem_used": 2320130103,
+     "swap_io_totals": [
+      18817260210,
+      19147801159
+     ],
+     "rss_kib": 600008,
+     "pss_kib": 595086,
+     "swappss_kib": 829876,
+     "switch_latency_ns": 88128481,
+     "switch_major_faults": 919
+    },
+    {
+     "label": "m1-t30",
+     "t": 1797566117.5227296,
+     "mem_available_kib": 2349064,
+     "psi_some_avg300_centi": 802,
+     "zram_mem_used": 2314032809,
+     "swap_io_totals": [
+      18818064838,
+      19148826330
+     ],
+     "rss_kib": 19292,
+     "pss_kib": 14601,
+     "swappss_kib": 1410180,
+     "switch_latency_ns": 15108684,
+     "switch_major_faults": 89
+    },
+    {
+     "label": "m1-t60",
+     "t": 1797566147.631864,
+     "mem_available_kib": 2533768,
+     "psi_some_avg300_centi": 802,
+     "zram_mem_used": 2542874122,
+     "swap_io_totals": [
+      18818729890,
+      19149649890
+     ],
+     "rss_kib": 12480,
+     "pss_kib": 7844,
+     "swappss_kib": 1416872,
+     "switch_latency_ns": 839924,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "m1-t300",
+     "t": 1797566387.6545148,
+     "mem_available_kib": 2324328,
+     "psi_some_avg300_centi": 852,
+     "zram_mem_used": 2898274724,
+     "swap_io_totals": [
+      18824758048,
+      19156452636
+     ],
+     "rss_kib": 5220,
+     "pss_kib": 814,
+     "swappss_kib": 1423844,
+     "switch_latency_ns": 7268122,
+     "switch_major_faults": 1553
+    }
+   ]
+  },
+  {
+   "arm": "m1",
+   "reclaim": {
+    "arm": "m1",
+    "settled_psi_centi": 877,
+    "status": 9,
+    "error_code": 0,
+    "requested_bytes": 536870912,
+    "advised_bytes": 4096,
+    "accepted_bytes": 4096,
+    "batches_attempted": 1,
+    "batches_accepted": 1,
+    "batches_rejected": 0,
+    "pressure_reason": 2,
+    "mem_available_before_kib": 2278048,
+    "mem_available_after_kib": 2280648
+   },
+   "samples": [
+    {
+     "label": "m1-t0",
+     "t": 1797566395.2891557,
+     "mem_available_kib": 1814596,
+     "psi_some_avg300_centi": 877,
+     "zram_mem_used": 3230309566,
+     "swap_io_totals": [
+      18825008800,
+      19156946084
+     ],
+     "rss_kib": 1434320,
+     "pss_kib": 1427727,
+     "swappss_kib": 0,
+     "switch_latency_ns": 739641,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "m1-immediate",
+     "t": 1797566425.3781667,
+     "mem_available_kib": 2285928,
+     "psi_some_avg300_centi": 878,
+     "zram_mem_used": 3130363122,
+     "swap_io_totals": [
+      18825620617,
+      19157878530
+     ],
+     "rss_kib": 380520,
+     "pss_kib": 374342,
+     "swappss_kib": 1051840,
+     "switch_latency_ns": 9508848,
+     "switch_major_faults": 1266
+    },
+    {
+     "label": "m1-t30",
+     "t": 1797566455.401552,
+     "mem_available_kib": 3172060,
+     "psi_some_avg300_centi": 807,
+     "zram_mem_used": 3079189679,
+     "swap_io_totals": [
+      18825769661,
+      19158021673
+     ],
+     "rss_kib": 266440,
+     "pss_kib": 260283,
+     "swappss_kib": 1165864,
+     "switch_latency_ns": 693231,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "m1-t60",
+     "t": 1797566485.410852,
+     "mem_available_kib": 2775748,
+     "psi_some_avg300_centi": 740,
+     "zram_mem_used": 3004775820,
+     "swap_io_totals": [
+      18825917540,
+      19158130260
+     ],
+     "rss_kib": 88248,
+     "pss_kib": 81522,
+     "swappss_kib": 1343992,
+     "switch_latency_ns": 723208,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "m1-t300",
+     "t": 1797566725.4222183,
+     "mem_available_kib": 1858460,
+     "psi_some_avg300_centi": 697,
+     "zram_mem_used": 3278441484,
+     "swap_io_totals": [
+      18828295131,
+      19160713838
+     ],
+     "rss_kib": 8012,
+     "pss_kib": 3143,
+     "swappss_kib": 1421820,
+     "switch_latency_ns": 6583374,
+     "switch_major_faults": 1247
+    }
+   ]
+  },
+  {
+   "arm": "control",
+   "reclaim": {
+    "arm": "control",
+    "settled_psi_centi": 731
+   },
+   "samples": [
+    {
+     "label": "control-t0",
+     "t": 1797566732.041028,
+     "mem_available_kib": 1676644,
+     "psi_some_avg300_centi": 731,
+     "zram_mem_used": 3627366972,
+     "swap_io_totals": [
+      18828459643,
+      19161292928
+     ],
+     "rss_kib": 1433768,
+     "pss_kib": 1428883,
+     "swappss_kib": 0,
+     "switch_latency_ns": 566175,
+     "switch_major_faults": 1
+    },
+    {
+     "label": "control-immediate",
+     "t": 1797566762.0625627,
+     "mem_available_kib": 2556680,
+     "psi_some_avg300_centi": 778,
+     "zram_mem_used": 3370190795,
+     "swap_io_totals": [
+      18829801856,
+      19162608103
+     ],
+     "rss_kib": 691348,
+     "pss_kib": 686278,
+     "swappss_kib": 739004,
+     "switch_latency_ns": 5174281,
+     "switch_major_faults": 912
+    },
+    {
+     "label": "control-t30",
+     "t": 1797566792.0852408,
+     "mem_available_kib": 2555876,
+     "psi_some_avg300_centi": 709,
+     "zram_mem_used": 3209715073,
+     "swap_io_totals": [
+      18829977631,
+      19162758706
+     ],
+     "rss_kib": 407620,
+     "pss_kib": 402656,
+     "swappss_kib": 1022736,
+     "switch_latency_ns": 894591,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "control-t60",
+     "t": 1797566822.1036055,
+     "mem_available_kib": 2523776,
+     "psi_some_avg300_centi": 645,
+     "zram_mem_used": 3154671064,
+     "swap_io_totals": [
+      18830125644,
+      19162880885
+     ],
+     "rss_kib": 213648,
+     "pss_kib": 208709,
+     "swappss_kib": 1216620,
+     "switch_latency_ns": 1112487,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "control-t300",
+     "t": 1797567062.1133711,
+     "mem_available_kib": 2677976,
+     "psi_some_avg300_centi": 769,
+     "zram_mem_used": 3175275396,
+     "swap_io_totals": [
+      18835377566,
+      19169718663
+     ],
+     "rss_kib": 5516,
+     "pss_kib": 1092,
+     "swappss_kib": 1423640,
+     "switch_latency_ns": 206280051,
+     "switch_major_faults": 1596
+    }
+   ]
+  },
+  {
+   "arm": "control",
+   "reclaim": {
+    "arm": "control",
+    "settled_psi_centi": 823
+   },
+   "samples": [
+    {
+     "label": "control-t0",
+     "t": 1797567071.3838713,
+     "mem_available_kib": 1958904,
+     "psi_some_avg300_centi": 823,
+     "zram_mem_used": 3150320196,
+     "swap_io_totals": [
+      18835503660,
+      19169997255
+     ],
+     "rss_kib": 1434388,
+     "pss_kib": 1428056,
+     "swappss_kib": 0,
+     "switch_latency_ns": 985184,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "control-immediate",
+     "t": 1797567101.4562562,
+     "mem_available_kib": 2638724,
+     "psi_some_avg300_centi": 892,
+     "zram_mem_used": 3097092541,
+     "swap_io_totals": [
+      18835793352,
+      19170545426
+     ],
+     "rss_kib": 971776,
+     "pss_kib": 966584,
+     "swappss_kib": 462100,
+     "switch_latency_ns": 391911932,
+     "switch_major_faults": 506
+    },
+    {
+     "label": "control-t30",
+     "t": 1797567132.1828928,
+     "mem_available_kib": 2935428,
+     "psi_some_avg300_centi": 977,
+     "zram_mem_used": 3071900400,
+     "swap_io_totals": [
+      18836286274,
+      19171236853
+     ],
+     "rss_kib": 427856,
+     "pss_kib": 421304,
+     "swappss_kib": 1006012,
+     "switch_latency_ns": 686923,
+     "switch_major_faults": 1
+    },
+    {
+     "label": "control-t60",
+     "t": 1797567162.568417,
+     "mem_available_kib": 2205536,
+     "psi_some_avg300_centi": 1029,
+     "zram_mem_used": 2930512896,
+     "swap_io_totals": [
+      18837503436,
+      19172231914
+     ],
+     "rss_kib": 293128,
+     "pss_kib": 287835,
+     "swappss_kib": 1140708,
+     "switch_latency_ns": 746325,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "control-t300",
+     "t": 1797567402.8281245,
+     "mem_available_kib": 1782068,
+     "psi_some_avg300_centi": 1072,
+     "zram_mem_used": 2659052877,
+     "swap_io_totals": [
+      18843890854,
+      19178914711
+     ],
+     "rss_kib": 5764,
+     "pss_kib": 815,
+     "swappss_kib": 1424444,
+     "switch_latency_ns": 235091745,
+     "switch_major_faults": 1646
+    }
+   ]
+  },
+  {
+   "arm": "control",
+   "reclaim": {
+    "arm": "control",
+    "settled_psi_centi": 986
+   },
+   "samples": [
+    {
+     "label": "control-t0",
+     "t": 1797567573.6883874,
+     "mem_available_kib": 1969256,
+     "psi_some_avg300_centi": 986,
+     "zram_mem_used": 2510687954,
+     "swap_io_totals": [
+      18847306371,
+      19183056245
+     ],
+     "rss_kib": 9424,
+     "pss_kib": 4863,
+     "swappss_kib": 1419972,
+     "switch_latency_ns": 159462239,
+     "switch_major_faults": 1728
+    },
+    {
+     "label": "control-immediate",
+     "t": 1797567603.8854566,
+     "mem_available_kib": 2082384,
+     "psi_some_avg300_centi": 949,
+     "zram_mem_used": 2509583176,
+     "swap_io_totals": [
+      18848093952,
+      19183861906
+     ],
+     "rss_kib": 14288,
+     "pss_kib": 9669,
+     "swappss_kib": 1415220,
+     "switch_latency_ns": 823628,
+     "switch_major_faults": 1
+    },
+    {
+     "label": "control-t30",
+     "t": 1797567633.9312599,
+     "mem_available_kib": 2732868,
+     "psi_some_avg300_centi": 910,
+     "zram_mem_used": 2506616087,
+     "swap_io_totals": [
+      18848916385,
+      19184816815
+     ],
+     "rss_kib": 13068,
+     "pss_kib": 8499,
+     "swappss_kib": 1416384,
+     "switch_latency_ns": 746520,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "control-t60",
+     "t": 1797567663.9881184,
+     "mem_available_kib": 2849980,
+     "psi_some_avg300_centi": 971,
+     "zram_mem_used": 2503201361,
+     "swap_io_totals": [
+      18849609855,
+      19185585830
+     ],
+     "rss_kib": 13064,
+     "pss_kib": 8497,
+     "swappss_kib": 1416384,
+     "switch_latency_ns": 522489,
+     "switch_major_faults": 0
+    },
+    {
+     "label": "control-t300",
+     "t": 1797567904.1985438,
+     "mem_available_kib": 2364744,
+     "psi_some_avg300_centi": 801,
+     "zram_mem_used": 2234776938,
+     "swap_io_totals": [
+      18853254945,
+      19189537004
+     ],
+     "rss_kib": 5400,
+     "pss_kib": 838,
+     "swappss_kib": 1423940,
+     "switch_latency_ns": 275995782,
+     "switch_major_faults": 1597
+    }
+   ]
+  },
+  {
+   "arm": "m1",
+   "reclaim": {
+    "arm": "m1",
+    "settled_psi_centi": 833,
+    "status": 9,
+    "error_code": 0,
+    "requested_bytes": 536870912,
+    "advised_bytes": 67129344,
+    "accepted_bytes": 67129344,
+    "batches_attempted": 6,
+    "batches_accepted": 6,
+    "batches_rejected": 0,
+    "pressure_reason": 2,
+    "mem_available_before_kib": 2870180,
+    "mem_available_after_kib": 2848600
+   },
+   "samples": [
+    {
+     "label": "m1-t0",
+     "t": 1797567910.7965372,
+     "mem_available_kib": 1932712,
+     "psi_some_avg300_centi": 833,
+     "zram_mem_used": 2222316324,
+     "swap_io_totals": [
+      18853584671,
+      19190052532
+     ],
+     "rss_kib": 1432108,
+     "pss_kib": 1426857,
+     "swappss_kib": 0,
+     "switch_latency_ns": 3579232,
+     "switch_major_faults": 2
+    },
+    {
+     "label": "m1-immediate",
+     "t": 1797567941.1364264,
+     "mem_available_kib": 2847820,
+     "psi_some_avg300_centi": 905,
+     "zram_mem_used": 2210427589,
+     "swap_io_totals": [
+      18854343408,
+      19191057800
+     ],
+     "rss_kib": 833580,
+     "pss_kib": 828677,
+     "swappss_kib": 596248,
+     "switch_latency_ns": 73528186,
+     "switch_major_faults": 651
+    },
+    {
+     "label": "m1-t30",
+     "t": 1797567971.2443402,
+     "mem_available_kib": 3039112,
+     "psi_some_avg300_centi": 980,
+     "zram_mem_used": 2207496637,
+     "swap_io_totals": [
+      18855081294,
+      19191902207
+     ],
+     "rss_kib": 495116,
+     "pss_kib": 490077,
+     "swappss_kib": 934820,
+     "switch_latency_ns": 1176414,
+     "switch_major_faults": 1
+    },
+    {
+     "label": "m1-t60",
+     "t": 1797568001.339887,
+     "mem_available_kib": 2452772,
+     "psi_some_avg300_centi": 928,
+     "zram_mem_used": 2203172763,
+     "swap_io_totals": [
+      18855437850,
+      19192185851
+     ],
+     "rss_kib": 91704,
+     "pss_kib": 87103,
+     "swappss_kib": 1337660,
+     "switch_latency_ns": 76304277,
+     "switch_major_faults": 110
+    },
+    {
+     "label": "m1-t300",
+     "t": 1797568241.6614473,
+     "mem_available_kib": 2115740,
+     "psi_some_avg300_centi": 989,
+     "zram_mem_used": 2175335490,
+     "swap_io_totals": [
+      18858363749,
+      19196019902
+     ],
+     "rss_kib": 5532,
+     "pss_kib": 1331,
+     "swappss_kib": 1423304,
+     "switch_latency_ns": 114659265,
+     "switch_major_faults": 1452
+    }
+   ]
+  }
+ ],
+ "deltas_by_timepoint": {
+  "immediate": {
+   "rss_kib": {
+    "per_pair": [
+     -219488,
+     280428,
+     819292
+    ],
+    "mean": 293410.6666666667,
+    "ci95": [
+     -219488,
+     819292
+    ]
+   },
+   "mem_available_kib": {
+    "per_pair": [
+     85048,
+     82044,
+     765436
+    ],
+    "mean": 310842.6666666667,
+    "ci95": [
+     82044,
+     765436
+    ]
+   },
+   "switch_latency_ns": {
+    "per_pair": [
+     -78619633,
+     386737651,
+     72704558
+    ],
+    "mean": 126940858.66666667,
+    "ci95": [
+     -78619633,
+     386737651
+    ]
+   },
+   "switch_major_faults": {
+    "per_pair": [
+     347,
+     -406,
+     650
+    ],
+    "mean": 197,
+    "ci95": [
+     -406,
+     650
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     165,
+     114,
+     -44
+    ],
+    "mean": 78.33333333333333,
+    "ci95": [
+     -44,
+     165
+    ]
+   },
+   "swappss_kib": {
+    "per_pair": [
+     221964,
+     -276904,
+     -818972
+    ],
+    "mean": -291304,
+    "ci95": [
+     -818972,
+     221964
+    ]
+   }
+  },
+  "t30": {
+   "rss_kib": {
+    "per_pair": [
+     247148,
+     20236,
+     482048
+    ],
+    "mean": 249810.66666666666,
+    "ci95": [
+     20236,
+     482048
+    ]
+   },
+   "mem_available_kib": {
+    "per_pair": [
+     822996,
+     379552,
+     306244
+    ],
+    "mean": 502930.6666666667,
+    "ci95": [
+     306244,
+     822996
+    ]
+   },
+   "switch_latency_ns": {
+    "per_pair": [
+     -14415453,
+     -207668,
+     429894
+    ],
+    "mean": -4731075.666666667,
+    "ci95": [
+     -14415453,
+     429894
+    ]
+   },
+   "switch_major_faults": {
+    "per_pair": [
+     -89,
+     1,
+     1
+    ],
+    "mean": -29,
+    "ci95": [
+     -89,
+     1
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     5,
+     268,
+     70
+    ],
+    "mean": 114.33333333333333,
+    "ci95": [
+     5,
+     268
+    ]
+   },
+   "swappss_kib": {
+    "per_pair": [
+     -244316,
+     -16724,
+     -481564
+    ],
+    "mean": -247534.66666666666,
+    "ci95": [
+     -481564,
+     -16724
+    ]
+   }
+  },
+  "t60": {
+   "rss_kib": {
+    "per_pair": [
+     75768,
+     79480,
+     78640
+    ],
+    "mean": 77962.66666666667,
+    "ci95": [
+     75768,
+     79480
+    ]
+   },
+   "mem_available_kib": {
+    "per_pair": [
+     241980,
+     -318240,
+     -397208
+    ],
+    "mean": -157822.66666666666,
+    "ci95": [
+     -397208,
+     241980
+    ]
+   },
+   "switch_latency_ns": {
+    "per_pair": [
+     -116716,
+     -366162,
+     75781788
+    ],
+    "mean": 25099636.666666668,
+    "ci95": [
+     -366162,
+     75781788
+    ]
+   },
+   "switch_major_faults": {
+    "per_pair": [
+     0,
+     0,
+     110
+    ],
+    "mean": 36.666666666666664,
+    "ci95": [
+     0,
+     110
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     -62,
+     384,
+     -43
+    ],
+    "mean": 93,
+    "ci95": [
+     -62,
+     384
+    ]
+   },
+   "swappss_kib": {
+    "per_pair": [
+     -72880,
+     -75912,
+     -78724
+    ],
+    "mean": -75838.66666666667,
+    "ci95": [
+     -78724,
+     -72880
+    ]
+   }
+  },
+  "t300": {
+   "rss_kib": {
+    "per_pair": [
+     2792,
+     248,
+     132
+    ],
+    "mean": 1057.3333333333333,
+    "ci95": [
+     132,
+     2792
+    ]
+   },
+   "mem_available_kib": {
+    "per_pair": [
+     -465868,
+     -895908,
+     -249004
+    ],
+    "mean": -536926.6666666666,
+    "ci95": [
+     -895908,
+     -249004
+    ]
+   },
+   "switch_latency_ns": {
+    "per_pair": [
+     -684748,
+     28811694,
+     -161336517
+    ],
+    "mean": -44403190.333333336,
+    "ci95": [
+     -161336517,
+     28811694
+    ]
+   },
+   "switch_major_faults": {
+    "per_pair": [
+     -306,
+     50,
+     -145
+    ],
+    "mean": -133.66666666666666,
+    "ci95": [
+     -306,
+     50
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     -155,
+     303,
+     188
+    ],
+    "mean": 112,
+    "ci95": [
+     -155,
+     303
+    ]
+   },
+   "swappss_kib": {
+    "per_pair": [
+     -2024,
+     804,
+     -636
+    ],
+    "mean": -618.6666666666666,
+    "ci95": [
+     -2024,
+     804
+    ]
+   }
+  }
+ }
+}

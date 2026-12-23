@@ -33,6 +33,12 @@ PAGE_CACHE_POLICY = os.path.join(
     ROOT, "packaging", "polkit-1", "actions",
     "io.github.milchstrasse_endless10.memreduct.zamak.policy",
 )
+# R8-R1 (A6): the workingset helper ships its OWN action; the installer's
+# preflight reads it, so the fixture repo must stage it like the others.
+WORKINGSET_POLICY = os.path.join(
+    ROOT, "packaging", "polkit-1", "actions",
+    "io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy",
+)
 
 BASE_FLAGS = [
     "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
@@ -1609,7 +1615,7 @@ class PolicyTest(unittest.TestCase):
         with open(os.path.join(ROOT, "scripts", "install-arch.sh"),
                   encoding="utf-8") as handle:
             script = handle.read()
-        self.assertIn('cmp -s "$xproc_policy_source" "$xproc_policy_target"', script)
+        self.assertIn('cmp -s "$xproc_policy_source" "$xproc_t"', script)
         self.assertIn('pkaction --action-id "$xproc_action_id"', script)
         self.assertIn('"$xproc_policy_target"', script)
         self.assertIn("org.freedesktop.policykit.exec.path", script)
@@ -1840,10 +1846,13 @@ class InstallSurfaceTest(unittest.TestCase):
     def test_install_forces_root_ownership_on_the_new_helper(self):
         text = self.read("scripts", "install-arch.sh")
         self.assertIn("xproc_helper_target='/usr/libexec/memreduct-zamak-crossproc-helper'", text)
-        self.assertIn('chown 0:0 "$xproc_helper_target"', text)
-        self.assertIn('chmod 0755 "$xproc_helper_target"', text)
-        self.assertIn('chown 0:0 "$xproc_policy_target"', text)
-        self.assertIn('chmod 0644 "$xproc_policy_target"', text)
+        # R8-R3 (B): ownership/mode is enforced by the plan-driven pre-check
+        # and post-install verification for EVERY target, including this one.
+        self.assertIn('plan_add "$xproc_helper_target" 755 memreduct-zamak-crossproc-helper', text)
+        self.assertIn('verify_existing_target "${plan_targets[i]}" "${plan_modes[i]}"', text)
+        self.assertIn('[[ "$owner" == "$expected_owner_value" ]]', text)
+        self.assertIn('[[ "$mode" == "${plan_modes[i]}" ]]', text)
+        self.assertIn('if running_as_root; then chown 0:0 "$stage/memreduct-zamak-crossproc-helper"; fi', text)
 
     def test_candidate_install_has_gate_checked_nonwriting_preflight(self):
         text = self.read("scripts", "install-arch.sh")
@@ -1878,6 +1887,10 @@ class InstallSurfaceTest(unittest.TestCase):
         os.makedirs(native_dir, exist_ok=True)
         shutil.copy2(os.path.join(ROOT, "scripts", "install-arch.sh"),
                      os.path.join(root, "scripts", "install-arch.sh"))
+        # R8-R4: the installer sources the shared transaction lib.
+        os.makedirs(os.path.join(root, "scripts", "lib"), exist_ok=True)
+        shutil.copy2(os.path.join(ROOT, "scripts", "lib", "install_transaction.sh"),
+                     os.path.join(root, "scripts", "lib", "install_transaction.sh"))
         shutil.copy2(HELPER_H, os.path.join(native_dir, "crossproc_helper.h"))
         # install-arch.sh reads the workingset protocol version from this
         # header during the same preflight; the fixture repo needs it too.
@@ -1885,7 +1898,7 @@ class InstallSurfaceTest(unittest.TestCase):
                      os.path.join(native_dir, "workingset_helper.h"))
         policy_dir = os.path.join(root, "packaging", "polkit-1", "actions")
         os.makedirs(policy_dir, exist_ok=True)
-        for policy in (POLICY, PAGE_CACHE_POLICY):
+        for policy in (POLICY, PAGE_CACHE_POLICY, WORKINGSET_POLICY):
             shutil.copy2(policy, os.path.join(policy_dir, os.path.basename(policy)))
         for name in ("memreduct-zamak-helper",):
             with open(os.path.join(root, "build", name), "wb") as handle:
@@ -2037,9 +2050,14 @@ class InstallSurfaceTest(unittest.TestCase):
             os.makedirs(policy_dir, exist_ok=True)
             shutil.copy2(os.path.join(ROOT, "scripts", "install-arch.sh"),
                          os.path.join(root, "scripts", "install-arch.sh"))
+            os.makedirs(os.path.join(root, "scripts", "lib"), exist_ok=True)
+            shutil.copy2(os.path.join(ROOT, "scripts", "lib", "install_transaction.sh"),
+                         os.path.join(root, "scripts", "lib", "install_transaction.sh"))
             shutil.copy2(POLICY, os.path.join(policy_dir, os.path.basename(POLICY)))
             shutil.copy2(PAGE_CACHE_POLICY,
                          os.path.join(policy_dir, os.path.basename(PAGE_CACHE_POLICY)))
+            shutil.copy2(WORKINGSET_POLICY,
+                         os.path.join(policy_dir, os.path.basename(WORKINGSET_POLICY)))
             for name in ("memreduct-zamak-helper", "memreduct-zamak-crossproc-helper"):
                 path = os.path.join(root, "build", name)
                 with open(path, "wb") as handle:

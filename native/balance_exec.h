@@ -50,7 +50,49 @@ enum mr_bal_exec_stop {
      * number). These fire AFTER a batch: the machine's answer to the work we
      * just did, not a prediction about the next write. */
     MR_BAL_EXEC_STOP_REFAULT = 5,
-    MR_BAL_EXEC_STOP_LOW_YIELD = 6
+    MR_BAL_EXEC_STOP_LOW_YIELD = 6,
+
+    /* R10, appended only: mr_bal_exec_run_on_fd drives the reclaim runner
+     * (mr_bal_reclaim_run, native/balance_reclaim.h MR_BAL_STOP_*), whose
+     * stop enum grew independently. The two enums collide on numbers (reclaim
+     * 3/4 are unsupported/error; exec 3/4 are error/budget_met), so run_on_fd
+     * now TRANSLATES reclaim stops into this exec vocabulary at the boundary
+     * instead of raw-copying them. Before R10 a reclaim error stop (4)
+     * surfaced here as budget_met (4) and the GUI announced a successful
+     * reclaim for a failed one.
+     *
+     * Translation contract (mr_bal_exec_translate_reclaim_stop in
+     * balance_exec.c):
+     *   reclaim 0,1,2,5,6  -> same number, same meaning (the shared prefix
+     *                         both enums grew from);
+     *   reclaim 3 unsupported -> UNSUPPORTED below (NOT folded into ERROR:
+     *                         unsupported is not a kernel error, it is the
+     *                         fail-closed refusal of an absent or unwritable
+     *                         memory.reclaim, a different answer that wants
+     *                         its own name);
+     *   reclaim 4 error    -> ERROR (the collision this whole block fixes);
+     *   reclaim 7..14      -> GLOBAL_PSI_ABSOLUTE..EAGAIN_UNVERIFIABLE below,
+     *                         one new exec value per reclaim value, same
+     *                         name, same meaning as the reclaim enum says;
+     *   anything else      -> UNKNOWN below, never a guessed meaning.
+     *
+     * This block is append-only like the rest of the enum: 0..6 keep their
+     * meaning exactly, and consumers map stops by name, never by number. */
+    MR_BAL_EXEC_STOP_UNSUPPORTED = 7,
+    /* Same conditions as the identically named MR_BAL_STOP_* values in
+     * native/balance_reclaim.h, reached through run_on_fd: */
+    MR_BAL_EXEC_STOP_GLOBAL_PSI_ABSOLUTE = 8,  /* psi_some >= the absolute ceiling */
+    MR_BAL_EXEC_STOP_LOCAL_PSI_UNAVAILABLE = 9, /* target's memory.pressure unreadable, fail closed */
+    MR_BAL_EXEC_STOP_ZRAM_COST = 10,            /* zram compr growth passed the cost limit */
+    MR_BAL_EXEC_STOP_SWAP_IO = 11,              /* pswpin+pswpout rate passed the I/O limit */
+    MR_BAL_EXEC_STOP_MEASUREMENT_UNAVAILABLE = 12, /* a counter the run judges itself by went unreadable */
+    MR_BAL_EXEC_STOP_EAGAIN_ASK_UNMET = 13,     /* kernel refused, target counters did not drop */
+    MR_BAL_EXEC_STOP_EAGAIN_PARTIAL_RECLAIMED = 14, /* kernel refused, partial reclaim measured */
+    MR_BAL_EXEC_STOP_EAGAIN_UNVERIFIABLE = 15,  /* kernel refused, counters unreadable: unknown */
+    /* A stop value outside the reclaim vocabulary arrived at the boundary.
+     * Append-only enums make this possible in principle; the honest answer
+     * is a dedicated unknown, never silence and never a guessed meaning. */
+    MR_BAL_EXEC_STOP_UNKNOWN = 16
 };
 
 /* D2-validated guard defaults (docs/D2_RECLAIM_STRATEGY_AND_DATA_MODEL.md
@@ -204,6 +246,12 @@ const char *mr_bal_exec_app_label(const char *scope_name);
  * reaching for it would mean privilege the balanced path does not need. */
 int mr_bal_exec_open_session(const char *session_path);
 int64_t mr_bal_exec_session_probe(int fd, uint32_t expected_uid);
+/* Translate a reclaim-runner stop (MR_BAL_STOP_* in native/balance_reclaim.h)
+ * into this executor's MR_BAL_EXEC_STOP_* vocabulary. Explicit per-value
+ * table — the two enums collide on numbers, so this is never arithmetic.
+ * Unknown reclaim values become MR_BAL_EXEC_STOP_UNKNOWN, never a guess.
+ * Exported so tests can pin every mapping value-by-value. */
+int64_t mr_bal_exec_translate_reclaim_stop(int64_t reclaim_stop);
 int64_t mr_bal_exec_run_on_fd(int fd, const struct mr_bal_run_config *config,
                               struct mr_bal_exec_result *out);
 

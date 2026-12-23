@@ -1,0 +1,1246 @@
+{
+ "order": [
+  "balanced",
+  "balanced",
+  "control",
+  "control",
+  "balanced",
+  "control"
+ ],
+ "arms": [
+  {
+   "arm": "balanced",
+   "reclaim": {
+    "arm": "balanced",
+    "settled_psi_centi": 84,
+    "cold_estimate_bytes": 427778048,
+    "requested_bytes": 427778048,
+    "write_ok": true,
+    "write_seconds": 0.025
+   },
+   "samples": [
+    {
+     "label": "balanced-t0",
+     "t": 1797592165.1208267,
+     "mem_available_kib": 2596100,
+     "anon_pages_kib": 6900888,
+     "cached_kib": 2816968,
+     "machine_inactive_file_kib": 2281608,
+     "machine_active_file_kib": 476880,
+     "scope_inactive_file": 427778048,
+     "scope_file": 536899584,
+     "scope_current": 0,
+     "workingset_refault_file": 19999181687,
+     "psi_some_avg300_centi": 84,
+     "swap_io_totals": [
+      18927731618,
+      19272224271
+     ],
+     "fixture_major_faults": 2,
+     "switch_probe_ns": 37701045,
+     "probe_major_faults": 2
+    },
+    {
+     "label": "balanced-immediate",
+     "t": 1797592195.184823,
+     "mem_available_kib": 2453376,
+     "anon_pages_kib": 6986608,
+     "cached_kib": 2783684,
+     "machine_inactive_file_kib": 1928532,
+     "machine_active_file_kib": 797864,
+     "scope_inactive_file": 105017344,
+     "scope_file": 536358912,
+     "scope_current": 0,
+     "workingset_refault_file": 19999268749,
+     "psi_some_avg300_centi": 87,
+     "swap_io_totals": [
+      18927799738,
+      19272272273
+     ],
+     "fixture_major_faults": 2
+    },
+    {
+     "label": "balanced-t30",
+     "t": 1797592225.210245,
+     "mem_available_kib": 2859400,
+     "anon_pages_kib": 6723344,
+     "cached_kib": 3162648,
+     "machine_inactive_file_kib": 2299920,
+     "machine_active_file_kib": 802656,
+     "scope_inactive_file": 15368192,
+     "scope_file": 428105728,
+     "scope_current": 0,
+     "workingset_refault_file": 19999474050,
+     "psi_some_avg300_centi": 89,
+     "swap_io_totals": [
+      18927905113,
+      19272466685
+     ],
+     "fixture_major_faults": 2
+    },
+    {
+     "label": "balanced-t60",
+     "t": 1797592255.2116792,
+     "mem_available_kib": 2720676,
+     "anon_pages_kib": 6802248,
+     "cached_kib": 2947728,
+     "machine_inactive_file_kib": 2163696,
+     "machine_active_file_kib": 707536,
+     "scope_inactive_file": 192901120,
+     "scope_file": 225918976,
+     "scope_current": 0,
+     "workingset_refault_file": 19999744608,
+     "psi_some_avg300_centi": 123,
+     "swap_io_totals": [
+      18928171744,
+      19272770165
+     ],
+     "fixture_major_faults": 2
+    },
+    {
+     "label": "balanced-t300",
+     "t": 1797592495.6796553,
+     "mem_available_kib": 2617452,
+     "anon_pages_kib": 7027340,
+     "cached_kib": 3192916,
+     "machine_inactive_file_kib": 2639120,
+     "machine_active_file_kib": 492456,
+     "scope_inactive_file": 0,
+     "scope_file": 0,
+     "scope_current": 0,
+     "workingset_refault_file": 20001103794,
+     "psi_some_avg300_centi": 186,
+     "swap_io_totals": [
+      18929195077,
+      19273809515
+     ],
+     "fixture_major_faults": 2,
+     "switch_probe_ns": 437939426,
+     "probe_major_faults": 2
+    }
+   ]
+  },
+  {
+   "arm": "balanced",
+   "reclaim": {
+    "arm": "balanced",
+    "settled_psi_centi": 188,
+    "cold_estimate_bytes": 132337664,
+    "requested_bytes": 132337664,
+    "write_ok": true,
+    "write_seconds": 0.001
+   },
+   "samples": [
+    {
+     "label": "balanced-t0",
+     "t": 1797592499.7669044,
+     "mem_available_kib": 2417480,
+     "anon_pages_kib": 7165100,
+     "cached_kib": 2593272,
+     "machine_inactive_file_kib": 2172084,
+     "machine_active_file_kib": 362128,
+     "scope_inactive_file": 527548416,
+     "scope_file": 536875008,
+     "scope_current": 0,
+     "workingset_refault_file": 20001123538,
+     "psi_some_avg300_centi": 188,
+     "swap_io_totals": [
+      18929205205,
+      19273856849
+     ],
+     "fixture_major_faults": 1,
+     "switch_probe_ns": 32221468,
+     "probe_major_faults": 1
+    },
+    {
+     "label": "balanced-immediate",
+     "t": 1797592529.801526,
+     "mem_available_kib": 1897148,
+     "anon_pages_kib": 7602876,
+     "cached_kib": 2076500,
+     "machine_inactive_file_kib": 1743184,
+     "machine_active_file_kib": 277724,
+     "scope_inactive_file": 140431360,
+     "scope_file": 141434880,
+     "scope_current": 0,
+     "workingset_refault_file": 20001314501,
+     "psi_some_avg300_centi": 199,
+     "swap_io_totals": [
+      18929362235,
+      19274055094
+     ],
+     "fixture_major_faults": 1
+    },
+    {
+     "label": "balanced-t30",
+     "t": 1797592559.808594,
+     "mem_available_kib": 2336508,
+     "anon_pages_kib": 7178380,
+     "cached_kib": 2556680,
+     "machine_inactive_file_kib": 2107880,
+     "machine_active_file_kib": 392916,
+     "scope_inactive_file": 99004416,
+     "scope_file": 100007936,
+     "scope_current": 0,
+     "workingset_refault_file": 20001633101,
+     "psi_some_avg300_centi": 234,
+     "swap_io_totals": [
+      18929552183,
+      19274340345
+     ],
+     "fixture_major_faults": 1
+    },
+    {
+     "label": "balanced-t60",
+     "t": 1797592589.8379622,
+     "mem_available_kib": 2380428,
+     "anon_pages_kib": 7015388,
+     "cached_kib": 2764632,
+     "machine_inactive_file_kib": 2315640,
+     "machine_active_file_kib": 382956,
+     "scope_inactive_file": 11661312,
+     "scope_file": 12664832,
+     "scope_current": 0,
+     "workingset_refault_file": 20001782544,
+     "psi_some_avg300_centi": 222,
+     "swap_io_totals": [
+      18929665596,
+      19274495232
+     ],
+     "fixture_major_faults": 1
+    },
+    {
+     "label": "balanced-t300",
+     "t": 1797592830.2643945,
+     "mem_available_kib": 3132264,
+     "anon_pages_kib": 6558880,
+     "cached_kib": 3527824,
+     "machine_inactive_file_kib": 2853420,
+     "machine_active_file_kib": 616628,
+     "scope_inactive_file": 0,
+     "scope_file": 0,
+     "scope_current": 0,
+     "workingset_refault_file": 20002353264,
+     "psi_some_avg300_centi": 123,
+     "swap_io_totals": [
+      18930014615,
+      19274965283
+     ],
+     "fixture_major_faults": 1,
+     "switch_probe_ns": 422023879,
+     "probe_major_faults": 1
+    }
+   ]
+  },
+  {
+   "arm": "control",
+   "reclaim": {
+    "arm": "control",
+    "settled_psi_centi": 141
+   },
+   "samples": [
+    {
+     "label": "control-t0",
+     "t": 1797592834.5121617,
+     "mem_available_kib": 2922228,
+     "anon_pages_kib": 6530876,
+     "cached_kib": 2770004,
+     "machine_inactive_file_kib": 2197368,
+     "machine_active_file_kib": 514324,
+     "scope_inactive_file": 490684416,
+     "scope_file": 536879104,
+     "scope_current": 0,
+     "workingset_refault_file": 20002370072,
+     "psi_some_avg300_centi": 141,
+     "swap_io_totals": [
+      18930029228,
+      19274985389
+     ],
+     "fixture_major_faults": 1,
+     "switch_probe_ns": 40640347,
+     "probe_major_faults": 1
+    },
+    {
+     "label": "control-immediate",
+     "t": 1797592864.5566528,
+     "mem_available_kib": 2328256,
+     "anon_pages_kib": 7035592,
+     "cached_kib": 2192484,
+     "machine_inactive_file_kib": 1772028,
+     "machine_active_file_kib": 364336,
+     "scope_inactive_file": 251772928,
+     "scope_file": 276213760,
+     "scope_current": 0,
+     "workingset_refault_file": 20002554326,
+     "psi_some_avg300_centi": 134,
+     "swap_io_totals": [
+      18930251366,
+      19275090292
+     ],
+     "fixture_major_faults": 1
+    },
+    {
+     "label": "control-t30",
+     "t": 1797592894.5659485,
+     "mem_available_kib": 2290696,
+     "anon_pages_kib": 7074684,
+     "cached_kib": 2502876,
+     "machine_inactive_file_kib": 2042652,
+     "machine_active_file_kib": 403524,
+     "scope_inactive_file": 238804992,
+     "scope_file": 263245824,
+     "scope_current": 0,
+     "workingset_refault_file": 20002647964,
+     "psi_some_avg300_centi": 123,
+     "swap_io_totals": [
+      18930311490,
+      19275137679
+     ],
+     "fixture_major_faults": 1
+    },
+    {
+     "label": "control-t60",
+     "t": 1797592924.5737703,
+     "mem_available_kib": 2358328,
+     "anon_pages_kib": 7042524,
+     "cached_kib": 2657500,
+     "machine_inactive_file_kib": 2198064,
+     "machine_active_file_kib": 399812,
+     "scope_inactive_file": 222466048,
+     "scope_file": 246906880,
+     "scope_current": 0,
+     "workingset_refault_file": 20002718888,
+     "psi_some_avg300_centi": 111,
+     "swap_io_totals": [
+      18930353077,
+      19275192016
+     ],
+     "fixture_major_faults": 1
+    },
+    {
+     "label": "control-t300",
+     "t": 1797593165.0770197,
+     "mem_available_kib": 3223968,
+     "anon_pages_kib": 6371376,
+     "cached_kib": 3131548,
+     "machine_inactive_file_kib": 2583704,
+     "machine_active_file_kib": 471148,
+     "scope_inactive_file": 0,
+     "scope_file": 0,
+     "scope_current": 0,
+     "workingset_refault_file": 20003430565,
+     "psi_some_avg300_centi": 94,
+     "swap_io_totals": [
+      18930647770,
+      19275680857
+     ],
+     "fixture_major_faults": 1,
+     "switch_probe_ns": 492812969,
+     "probe_major_faults": 1
+    }
+   ]
+  },
+  {
+   "arm": "control",
+   "reclaim": {
+    "arm": "control",
+    "settled_psi_centi": 98
+   },
+   "samples": [
+    {
+     "label": "control-t0",
+     "t": 1797593169.2528672,
+     "mem_available_kib": 2862884,
+     "anon_pages_kib": 6344288,
+     "cached_kib": 2729168,
+     "machine_inactive_file_kib": 2045348,
+     "machine_active_file_kib": 607248,
+     "scope_inactive_file": 387444736,
+     "scope_file": 537133056,
+     "scope_current": 0,
+     "workingset_refault_file": 20003448465,
+     "psi_some_avg300_centi": 98,
+     "swap_io_totals": [
+      18930650802,
+      19275697351
+     ],
+     "fixture_major_faults": 3,
+     "switch_probe_ns": 39306697,
+     "probe_major_faults": 3
+    },
+    {
+     "label": "control-immediate",
+     "t": 1797593199.2936091,
+     "mem_available_kib": 2903748,
+     "anon_pages_kib": 6319776,
+     "cached_kib": 2847532,
+     "machine_inactive_file_kib": 2387400,
+     "machine_active_file_kib": 389508,
+     "scope_inactive_file": 418930688,
+     "scope_file": 537116672,
+     "scope_current": 0,
+     "workingset_refault_file": 20003613283,
+     "psi_some_avg300_centi": 104,
+     "swap_io_totals": [
+      18930726300,
+      19275797678
+     ],
+     "fixture_major_faults": 3
+    },
+    {
+     "label": "control-t30",
+     "t": 1797593229.295117,
+     "mem_available_kib": 2902696,
+     "anon_pages_kib": 6547200,
+     "cached_kib": 3204192,
+     "machine_inactive_file_kib": 2636932,
+     "machine_active_file_kib": 498832,
+     "scope_inactive_file": 278761472,
+     "scope_file": 396947456,
+     "scope_current": 0,
+     "workingset_refault_file": 20003726375,
+     "psi_some_avg300_centi": 95,
+     "swap_io_totals": [
+      18930800996,
+      19275826570
+     ],
+     "fixture_major_faults": 3
+    },
+    {
+     "label": "control-t60",
+     "t": 1797593259.2962906,
+     "mem_available_kib": 2849072,
+     "anon_pages_kib": 6541736,
+     "cached_kib": 2656100,
+     "machine_inactive_file_kib": 2186104,
+     "machine_active_file_kib": 393892,
+     "scope_inactive_file": 72134656,
+     "scope_file": 72134656,
+     "scope_current": 0,
+     "workingset_refault_file": 20003884588,
+     "psi_some_avg300_centi": 98,
+     "swap_io_totals": [
+      18930864736,
+      19275897240
+     ],
+     "fixture_major_faults": 3
+    },
+    {
+     "label": "control-t300",
+     "t": 1797593499.863232,
+     "mem_available_kib": 3030288,
+     "anon_pages_kib": 6607596,
+     "cached_kib": 3414928,
+     "machine_inactive_file_kib": 2870612,
+     "machine_active_file_kib": 487332,
+     "scope_inactive_file": 0,
+     "scope_file": 0,
+     "scope_current": 0,
+     "workingset_refault_file": 20004778449,
+     "psi_some_avg300_centi": 124,
+     "swap_io_totals": [
+      18931376658,
+      19276495859
+     ],
+     "fixture_major_faults": 3,
+     "switch_probe_ns": 534630057,
+     "probe_major_faults": 3
+    }
+   ]
+  },
+  {
+   "arm": "balanced",
+   "reclaim": {
+    "arm": "balanced",
+    "settled_psi_centi": 128,
+    "cold_estimate_bytes": 464072704,
+    "requested_bytes": 464072704,
+    "write_ok": true,
+    "write_seconds": 0.001
+   },
+   "samples": [
+    {
+     "label": "balanced-t0",
+     "t": 1797593504.1257825,
+     "mem_available_kib": 3006828,
+     "anon_pages_kib": 6460068,
+     "cached_kib": 3178012,
+     "machine_inactive_file_kib": 2561896,
+     "machine_active_file_kib": 559380,
+     "scope_inactive_file": 464072704,
+     "scope_file": 537481216,
+     "scope_current": 0,
+     "workingset_refault_file": 20004801863,
+     "psi_some_avg300_centi": 128,
+     "swap_io_totals": [
+      18931379396,
+      19276534410
+     ],
+     "fixture_major_faults": 6,
+     "switch_probe_ns": 37077466,
+     "probe_major_faults": 6
+    },
+    {
+     "label": "balanced-immediate",
+     "t": 1797593534.1651876,
+     "mem_available_kib": 2973656,
+     "anon_pages_kib": 6616428,
+     "cached_kib": 3220836,
+     "machine_inactive_file_kib": 2587576,
+     "machine_active_file_kib": 576816,
+     "scope_inactive_file": 463335424,
+     "scope_file": 536743936,
+     "scope_current": 0,
+     "workingset_refault_file": 20004866675,
+     "psi_some_avg300_centi": 127,
+     "swap_io_totals": [
+      18931440473,
+      19276557575
+     ],
+     "fixture_major_faults": 6
+    },
+    {
+     "label": "balanced-t30",
+     "t": 1797593564.1658614,
+     "mem_available_kib": 3075864,
+     "anon_pages_kib": 6539060,
+     "cached_kib": 3371600,
+     "machine_inactive_file_kib": 2877820,
+     "machine_active_file_kib": 433980,
+     "scope_inactive_file": 520237056,
+     "scope_file": 529281024,
+     "scope_current": 0,
+     "workingset_refault_file": 20005015538,
+     "psi_some_avg300_centi": 121,
+     "swap_io_totals": [
+      18931477484,
+      19276596375
+     ],
+     "fixture_major_faults": 6
+    },
+    {
+     "label": "balanced-t60",
+     "t": 1797593594.167981,
+     "mem_available_kib": 3172808,
+     "anon_pages_kib": 6402700,
+     "cached_kib": 3247108,
+     "machine_inactive_file_kib": 2720452,
+     "machine_active_file_kib": 466512,
+     "scope_inactive_file": 520237056,
+     "scope_file": 529281024,
+     "scope_current": 0,
+     "workingset_refault_file": 20005058873,
+     "psi_some_avg300_centi": 110,
+     "swap_io_totals": [
+      18931485728,
+      19276612692
+     ],
+     "fixture_major_faults": 6
+    },
+    {
+     "label": "balanced-t300",
+     "t": 1797593834.6830559,
+     "mem_available_kib": 2994648,
+     "anon_pages_kib": 6688856,
+     "cached_kib": 3311748,
+     "machine_inactive_file_kib": 2871948,
+     "machine_active_file_kib": 380168,
+     "scope_inactive_file": 0,
+     "scope_file": 2019328,
+     "scope_current": 0,
+     "workingset_refault_file": 20005518537,
+     "psi_some_avg300_centi": 52,
+     "swap_io_totals": [
+      18931694349,
+      19276760741
+     ],
+     "fixture_major_faults": 6,
+     "switch_probe_ns": 501145112,
+     "probe_major_faults": 6
+    }
+   ]
+  },
+  {
+   "arm": "control",
+   "reclaim": {
+    "arm": "control",
+    "settled_psi_centi": 56
+   },
+   "samples": [
+    {
+     "label": "control-t0",
+     "t": 1797593838.5276024,
+     "mem_available_kib": 2658796,
+     "anon_pages_kib": 6573784,
+     "cached_kib": 2614156,
+     "machine_inactive_file_kib": 2133656,
+     "machine_active_file_kib": 418212,
+     "scope_inactive_file": 479330304,
+     "scope_file": 538173440,
+     "scope_current": 0,
+     "workingset_refault_file": 20005540182,
+     "psi_some_avg300_centi": 56,
+     "swap_io_totals": [
+      18931697411,
+      19276792035
+     ],
+     "fixture_major_faults": 6,
+     "switch_probe_ns": 47934314,
+     "probe_major_faults": 6
+    },
+    {
+     "label": "control-immediate",
+     "t": 1797593868.5777912,
+     "mem_available_kib": 2888676,
+     "anon_pages_kib": 6625400,
+     "cached_kib": 3037400,
+     "machine_inactive_file_kib": 2544432,
+     "machine_active_file_kib": 431712,
+     "scope_inactive_file": 479330304,
+     "scope_file": 538173440,
+     "scope_current": 0,
+     "workingset_refault_file": 20005613697,
+     "psi_some_avg300_centi": 51,
+     "swap_io_totals": [
+      18931715314,
+      19276792498
+     ],
+     "fixture_major_faults": 6
+    },
+    {
+     "label": "control-t30",
+     "t": 1797593898.5786004,
+     "mem_available_kib": 2856352,
+     "anon_pages_kib": 6650808,
+     "cached_kib": 3046744,
+     "machine_inactive_file_kib": 2550260,
+     "machine_active_file_kib": 433940,
+     "scope_inactive_file": 479330304,
+     "scope_file": 538173440,
+     "scope_current": 0,
+     "workingset_refault_file": 20005682070,
+     "psi_some_avg300_centi": 46,
+     "swap_io_totals": [
+      18931725912,
+      19276796906
+     ],
+     "fixture_major_faults": 6
+    },
+    {
+     "label": "control-t60",
+     "t": 1797593928.5801733,
+     "mem_available_kib": 2924800,
+     "anon_pages_kib": 6644644,
+     "cached_kib": 3092092,
+     "machine_inactive_file_kib": 2560284,
+     "machine_active_file_kib": 471316,
+     "scope_inactive_file": 508440576,
+     "scope_file": 537276416,
+     "scope_current": 0,
+     "workingset_refault_file": 20005771590,
+     "psi_some_avg300_centi": 46,
+     "swap_io_totals": [
+      18931750388,
+      19276833685
+     ],
+     "fixture_major_faults": 6
+    },
+    {
+     "label": "control-t300",
+     "t": 1797594169.0668318,
+     "mem_available_kib": 3193408,
+     "anon_pages_kib": 6274320,
+     "cached_kib": 3250888,
+     "machine_inactive_file_kib": 2762092,
+     "machine_active_file_kib": 412564,
+     "scope_inactive_file": 59015168,
+     "scope_file": 98992128,
+     "scope_current": 0,
+     "workingset_refault_file": 20006375248,
+     "psi_some_avg300_centi": 56,
+     "swap_io_totals": [
+      18931981641,
+      19277143701
+     ],
+     "fixture_major_faults": 6,
+     "switch_probe_ns": 448714169,
+     "probe_major_faults": 6
+    }
+   ]
+  }
+ ],
+ "config": {
+  "mib": 512,
+  "psi_gate_centi": 1000
+ },
+ "pairing": {
+  "controls": 3,
+  "balanced": 3,
+  "paired": 3
+ },
+ "deltas_balanced_minus_control": {
+  "immediate": {
+   "mem_available_kib": {
+    "per_pair": [
+     125120,
+     -1006600,
+     84980
+    ],
+    "mean": -265500,
+    "ci95": [
+     -1006600,
+     125120
+    ]
+   },
+   "anon_pages_kib": {
+    "per_pair": [
+     -48984,
+     1283100,
+     -8972
+    ],
+    "mean": 408381.3333333333,
+    "ci95": [
+     -48984,
+     1283100
+    ]
+   },
+   "cached_kib": {
+    "per_pair": [
+     591200,
+     -771032,
+     183436
+    ],
+    "mean": 1201.3333333333333,
+    "ci95": [
+     -771032,
+     591200
+    ]
+   },
+   "machine_inactive_file_kib": {
+    "per_pair": [
+     156504,
+     -644216,
+     43144
+    ],
+    "mean": -148189.33333333334,
+    "ci95": [
+     -644216,
+     156504
+    ]
+   },
+   "scope_inactive_file": {
+    "per_pair": [
+     -146755584,
+     -278499328,
+     -15994880
+    ],
+    "mean": -147083264,
+    "ci95": [
+     -278499328,
+     -15994880
+    ]
+   },
+   "scope_file": {
+    "per_pair": [
+     260145152,
+     -395681792,
+     -1429504
+    ],
+    "mean": -45655381.333333336,
+    "ci95": [
+     -395681792,
+     260145152
+    ]
+   },
+   "workingset_refault_file": {
+    "per_pair": [
+     -3285577,
+     -2298782,
+     -747022
+    ],
+    "mean": -2110460.3333333335,
+    "ci95": [
+     -3285577,
+     -747022
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     -47,
+     95,
+     76
+    ],
+    "mean": 41.333333333333336,
+    "ci95": [
+     -47,
+     95
+    ]
+   },
+   "swap_io_totals": {
+    "per_pair": [
+     [
+      -2451628,
+      -2818019
+     ],
+     [
+      -1364065,
+      -1742584
+     ],
+     [
+      -274841,
+      -234923
+     ]
+    ],
+    "mean": -1598508.6666666667,
+    "ci95": [
+     -2818019,
+     -234923
+    ]
+   },
+   "fixture_major_faults": {
+    "per_pair": [
+     1,
+     -2,
+     0
+    ],
+    "mean": -0.3333333333333333,
+    "ci95": [
+     -2,
+     1
+    ]
+   },
+   "switch_probe_ns": {
+    "per_pair": [
+     0,
+     0,
+     0
+    ],
+    "mean": null,
+    "ci95": null
+   }
+  },
+  "t30": {
+   "mem_available_kib": {
+    "per_pair": [
+     568704,
+     -566188,
+     219512
+    ],
+    "mean": 74009.33333333333,
+    "ci95": [
+     -566188,
+     568704
+    ]
+   },
+   "anon_pages_kib": {
+    "per_pair": [
+     -351340,
+     631180,
+     -111748
+    ],
+    "mean": 56030.666666666664,
+    "ci95": [
+     -351340,
+     631180
+    ]
+   },
+   "cached_kib": {
+    "per_pair": [
+     659772,
+     -647512,
+     324856
+    ],
+    "mean": 112372,
+    "ci95": [
+     -647512,
+     659772
+    ]
+   },
+   "machine_inactive_file_kib": {
+    "per_pair": [
+     257268,
+     -529052,
+     327560
+    ],
+    "mean": 18592,
+    "ci95": [
+     -529052,
+     327560
+    ]
+   },
+   "scope_inactive_file": {
+    "per_pair": [
+     -223436800,
+     -179757056,
+     40906752
+    ],
+    "mean": -120762368,
+    "ci95": [
+     -223436800,
+     40906752
+    ]
+   },
+   "scope_file": {
+    "per_pair": [
+     164859904,
+     -296939520,
+     -8892416
+    ],
+    "mean": -46990677.333333336,
+    "ci95": [
+     -296939520,
+     164859904
+    ]
+   },
+   "workingset_refault_file": {
+    "per_pair": [
+     -3173914,
+     -2093274,
+     -666532
+    ],
+    "mean": -1977906.6666666667,
+    "ci95": [
+     -3173914,
+     -666532
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     -34,
+     139,
+     75
+    ],
+    "mean": 60,
+    "ci95": [
+     -34,
+     139
+    ]
+   },
+   "swap_io_totals": {
+    "per_pair": [
+     [
+      -2406377,
+      -2670994
+     ],
+     [
+      -1248813,
+      -1486225
+     ],
+     [
+      -248428,
+      -200531
+     ]
+    ],
+    "mean": -1452583.3333333333,
+    "ci95": [
+     -2670994,
+     -200531
+    ]
+   },
+   "fixture_major_faults": {
+    "per_pair": [
+     1,
+     -2,
+     0
+    ],
+    "mean": -0.3333333333333333,
+    "ci95": [
+     -2,
+     1
+    ]
+   },
+   "switch_probe_ns": {
+    "per_pair": [
+     0,
+     0,
+     0
+    ],
+    "mean": null,
+    "ci95": null
+   }
+  },
+  "t60": {
+   "mem_available_kib": {
+    "per_pair": [
+     362348,
+     -468644,
+     248008
+    ],
+    "mean": 47237.333333333336,
+    "ci95": [
+     -468644,
+     362348
+    ]
+   },
+   "anon_pages_kib": {
+    "per_pair": [
+     -240276,
+     473652,
+     -241944
+    ],
+    "mean": -2856,
+    "ci95": [
+     -241944,
+     473652
+    ]
+   },
+   "cached_kib": {
+    "per_pair": [
+     290228,
+     108532,
+     155016
+    ],
+    "mean": 184592,
+    "ci95": [
+     108532,
+     290228
+    ]
+   },
+   "machine_inactive_file_kib": {
+    "per_pair": [
+     -34368,
+     129536,
+     160168
+    ],
+    "mean": 85112,
+    "ci95": [
+     -34368,
+     160168
+    ]
+   },
+   "scope_inactive_file": {
+    "per_pair": [
+     -29564928,
+     -60473344,
+     11796480
+    ],
+    "mean": -26080597.333333332,
+    "ci95": [
+     -60473344,
+     11796480
+    ]
+   },
+   "scope_file": {
+    "per_pair": [
+     -20987904,
+     -59469824,
+     -7995392
+    ],
+    "mean": -29484373.333333332,
+    "ci95": [
+     -59469824,
+     -7995392
+    ]
+   },
+   "workingset_refault_file": {
+    "per_pair": [
+     -2974280,
+     -2102044,
+     -712717
+    ],
+    "mean": -1929680.3333333333,
+    "ci95": [
+     -2974280,
+     -712717
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     12,
+     124,
+     64
+    ],
+    "mean": 66.66666666666667,
+    "ci95": [
+     12,
+     124
+    ]
+   },
+   "swap_io_totals": {
+    "per_pair": [
+     [
+      -2181333,
+      -2421851
+     ],
+     [
+      -1199140,
+      -1402008
+     ],
+     [
+      -264660,
+      -220993
+     ]
+    ],
+    "mean": -1348284,
+    "ci95": [
+     -2421851,
+     -220993
+    ]
+   },
+   "fixture_major_faults": {
+    "per_pair": [
+     1,
+     -2,
+     0
+    ],
+    "mean": -0.3333333333333333,
+    "ci95": [
+     -2,
+     1
+    ]
+   },
+   "switch_probe_ns": {
+    "per_pair": [
+     0,
+     0,
+     0
+    ],
+    "mean": null,
+    "ci95": null
+   }
+  },
+  "t300": {
+   "mem_available_kib": {
+    "per_pair": [
+     -606516,
+     101976,
+     -198760
+    ],
+    "mean": -234433.33333333334,
+    "ci95": [
+     -606516,
+     101976
+    ]
+   },
+   "anon_pages_kib": {
+    "per_pair": [
+     655964,
+     -48716,
+     414536
+    ],
+    "mean": 340594.6666666667,
+    "ci95": [
+     -48716,
+     655964
+    ]
+   },
+   "cached_kib": {
+    "per_pair": [
+     61368,
+     112896,
+     60860
+    ],
+    "mean": 78374.66666666667,
+    "ci95": [
+     60860,
+     112896
+    ]
+   },
+   "machine_inactive_file_kib": {
+    "per_pair": [
+     55416,
+     -17192,
+     109856
+    ],
+    "mean": 49360,
+    "ci95": [
+     -17192,
+     109856
+    ]
+   },
+   "scope_inactive_file": {
+    "per_pair": [
+     0,
+     0,
+     -59015168
+    ],
+    "mean": -19671722.666666668,
+    "ci95": [
+     -59015168,
+     0
+    ]
+   },
+   "scope_file": {
+    "per_pair": [
+     0,
+     0,
+     -96972800
+    ],
+    "mean": -32324266.666666668,
+    "ci95": [
+     -96972800,
+     0
+    ]
+   },
+   "workingset_refault_file": {
+    "per_pair": [
+     -2326771,
+     -2425185,
+     -856711
+    ],
+    "mean": -1869555.6666666667,
+    "ci95": [
+     -2425185,
+     -856711
+    ]
+   },
+   "psi_some_avg300_centi": {
+    "per_pair": [
+     92,
+     -1,
+     -4
+    ],
+    "mean": 29,
+    "ci95": [
+     -4,
+     92
+    ]
+   },
+   "swap_io_totals": {
+    "per_pair": [
+     [
+      -1452693,
+      -1871342
+     ],
+     [
+      -1362043,
+      -1530576
+     ],
+     [
+      -287292,
+      -382960
+     ]
+    ],
+    "mean": -1261626,
+    "ci95": [
+     -1871342,
+     -382960
+    ]
+   },
+   "fixture_major_faults": {
+    "per_pair": [
+     1,
+     -2,
+     0
+    ],
+    "mean": -0.3333333333333333,
+    "ci95": [
+     -2,
+     1
+    ]
+   },
+   "switch_probe_ns": {
+    "per_pair": [
+     -54873543,
+     -112606178,
+     52430943
+    ],
+    "mean": -38349592.666666664,
+    "ci95": [
+     -112606178,
+     52430943
+    ]
+   }
+  }
+ }
+}
