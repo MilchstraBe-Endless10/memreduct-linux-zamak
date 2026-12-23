@@ -1,0 +1,492 @@
+# R7 smart-reclaim planner: the pure decision core (Agent B).
+#
+# Contract: docs/R7-SHARED-CONTRACT.md §2. Inputs are snapshot SUMMARIES the
+# caller fills from the diagnostics layer (contract §1) and hands in as plain
+# values; this module imports nothing from diagnostics and touches nothing
+# alive: no file, no clock, no cgroup. Every output is a function of the
+# arguments, which is what makes every branch testable from a fixture.
+#
+# The one rule the whole module is organised around (contract §2):
+#   PREDICTION AND MEASUREMENT ARE SEPARATE.
+# predicted_accept_bytes / predicted_refault_pages are estimates computed
+# from the snapshot and the config BEFORE anything runs. They are never
+# backfilled from a run's accepted bytes or refault counters — those live in
+# the executor's result (native/balance_exec.h), which has no path back here.
+# A Plan carries no "actual_*" field at all, so the mistake is unrepresentable.
+#
+# Target selection (contract §2.1), one exclusion per reason, every decision
+# line written into rationale[] so the GUI can show WHY:
+#   prefer: high inactive_file, low refault risk, confirmed identity;
+#   exclude: fast-growing working set (delta_60s), active_file dominated,
+#            unconfirmed identity, unreadable telemetry.
+
+# List-field sizes are unbounded ([T] grows); the caps below bound only what
+# the planner itself emits, so a caller passing 100 scopes still gets 100
+# exclusion lines, not a truncated table.
+pub const STRATEGY_NONE: string = "none"
+pub const STRATEGY_FILE_FIRST_SCOPED: string = "file_first_scoped"
+
+# The whole machine, as the diagnostics layer measured it (contract §1.1).
+# Byte fields are KiB where the source is /proc/meminfo, pages-derived rates
+# are KiB/s; -1 means "not measured" and is NEVER merged into 0.
+pub struct SysSummary:
+    timestamp_unix: i64
+    memtotal_kib: i64
+    memavailable_kib: i64
+    anon_kib: i64
+    cached_file_kib: i64
+    shmem_kib: i64
+    active_file_kib: i64
+    inactive_file_kib: i64
+    active_anon_kib: i64
+    inactive_anon_kib: i64
+    slab_kib: i64
+    sreclaimable_kib: i64
+    page_tables_kib: i64
+    kernel_stack_kib: i64
+    psi_some_avg10_centi: i64
+    psi_full_avg10_centi: i64
+    zram_used_orig_kib: i64
+    zram_used_compr_kib: i64
+    swap_total_kib: i64
+    swap_used_kib: i64
+    pgactivate_kib_per_s: i64
+    pgrefault_kib_per_s: i64
+
+# One user scope, as the diagnostics layer measured it (contract §1.2).
+# -1 = unknown, including every delta the sampling window could not produce.
+pub struct ScopeSummary:
+    scope_path: string
+    app_name: string
+    memory_current_bytes: i64
+    anon_bytes: i64
+    file_bytes: i64
+    inactive_file_bytes: i64
+    active_file_bytes: i64
+    sock_bytes: i64
+    slab_bytes: i64
+    zram_cost_bytes: i64
+    psi_some_avg10_centi: i64
+    delta_10s_bytes: i64
+    delta_60s_bytes: i64
+    delta_300s_bytes: i64
+
+# Calibration knobs. The defaults are placeholders chosen so a healthy
+# machine plans nothing; measured calibration is expected to move them.
+pub struct Config:
+    round_budget_bytes: i64
+    # 0 = dynamic: the executor derives the real batch_start from a probe
+    # batch at batch_min (native mr_pol_batch_start_probe table); the plan
+    # passes the 0 through and says so in its rationale.
+    batch_start_bytes: i64
+    batch_min_bytes: i64
+    max_batches: i64
+    # Share of a scope's inactive_file one round may ask about (centi-%).
+    cold_fraction_centi: i64
+    # A scope whose working set grew more than this over the last 60 s is
+    # growing too fast to hand its "cold" pages out (contract §2.1).
+    delta60_growth_limit_bytes: i64
+    # Do not plan a round at/above this machine-wide PSI some-rate (centi-%).
+    # 0 disables the ceiling check.
+    psi_stop_centi: i64
+    # At/above this share of MemAvailable the machine is not scarce enough
+    # for a clean to be worth its churn (centi-% of total). 0 disables.
+    plenty_available_centi: i64
+    # Basis of the accept PREDICTION (centi-%): what share of the round
+    # budget the kernel is expected to take. Never a promise; the executor
+    # reports what actually landed, and the two are never merged.
+    assumed_accept_centi: i64
+
+pub fn config_default() -> Config:
+    let mib = 1024 * 1024
+    Config(
+        round_budget_bytes: 256 * mib,
+        batch_start_bytes: 0,
+        batch_min_bytes: 8 * mib,
+        max_batches: 8,
+        cold_fraction_centi: 2500,
+        delta60_growth_limit_bytes: 32 * mib,
+        psi_stop_centi: 1500,
+        plenty_available_centi: 4000,
+        assumed_accept_centi: 8000,
+    )
+
+# One scope the plan names, with its share of the round and the refault
+# risk estimate the planner could justify from the snapshot (the scope's own
+# PSI some-rate, capped at 10000 centi; -1 when that reading is unknown —
+# unknown risk is a real answer, never a green light).
+pub struct ScopeBudget:
+    scope_path: string
+    app_name: string
+    budget_bytes: i64
+    est_refault_risk: i64
+
+# The plan (contract §2): pure data, zero side effects.
+pub struct Plan:
+    worth_cleaning: bool
+    strategy: string
+    round_budget_bytes: i64
+    batch_start_bytes: i64
+    batch_min_bytes: i64
+    max_batches: i64
+    predicted_accept_bytes: i64
+    predicted_refault_pages: i64
+    rationale: [string]
+    targets: [ScopeBudget]
+
+fn known(v: i64) -> bool:
+    v >= 0
+
+# Percent-of with centi precision, overflow-conscious for i64 budgets.
+fn percent_of(total: i64, centi: i64) -> i64:
+    if total <= 0 or centi <= 0: return 0
+    (total // 10000) * centi + ((total % 10000) * centi) // 10000
+
+# The fields a target needs, copied out of the snapshot so the plan owns
+# its own data and nothing in it can alias the caller's list.
+struct Candidate:
+    scope_path: string
+    app_name: string
+    inactive_file_bytes: i64
+    psi_some_avg10_centi: i64
+
+# Why one scope is NOT a target (contract §2.1 exclusions). Returns "" when
+# the scope is eligible. Order is fixed and documented: identity before
+# telemetry before behaviour, so a caller reading the rationale sees the
+# most fundamental reason first.
+fn scope_exclusion(s: &ScopeSummary, cfg: &Config) -> string:
+    # Identity first: a scope whose application cannot be named is one the
+    # user cannot recognise in the report, whatever its counters say.
+    if len(s.app_name) == 0 or len(s.scope_path) == 0:
+        return "identity_unconfirmed"
+    if not known(s.inactive_file_bytes) or not known(s.active_file_bytes) or not known(s.file_bytes) or not known(s.anon_bytes):
+        return "telemetry_missing"
+    if s.inactive_file_bytes == 0:
+        return "no_cold_pages"
+    # Fast-growing working set: the pages look cold now but were demanded
+    # seconds ago; dropping them is how a clean button becomes a refault
+    # generator (contract §2.1: delta_60s over the threshold excludes).
+    if known(s.delta_60s_bytes) and s.delta_60s_bytes > cfg.delta60_growth_limit_bytes:
+        return "workset_growing_fast"
+    # Active-dominated: inactive must reach 1/8 of active, or this is a
+    # scope in active use (same shape as the C policy's cold-page rule).
+    if s.active_file_bytes > 0 and s.inactive_file_bytes * 8 < s.active_file_bytes:
+        return "active_dominated"
+    ""
+
+# Refault risk from what the snapshot actually measured: the scope's own
+# PSI some-rate IS the stall evidence, mapped 1:1 onto the centi scale and
+# capped. Unknown stays unknown (-1).
+fn est_refault_risk(psi_centi: i64) -> i64:
+    if not known(psi_centi): return -1
+    if psi_centi > 10000: return 10000
+    psi_centi
+
+# A refusal plan: nothing to do, everything the caller needs to say why.
+# Built at each return site so the rationale moves out once, here.
+fn refuse(r: [string], targets: [ScopeBudget]) -> Plan:
+    Plan(
+        worth_cleaning: false,
+        strategy: STRATEGY_NONE,
+        round_budget_bytes: 0,
+        batch_start_bytes: 0,
+        batch_min_bytes: 0,
+        max_batches: 0,
+        predicted_accept_bytes: 0,
+        predicted_refault_pages: -1,
+        rationale: r,
+        targets: targets,
+    )
+
+# The one planner entry point (contract §2: plan(snapshot, scopes, config)).
+pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
+    let mut r: [string] = []
+    let mut targets: [ScopeBudget] = []
+
+    if cfg.round_budget_bytes <= 0 or cfg.batch_min_bytes <= 0 or cfg.max_batches <= 0:
+        r.push("not worth: config_invalid (budget, batch_min and max_batches must be positive)")
+        return refuse(r, targets)
+    if not known(sys.memtotal_kib) or sys.memtotal_kib <= 0 or not known(sys.memavailable_kib):
+        r.push("not worth: telemetry_missing (meminfo unreadable)")
+        return refuse(r, targets)
+
+    # Plenty-available gate: a machine this far from scarcity does not need
+    # its caches cleared, and clearing them would only cost refaults.
+    if cfg.plenty_available_centi > 0:
+        let plenty = percent_of(sys.memtotal_kib * 1024, cfg.plenty_available_centi)
+        if sys.memavailable_kib * 1024 >= plenty:
+            r.push("not worth: plenty_available (MemAvailable above the configured share)")
+            return refuse(r, targets)
+
+    # Pressure ceiling: at/above this some-rate the pressure itself is the
+    # problem and a clean would add to it. Only down, never up.
+    if cfg.psi_stop_centi > 0 and known(sys.psi_some_avg10_centi) and sys.psi_some_avg10_centi >= cfg.psi_stop_centi:
+        r.push("not worth: pressure_baseline (machine PSI at/above the ceiling)")
+        return refuse(r, targets)
+
+    # Target selection. Exclusions are recorded per scope so the GUI can
+    # show why an app was left out; ranking is inactive_file descending.
+    let mut eligible: [Candidate] = []
+    for s in scopes:
+        let why = scope_exclusion(&s, cfg)
+        if len(why) > 0:
+            r.push(f"exclude {s.app_name}: {why}")
+            continue
+        eligible.push(Candidate(
+            scope_path: s.scope_path,
+            app_name: s.app_name,
+            inactive_file_bytes: s.inactive_file_bytes,
+            psi_some_avg10_centi: s.psi_some_avg10_centi,
+        ))
+    eligible.sort_by(fn(a, b): a.inactive_file_bytes > b.inactive_file_bytes)
+
+    # The round budget is what the config allows, capped by the cold
+    # material that actually exists across the eligible scopes.
+    let mut cold_total: i64 = 0
+    for c in eligible:
+        cold_total += c.inactive_file_bytes
+    let round_budget = min(cfg.round_budget_bytes, cold_total)
+    if len(eligible) == 0 or round_budget < cfg.batch_min_bytes:
+        r.push("not worth: no_eligible_scope (cold material below one batch)")
+        return refuse(r, targets)
+
+    # Per-scope budgets: the cold fraction of each scope's inactive list,
+    # bounded by what is left of the round budget.
+    let mut remaining = round_budget
+    for c in eligible:
+        if remaining <= 0: break
+        let mut share = percent_of(c.inactive_file_bytes, cfg.cold_fraction_centi)
+        if share == 0: share = c.inactive_file_bytes
+        if share > remaining: share = remaining
+        targets.push(ScopeBudget(
+            scope_path: c.scope_path,
+            app_name: c.app_name,
+            budget_bytes: share,
+            est_refault_risk: est_refault_risk(c.psi_some_avg10_centi),
+        ))
+        remaining -= share
+        r.push(f"target {c.app_name}: budget {share} of inactive {c.inactive_file_bytes} (risk {est_refault_risk(c.psi_some_avg10_centi)})")
+
+    # PREDICTIONS. Computed here, from the snapshot and the config only.
+    # The executor's measured accepted/refault numbers live in the run
+    # result and are never written into a Plan (contract §2: predicted_*
+    # never backfilled from actual).
+    let predicted_accept = percent_of(round_budget, cfg.assumed_accept_centi)
+    let mut predicted_refault: i64 = -1
+    if known(sys.pgrefault_kib_per_s):
+        # Honest extrapolation of the CURRENT refault rate over a 60 s
+        # window: "if nothing changes, this is what page reuse costs".
+        predicted_refault = sys.pgrefault_kib_per_s * 1024 // 4096 * 60
+        r.push(f"predicted refault (60 s at the current rate): {predicted_refault} pages")
+    else:
+        r.push("predicted refault: no model (pgrefault rate unknown; executor guards measure the real cost)")
+    r.push(f"predicted accept: {predicted_accept} of {round_budget} (assumed acceptance {cfg.assumed_accept_centi})")
+
+    if cfg.batch_start_bytes == 0:
+        r.push(f"batch_start dynamic: the executor probes at batch_min {cfg.batch_min_bytes} and sizes the first real batch from the probe's acceptance")
+
+    Plan(
+        worth_cleaning: true,
+        strategy: STRATEGY_FILE_FIRST_SCOPED,
+        round_budget_bytes: round_budget,
+        batch_start_bytes: cfg.batch_start_bytes,
+        batch_min_bytes: cfg.batch_min_bytes,
+        max_batches: cfg.max_batches,
+        predicted_accept_bytes: predicted_accept,
+        predicted_refault_pages: predicted_refault,
+        rationale: r,
+        targets: targets,
+    )
+
+# ---------------------------------------------------------------- fixtures --
+
+fn fixture_sys() -> SysSummary:
+    SysSummary(
+        timestamp_unix: 0, memtotal_kib: 8192000, memavailable_kib: 409600,
+        anon_kib: 3200000, cached_file_kib: 2400000, shmem_kib: 100000,
+        active_file_kib: 900000, inactive_file_kib: 1500000,
+        active_anon_kib: 3000000, inactive_anon_kib: 200000,
+        slab_kib: 300000, sreclaimable_kib: 60000, page_tables_kib: 20000,
+        kernel_stack_kib: 8000, psi_some_avg10_centi: 300,
+        psi_full_avg10_centi: 10, zram_used_orig_kib: 200000,
+        zram_used_compr_kib: 80000, swap_total_kib: 4096000,
+        swap_used_kib: 200000, pgactivate_kib_per_s: 100,
+        pgrefault_kib_per_s: 64,
+    )
+
+fn fixture_scope(name: string, inactive: i64, active: i64) -> ScopeSummary:
+    ScopeSummary(
+        scope_path: f"/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/app-{name}.scope",
+        app_name: name,
+        memory_current_bytes: (inactive + active) * 1024 * 1024,
+        anon_bytes: 1000 * 1024,
+        file_bytes: (inactive + active) * 1024 * 1024,
+        inactive_file_bytes: inactive * 1024 * 1024,
+        active_file_bytes: active * 1024 * 1024,
+        sock_bytes: 0, slab_bytes: 0, zram_cost_bytes: -1,
+        psi_some_avg10_centi: 50, delta_10s_bytes: 0, delta_60s_bytes: 0,
+        delta_300s_bytes: 0,
+    )
+
+# ------------------------------------------------------------------- tests --
+
+fn test_planner_worth_cleaning_basic_round():
+    let cfg = config_default()
+    let scopes = [fixture_scope("chromium", 700, 100)]
+    let p = plan(&fixture_sys(), scopes, &cfg)
+    assert p.worth_cleaning
+    assert p.strategy == "file_first_scoped"
+    assert len(p.targets) == 1
+    assert p.targets[0].app_name == "chromium"
+    # Target budget: 25% of 700 MiB of inactive. Round budget: the config
+    # ceiling (256 MiB) capped by the cold material that exists (700 MiB).
+    assert p.targets[0].budget_bytes == 183500800  # 25% of 700 MiB
+    assert p.round_budget_bytes == 256 * 1024 * 1024
+    assert p.batch_start_bytes == 0
+    assert p.batch_min_bytes == cfg.batch_min_bytes
+    assert p.max_batches == cfg.max_batches
+    assert p.targets[0].est_refault_risk == 50  # the fixture scope's own PSI
+
+fn test_planner_prediction_matches_its_formula_and_never_the_actual():
+    let cfg = config_default()
+    let scopes = [fixture_scope("chromium", 700, 100)]
+    let p = plan(&fixture_sys(), scopes, &cfg)
+    # The prediction is the formula over snapshot+config inputs, and nothing
+    # else: the same inputs always yield the same prediction, and the Plan
+    # struct has no actual_* field for a run to backfill.
+    let expected = (p.round_budget_bytes * cfg.assumed_accept_centi) // 10000
+    assert p.predicted_accept_bytes == expected
+    # Refault prediction comes from the snapshot's pgrefault rate: 64 KiB/s
+    # = 16 pages/s, over 60 s.
+    assert p.predicted_refault_pages == 16 * 60
+    let p2 = plan(&fixture_sys(), [fixture_scope("chromium", 700, 100)], &cfg)
+    assert p2.predicted_accept_bytes == p.predicted_accept_bytes
+    assert p2.predicted_refault_pages == p.predicted_refault_pages
+
+fn test_planner_telemetry_missing_is_not_worth():
+    let cfg = config_default()
+    let mut sys = fixture_sys()
+    sys.memtotal_kib = -1
+    let p = plan(&sys, [fixture_scope("chromium", 700, 100)], &cfg)
+    assert not p.worth_cleaning
+    assert p.strategy == "none"
+    assert len(p.targets) == 0
+    assert len(p.rationale) == 1
+    assert "telemetry_missing" in p.rationale[0]
+
+fn test_planner_plenty_available_is_not_worth():
+    let cfg = config_default()
+    let mut sys = fixture_sys()
+    sys.memavailable_kib = 5000000  # ~61% of 8 GiB: nothing scarce
+    let p = plan(&sys, [fixture_scope("chromium", 700, 100)], &cfg)
+    assert not p.worth_cleaning
+    assert "plenty_available" in p.rationale[0]
+
+fn test_planner_pressure_baseline_is_not_worth():
+    let cfg = config_default()
+    let mut sys = fixture_sys()
+    sys.psi_some_avg10_centi = 1500  # exactly at the ceiling: still excluded
+    let p = plan(&sys, [fixture_scope("chromium", 700, 100)], &cfg)
+    assert not p.worth_cleaning
+    assert "pressure_baseline" in p.rationale[0]
+
+fn test_planner_invalid_config_is_not_worth():
+    let mut cfg = config_default()
+    cfg.round_budget_bytes = 0
+    let p = plan(&fixture_sys(), [fixture_scope("chromium", 700, 100)], &cfg)
+    assert not p.worth_cleaning
+    assert "config_invalid" in p.rationale[0]
+
+fn test_planner_excludes_identity_unconfirmed():
+    let cfg = config_default()
+    let mut s = fixture_scope("chromium", 700, 100)
+    s.app_name = ""
+    let p = plan(&fixture_sys(), [s], &cfg)
+    assert not p.worth_cleaning
+    assert "identity_unconfirmed" in p.rationale[0]
+
+fn test_planner_excludes_fast_growing_workset():
+    let cfg = config_default()
+    let mut s = fixture_scope("chromium", 700, 100)
+    s.delta_60s_bytes = cfg.delta60_growth_limit_bytes + 1
+    let p = plan(&fixture_sys(), [s], &cfg)
+    assert not p.worth_cleaning
+    assert "workset_growing_fast" in p.rationale[0]
+
+fn test_planner_delta60_at_the_limit_still_eligible():
+    let cfg = config_default()
+    let mut s = fixture_scope("chromium", 700, 100)
+    s.delta_60s_bytes = cfg.delta60_growth_limit_bytes
+    let p = plan(&fixture_sys(), [s], &cfg)
+    assert p.worth_cleaning
+
+fn test_planner_excludes_active_dominated_scope():
+    let cfg = config_default()
+    let p = plan(&fixture_sys(), [fixture_scope("chromium", 100, 900)], &cfg)
+    assert not p.worth_cleaning
+    assert "active_dominated" in p.rationale[0]
+
+fn test_planner_excludes_scope_without_cold_pages():
+    let cfg = config_default()
+    let p = plan(&fixture_sys(), [fixture_scope("chromium", 0, 100)], &cfg)
+    assert not p.worth_cleaning
+    assert "no_cold_pages" in p.rationale[0]
+
+fn test_planner_excludes_unreadable_scope_counters():
+    let cfg = config_default()
+    let mut s = fixture_scope("chromium", 700, 100)
+    s.inactive_file_bytes = -1
+    let p = plan(&fixture_sys(), [s], &cfg)
+    assert not p.worth_cleaning
+    assert "telemetry_missing" in p.rationale[0]
+
+fn test_planner_ranks_targets_by_inactive_and_splits_the_budget():
+    let cfg = config_default()
+    let scopes = [
+        fixture_scope("small", 100, 10),
+        fixture_scope("big", 900, 10),
+        fixture_scope("mid", 400, 10),
+    ]
+    let p = plan(&fixture_sys(), scopes, &cfg)
+    assert p.worth_cleaning
+    assert p.targets[0].app_name == "big"
+    assert p.targets[1].app_name == "mid"
+    # 25% of 1400 MiB = 350 MiB cold demand, capped by the 256 MiB round
+    # budget: big takes its full 25% share, mid gets what is left, small
+    # gets nothing and is not named a target.
+    assert p.round_budget_bytes == 256 * 1024 * 1024
+    assert p.targets[0].budget_bytes == 235929600  # 25% of 900 MiB
+    assert p.targets[1].budget_bytes == p.round_budget_bytes - 235929600
+    assert len(p.targets) == 2
+
+fn test_planner_refault_risk_maps_scope_psi_and_unknown_stays_unknown():
+    let cfg = config_default()
+    let scopes = [fixture_scope("calm", 700, 100), fixture_scope("busy", 700, 100)]
+    let mut scopes2 = scopes
+    scopes2[0].psi_some_avg10_centi = 250
+    scopes2[1].psi_some_avg10_centi = -1
+    let p = plan(&fixture_sys(), scopes2, &cfg)
+    assert len(p.targets) == 2
+    assert p.targets[0].est_refault_risk == 250
+    assert p.targets[1].est_refault_risk == -1
+
+fn test_planner_rationale_names_the_dynamic_batch_start():
+    let cfg = config_default()
+    let p = plan(&fixture_sys(), [fixture_scope("chromium", 700, 100)], &cfg)
+    let mut saw_dynamic = false
+    for line in p.rationale:
+        if "batch_start dynamic" in line: saw_dynamic = true
+    assert saw_dynamic
+    assert p.batch_start_bytes == 0
+
+fn test_planner_fixed_batch_start_passes_through():
+    let mut cfg = config_default()
+    cfg.batch_start_bytes = 8 * 1024 * 1024
+    let p = plan(&fixture_sys(), [fixture_scope("chromium", 700, 100)], &cfg)
+    assert p.batch_start_bytes == 8 * 1024 * 1024
+
+fn test_planner_empty_scope_list_is_not_worth():
+    let cfg = config_default()
+    let p = plan(&fixture_sys(), [], &cfg)
+    assert not p.worth_cleaning
+    assert "no_eligible_scope" in p.rationale[0]

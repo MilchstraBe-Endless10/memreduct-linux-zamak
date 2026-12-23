@@ -1,0 +1,152 @@
+
+# ============================================================ R10-E driver ==
+# R10-E 效果回归 L1 决策层驱动（非产品代码，实验工具，随实验脚本提交）。
+# 同一份驱动代码逐字节追加在两个 planner 副本之后：
+#   arm A = d194dfe（优化前）  arm B = feat/r10-e-effect HEAD（优化后）
+# C 臂（无清理对照）在同一驱动里用零预算配置穿过同一 plan() 调用
+# （planner.zm 的 config_invalid 拒绝路径），保持三臂代码路径对称。
+# 输出纯 kv 行；场景集固定，供 r10_effect_regression.py 逐场景对比。
+# 纪律：本驱动不得访问 arm A 没有的任何字段（exclusions 是 577bfcc 新增，
+# 由 probe_b_exclusions.zm 单独探查）；所有实参内联构造（zam move 语义）。
+
+fn r10e_emit(arm: string, name: string, sys: SysSummary, scopes: [ScopeSummary], cfg: Config):
+    println(f"scenario={name}|arm={arm}")
+    let p = plan(&sys, scopes, &cfg)
+    println(f"  worth_cleaning={p.worth_cleaning}")
+    println(f"  strategy={p.strategy}")
+    println(f"  round_budget_bytes={p.round_budget_bytes}")
+    println(f"  predicted_accept_bytes={p.predicted_accept_bytes}")
+    println(f"  predicted_refault_pages={p.predicted_refault_pages}")
+    println(f"  targets_count={len(p.targets)}")
+    for t in p.targets:
+        println(f"  target|{t.app_name}|{t.budget_bytes}|{t.est_refault_risk}")
+
+fn r10e_arm_c(name: string):
+    # C 臂：零预算 = 无清理对照。同一 plan() 路径，预算为 0。
+    let mut cfg = config_default()
+    cfg.round_budget_bytes = 0
+    r10e_emit("zero_budget", name, fixture_sys(), r10e_scenarios_single(), cfg)
+
+fn r10e_scenarios_single() -> [ScopeSummary]:
+    return [fixture_scope("chromium", 700, 100)]
+
+fn r10e_scenarios_ranks() -> [ScopeSummary]:
+    return [
+        fixture_scope("small", 100, 10),
+        fixture_scope("big", 900, 10),
+        fixture_scope("mid", 400, 10),
+    ]
+
+fn r10e_scenarios_gain_pair() -> [ScopeSummary]:
+    # busy first on purpose: input order must not decide the ranking.
+    let mut busy = fixture_scope("busy", 600, 10)
+    busy.psi_some_avg10_centi = 8000
+    let mut calm = fixture_scope("calm", 600, 10)
+    calm.psi_some_avg10_centi = 0
+    return [busy, calm]
+
+fn r10e_scenarios_unknown_peer() -> [ScopeSummary]:
+    let mut unk = fixture_scope("unknown", 800, 10)
+    unk.psi_some_avg10_centi = -1
+    let mut busy = fixture_scope("busy", 700, 10)
+    busy.psi_some_avg10_centi = 8000
+    let mut calm = fixture_scope("calm", 100, 10)
+    calm.psi_some_avg10_centi = 0
+    return [unk, busy, calm]
+
+fn r10e_scenarios_growing() -> [ScopeSummary]:
+    let mut s = fixture_scope("chromium", 700, 100)
+    s.delta_60s_bytes = config_default().delta60_growth_limit_bytes + 1
+    return [s]
+
+fn r10e_scenarios_mixed_budget() -> [ScopeSummary]:
+    # L2 仿真主素材：8 个混合 scope，冷热与 PSI 各异，预算必然不够分满。
+    # 输入顺序故意与冷热排序无关（old_app 在最前）。
+    let mut s: [ScopeSummary] = []
+    s.push(fixture_scope("old_app", 300, 250))
+    s.push(fixture_scope("browser", 900, 150))
+    let mut hot1 = fixture_scope("game", 400, 400)
+    hot1.psi_some_avg10_centi = 6000
+    s.push(hot1)
+    s.push(fixture_scope("media", 500, 80))
+    let mut hot2 = fixture_scope("vm", 350, 350)
+    hot2.psi_some_avg10_centi = 9000
+    s.push(hot2)
+    s.push(fixture_scope("editor", 200, 40))
+    let mut growing = fixture_scope("build", 250, 100)
+    growing.delta_60s_bytes = 40 * 1024 * 1024
+    s.push(growing)
+    let mut unknown = fixture_scope("daemon", 150, 30)
+    unknown.psi_some_avg10_centi = -1
+    s.push(unknown)
+    return s
+
+fn r10e_scenarios_tight_multi() -> [ScopeSummary]:
+    # 4 个冷 scope + 预算 128 MiB：份额划分差异的直接素材。
+    return [
+        fixture_scope("cache_a", 300, 20),
+        fixture_scope("cache_b", 280, 20),
+        fixture_scope("cache_c", 260, 20),
+        fixture_scope("cache_d", 240, 20),
+    ]
+
+fn r10e_cfg_tight() -> Config:
+    let mut cfg = config_default()
+    cfg.round_budget_bytes = 64 * 1024 * 1024
+    return cfg
+
+fn r10e_cfg_tight128() -> Config:
+    let mut cfg = config_default()
+    cfg.round_budget_bytes = 128 * 1024 * 1024
+    return cfg
+
+fn r10e_cfg_zero() -> Config:
+    let mut cfg = config_default()
+    cfg.round_budget_bytes = 0
+    return cfg
+
+fn r10e_sys_missing() -> SysSummary:
+    let mut sys = fixture_sys()
+    sys.memtotal_kib = -1
+    return sys
+
+fn main():
+    # -- 固定场景组（recon 验证过的 7 个 + 2 个新增多 scope 场景）--
+    r10e_emit("base", "single_calm_big", fixture_sys(), r10e_scenarios_single(), config_default())
+    r10e_emit("base_repeat", "single_calm_big", fixture_sys(), r10e_scenarios_single(), config_default())
+    r10e_emit("zero_budget", "single_calm_big", fixture_sys(), r10e_scenarios_single(), r10e_cfg_zero())
+
+    r10e_emit("base", "rank_order_fill", fixture_sys(), r10e_scenarios_ranks(), config_default())
+    r10e_emit("base_repeat", "rank_order_fill", fixture_sys(), r10e_scenarios_ranks(), config_default())
+    r10e_emit("zero_budget", "rank_order_fill", fixture_sys(), r10e_scenarios_ranks(), r10e_cfg_zero())
+
+    r10e_emit("base", "gain_discount", fixture_sys(), r10e_scenarios_gain_pair(), config_default())
+    r10e_emit("base_repeat", "gain_discount", fixture_sys(), r10e_scenarios_gain_pair(), config_default())
+    r10e_emit("zero_budget", "gain_discount", fixture_sys(), r10e_scenarios_gain_pair(), r10e_cfg_zero())
+
+    r10e_emit("base", "gain_share_tight", fixture_sys(), r10e_scenarios_gain_pair(), r10e_cfg_tight())
+    r10e_emit("base_repeat", "gain_share_tight", fixture_sys(), r10e_scenarios_gain_pair(), r10e_cfg_tight())
+    r10e_emit("zero_budget", "gain_share_tight", fixture_sys(), r10e_scenarios_gain_pair(), r10e_cfg_zero())
+
+    r10e_emit("base", "unknown_risk_peer", fixture_sys(), r10e_scenarios_unknown_peer(), config_default())
+    r10e_emit("base_repeat", "unknown_risk_peer", fixture_sys(), r10e_scenarios_unknown_peer(), config_default())
+    r10e_emit("zero_budget", "unknown_risk_peer", fixture_sys(), r10e_scenarios_unknown_peer(), r10e_cfg_zero())
+
+    r10e_emit("base", "refusal_growing", fixture_sys(), r10e_scenarios_growing(), config_default())
+    r10e_emit("base_repeat", "refusal_growing", fixture_sys(), r10e_scenarios_growing(), config_default())
+    r10e_emit("zero_budget", "refusal_growing", fixture_sys(), r10e_scenarios_growing(), r10e_cfg_zero())
+
+    r10e_emit("base", "telemetry_missing", r10e_sys_missing(), r10e_scenarios_single(), config_default())
+    r10e_emit("base_repeat", "telemetry_missing", r10e_sys_missing(), r10e_scenarios_single(), config_default())
+    r10e_emit("zero_budget", "telemetry_missing", r10e_sys_missing(), r10e_scenarios_single(), r10e_cfg_zero())
+
+    # -- 新增：多 scope 混合（L2 仿真主素材）--
+    r10e_emit("base", "mixed_budget", fixture_sys(), r10e_scenarios_mixed_budget(), config_default())
+    r10e_emit("base_repeat", "mixed_budget", fixture_sys(), r10e_scenarios_mixed_budget(), config_default())
+    r10e_emit("zero_budget", "mixed_budget", fixture_sys(), r10e_scenarios_mixed_budget(), r10e_cfg_zero())
+
+    r10e_emit("base", "tight_multi", fixture_sys(), r10e_scenarios_tight_multi(), r10e_cfg_tight128())
+    r10e_emit("base_repeat", "tight_multi", fixture_sys(), r10e_scenarios_tight_multi(), r10e_cfg_tight128())
+    r10e_emit("zero_budget", "tight_multi", fixture_sys(), r10e_scenarios_tight_multi(), r10e_cfg_zero())
+
+    println("R10E_DRIVER_DONE")

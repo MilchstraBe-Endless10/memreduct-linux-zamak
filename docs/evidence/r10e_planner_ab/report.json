@@ -1,0 +1,277 @@
+{
+  "framework": "r10e_planner_ab",
+  "method": "paired deterministic differential regression (arm identity = file prefix; purity + zero-budget control + per-scenario delta classification)",
+  "arm_a": "d194dfe winner-take-all budget allocation",
+  "arm_b": "feat/r10-e-effect PSI-discounted gain ranking + gain-share budget split + structured scope exclusions",
+  "purity": [
+    {
+      "arm": "arm_a(d194dfe)",
+      "scenarios_checked": 9,
+      "failures": [],
+      "pass": true
+    },
+    {
+      "arm": "arm_b(feat/r10-e-effect)",
+      "scenarios_checked": 9,
+      "failures": [],
+      "pass": true
+    }
+  ],
+  "control": [
+    {
+      "arm": "arm_a(d194dfe)",
+      "scenarios_checked": 9,
+      "failures": [],
+      "pass": true
+    },
+    {
+      "arm": "arm_b(feat/r10-e-effect)",
+      "scenarios_checked": 9,
+      "failures": [],
+      "pass": true
+    }
+  ],
+  "comparison": {
+    "scenarios_a": [
+      "gain_discount",
+      "gain_share_tight",
+      "mixed_budget",
+      "rank_order_fill",
+      "refusal_growing",
+      "single_calm_big",
+      "telemetry_missing",
+      "tight_multi",
+      "unknown_risk_peer"
+    ],
+    "scenarios_b": [
+      "gain_discount",
+      "gain_share_tight",
+      "mixed_budget",
+      "rank_order_fill",
+      "refusal_growing",
+      "single_calm_big",
+      "telemetry_missing",
+      "tight_multi",
+      "unknown_risk_peer"
+    ],
+    "scenario_sets_equal": true,
+    "pairs": [
+      {
+        "scenario": "gain_discount",
+        "a": [
+          [
+            "busy",
+            157286400
+          ],
+          [
+            "calm",
+            111149056
+          ]
+        ],
+        "b": [
+          [
+            "calm",
+            157286400
+          ],
+          [
+            "busy",
+            111149056
+          ]
+        ],
+        "classification": [
+          "gain-share split changes admission order (PSI-discounted gain ranking)"
+        ],
+        "explainable": true
+      },
+      {
+        "scenario": "gain_share_tight",
+        "a": [
+          [
+            "busy",
+            67108864
+          ]
+        ],
+        "b": [
+          [
+            "calm",
+            55928528
+          ],
+          [
+            "busy",
+            11180336
+          ]
+        ],
+        "classification": [
+          "admission set changed (split admits smaller shares that winner-take-all dropped)"
+        ],
+        "explainable": true
+      },
+      {
+        "scenario": "mixed_budget",
+        "a": [
+          [
+            "browser",
+            235929600
+          ],
+          [
+            "media",
+            32505856
+          ]
+        ],
+        "b": [
+          [
+            "browser",
+            114514569
+          ],
+          [
+            "media",
+            63565515
+          ],
+          [
+            "old_app",
+            38144678
+          ],
+          [
+            "editor",
+            25420837
+          ],
+          [
+            "game",
+            20427938
+          ],
+          [
+            "vm",
+            4456028
+          ],
+          [
+            "daemon",
+            1905891
+          ]
+        ],
+        "classification": [
+          "admission set changed (split admits smaller shares that winner-take-all dropped)"
+        ],
+        "explainable": true
+      },
+      {
+        "scenario": "rank_order_fill",
+        "a": [
+          [
+            "big",
+            235929600
+          ],
+          [
+            "mid",
+            32505856
+          ]
+        ],
+        "b": [
+          [
+            "big",
+            172577156
+          ],
+          [
+            "mid",
+            76692009
+          ],
+          [
+            "small",
+            19166291
+          ]
+        ],
+        "classification": [
+          "admission set changed (split admits smaller shares that winner-take-all dropped)"
+        ],
+        "explainable": true
+      },
+      {
+        "scenario": "refusal_growing",
+        "delta": false
+      },
+      {
+        "scenario": "single_calm_big",
+        "delta": false
+      },
+      {
+        "scenario": "telemetry_missing",
+        "delta": false
+      },
+      {
+        "scenario": "tight_multi",
+        "a": [
+          [
+            "cache_a",
+            78643200
+          ],
+          [
+            "cache_b",
+            55574528
+          ]
+        ],
+        "b": [
+          [
+            "cache_a",
+            37299107
+          ],
+          [
+            "cache_b",
+            34789235
+          ],
+          [
+            "cache_c",
+            32306207
+          ],
+          [
+            "cache_d",
+            29823179
+          ]
+        ],
+        "classification": [
+          "admission set changed (split admits smaller shares that winner-take-all dropped)"
+        ],
+        "explainable": true
+      },
+      {
+        "scenario": "unknown_risk_peer",
+        "a": [
+          [
+            "unknown",
+            209715200
+          ],
+          [
+            "busy",
+            58720256
+          ]
+        ],
+        "b": [
+          [
+            "unknown",
+            148268647
+          ],
+          [
+            "busy",
+            93952409
+          ],
+          [
+            "calm",
+            26214400
+          ]
+        ],
+        "classification": [
+          "admission set changed (split admits smaller shares that winner-take-all dropped)"
+        ],
+        "explainable": true
+      }
+    ],
+    "identical_pairs": 3,
+    "delta_pairs": 6,
+    "unexplained_deltas": [],
+    "all_deltas_explainable": true
+  },
+  "verdict": {
+    "purity_pass": true,
+    "control_pass": true,
+    "scenario_sets_equal": true,
+    "all_deltas_explainable": true
+  }
+}
