@@ -64,6 +64,7 @@ void mr_sched_config_default(struct mr_sched_config *cfg)
     cfg->slab_fraction_percent = 50;
     cfg->cooldown_ms = 5 * 60 * 1000;
     cfg->slab_enabled = 0; /* R9.1: not a default candidate anymore */
+    cfg->coop_enabled = 0; /* R10 Task B: coop release default-off */
     cfg->proc_root = "/proc";
     cfg->sys_root = "/sys";
     cfg->coop_socket_dir = NULL;
@@ -254,6 +255,9 @@ int64_t mr_sched_execute_app_coop(const struct mr_sched_scope *s,
     (void)request_bytes;
     if (out_accepted) *out_accepted = 0;
     if (!s || !s->name[0] || !cfg) return -1;
+    /* Defense in depth (R10 Task B): even a direct call must not TRIM when
+     * the operator never enabled the cooperative channel (default-off). */
+    if (!cfg->coop_enabled) return -1;
     const char *proc_root = cfg->proc_root ? cfg->proc_root : "/proc";
     enum mr_coop_outcome oc = MR_COOP_UNREACHABLE;
     int64_t returned = mr_coop_request_trim_verified(
@@ -497,8 +501,11 @@ void mr_sched_round_with_state(const struct mr_sched_config *cfg,
 
     /* cooperative: explicitly select ONE enumerated scope that has a
      * verified, authorized endpoint. No NULL target and no expansion to
-     * sockets belonging to other applications/scopes. */
-    if (best_idx < 0 && any_not_cooling) {
+     * sockets belonging to other applications/scopes.
+     * R10 Task B: the whole cooperative channel is default-off. Probing
+     * other processes' sockets is an outward side effect the scheduler
+     * must never perform unless the operator enabled coop_enabled. */
+    if (best_idx < 0 && any_not_cooling && cfg->coop_enabled) {
         for (int i = 0; i < n; i++) {
             if (scopes[i].cooldown_until_ms > ev->now_ms) continue;
             if (!mr_coop_scope_name_valid(scopes[i].name)) continue;

@@ -60,10 +60,11 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "defaults")) {
         struct mr_sched_config cfg;
         mr_sched_config_default(&cfg);
-        printf("min_accept=%u slab_enabled=%d cooldown=%llu psi_stop=%u psi_rise=%u\n",
+        printf("min_accept=%u slab_enabled=%d cooldown=%llu psi_stop=%u psi_rise=%u coop=%d\n",
                cfg.min_accept_percent, cfg.slab_enabled,
                (unsigned long long)cfg.cooldown_ms,
-               cfg.psi_stop_centi, cfg.psi_rise_stop_centi);
+               cfg.psi_stop_centi, cfg.psi_rise_stop_centi,
+               cfg.coop_enabled);
         return 0;
     }
     if (!strcmp(argv[1], "gates")) {
@@ -130,6 +131,8 @@ int main(int argc, char **argv) {
         cfg.min_accept_percent = (uint32_t)strtoul(argv[9], NULL, 10);
         cfg.slab_enabled = atoi(argv[10]);
         cfg.coop_socket_dir = strcmp(argv[11], "-") ? argv[11] : NULL;
+        /* argv[14] optional: cooperative policy gate (default 0 = off) */
+        cfg.coop_enabled = (argc > 14) ? atoi(argv[14]) : 0;
         struct mr_sched_evidence ev;
         memset(&ev, 0, sizeof(ev));
         ev.user_uid = strtoull(argv[4], NULL, 10);
@@ -167,6 +170,23 @@ int main(int argc, char **argv) {
         int64_t r2 = mr_sched_execute_app_coop(&empty, &cfg, uid, 0, &a2);
         printf("%lld %lld %lld %lld\n", (long long)r1, (long long)a1,
                (long long)r2, (long long)a2);
+        return 0;
+    }
+    if (!strcmp(argv[1], "execute-coop-gate")) {
+        if (argc < 8) return 2;
+        struct mr_sched_config cfg;
+        mr_sched_config_default(&cfg);
+        cfg.sys_root = argv[2];
+        cfg.proc_root = argv[3];
+        cfg.coop_socket_dir = argv[5];
+        cfg.coop_enabled = atoi(argv[6]);
+        unsigned long long uid = strtoull(argv[4], NULL, 10);
+        struct mr_sched_scope sc;
+        memset(&sc, 0, sizeof(sc));
+        snprintf(sc.name, sizeof(sc.name), "%s", argv[7]);
+        int64_t acc = -99;
+        int64_t r = mr_sched_execute_app_coop(&sc, &cfg, uid, 0, &acc);
+        printf("%lld %lld\n", (long long)r, (long long)acc);
         return 0;
     }
     return 9;
@@ -352,10 +372,17 @@ class SchedulerTest(unittest.TestCase):
 
     def run_round(self, env, avail_kib=2_000_000, psi=100, now_ms=1000,
                   cooldown_ms=300000, min_accept=20, slab_enabled=0,
-                  coop_dir=None, state_mode="state", repeat=1):
+                  coop_dir=None, state_mode="state", repeat=1,
+                  coop_enabled=None):
+        # coop_enabled=None keeps the legacy behavior of the coop tests:
+        # passing a coop_dir implies the operator opted in. Explicit True/False
+        # overrides it so gate tests can pair sockets with a disabled gate.
+        if coop_enabled is None:
+            coop_enabled = 1 if coop_dir else 0
         args = [self.bin, "round", env["sysroot"], env["procroot"],
                 env["uid"], avail_kib, psi, now_ms, cooldown_ms,
-                min_accept, slab_enabled, coop_dir or "-", state_mode, repeat]
+                min_accept, slab_enabled, coop_dir or "-", state_mode, repeat,
+                coop_enabled]
         r = subprocess.run([str(a) for a in args], capture_output=True,
                            text=True, timeout=40, env=self.env_base)
         if r.returncode != 0:
@@ -368,6 +395,7 @@ class SchedulerTest(unittest.TestCase):
         fields = dict(kv.split("=") for kv in out.split())
         self.assertEqual(fields["min_accept"], "20")
         self.assertEqual(fields["slab_enabled"], "0")
+        self.assertEqual(fields["coop"], "0")  # cooperative default-off
         self.assertEqual(self.run_bin("gates"), "0 0")
 
     def test_estimates_file_first_and_slab(self):
@@ -453,6 +481,35 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(res["psi_after"], 100)
         self.assertEqual(res["psi_after_valid"], 1)
         self.assertNotEqual(res["mem_after"], res["mem_before"])
+
+    def test_coop_gate_default_off_blocks_round_and_execute(self):
+        # R10 Task B: the cooperative channel is default-off. Even with a
+        # real authorized socket present, the round must not probe it and
+        # the direct executor must refuse; the fixture counter proves no
+        # TRIM was ever sent on the wire.
+        env = self.make_env([{"name": "app-a.scope",
+                              "inactive": 0, "active": 0, "slab": 0}],
+                            after_kib=2_100_000, after_psi_centi=100)
+        srv = self.start_server(env, "app-a.scope", "normal")
+        res = self.run_round(env, coop_dir=srv["coop"], coop_enabled=0)[0]
+        self.assertEqual(res["mech"], 0)
+        self.assertEqual(res["status"], 2)
+        self.assertEqual(res["stop"], 2)  # NO_CANDIDATE
+        self.assertEqual(self.trim_count(env, "app-a.scope"), 0)
+        # defense in depth: direct executor call also refuses when gated off
+        out_off = self.run_bin("execute-coop-gate", env["sysroot"],
+                               env["procroot"], env["uid"], srv["coop"],
+                               "0", "app-a.scope")
+        # refused (-1) and zero accepted: the executor clears out_accepted
+        # before the gate check, so a gated-off call can never report bytes
+        self.assertEqual(out_off, "-1 0")
+        self.assertEqual(self.trim_count(env, "app-a.scope"), 0)
+        # the identical call with the gate enabled reaches the endpoint
+        out_on = self.run_bin("execute-coop-gate", env["sysroot"],
+                              env["procroot"], env["uid"], srv["coop"],
+                              "1", "app-a.scope")
+        self.assertEqual(out_on, "1048576 1048576")
+        self.assertEqual(self.trim_count(env, "app-a.scope"), 1)
 
     def test_unauthorized_stale_and_ghost_sockets_never_trigger_cleanup(self):
         # 1) listener exists on the right filename but belongs to another cgroup
