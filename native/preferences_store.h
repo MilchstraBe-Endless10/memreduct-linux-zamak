@@ -93,6 +93,26 @@ int64_t mr_preferences_auto_cooldown_min(void);
 int64_t mr_preferences_set_auto_enabled(int64_t auto_enabled);
 int64_t mr_preferences_set_auto_threshold(int64_t threshold);
 int64_t mr_preferences_set_auto_cooldown_min(int64_t minutes);
+/* R10-D rule-only knobs, stored through the same transactional path. Ranges
+   mirror auto_rules.h: auto_hysteresis is 5..20 points defaulting to 10;
+   auto_interval_enable is 0|1 defaulting to 0; auto_interval_min is 5..1440
+   minutes defaulting to 30; auto_psi_guard_centi is 1..10000 centi-percent
+   defaulting to 4000; auto_mechanism_mask is 1..15 (a bitset over the four
+   known mechanisms) defaulting to 1 (scope-file reclaim only). Setter values
+   outside the range are rejected with MR_PREFERENCES_INVALID_ARGUMENT and
+   nothing is written; values outside the range in an existing file fall back
+   to the default instead of invalidating the whole file. Getters return -1
+   when the stored file could not be parsed, like the F-05 getters above. */
+int64_t mr_preferences_auto_hysteresis(void);
+int64_t mr_preferences_auto_interval_enable(void);
+int64_t mr_preferences_auto_interval_min(void);
+int64_t mr_preferences_auto_psi_guard_centi(void);
+int64_t mr_preferences_auto_mechanism_mask(void);
+int64_t mr_preferences_set_auto_hysteresis(int64_t points);
+int64_t mr_preferences_set_auto_interval_enable(int64_t enabled);
+int64_t mr_preferences_set_auto_interval_min(int64_t minutes);
+int64_t mr_preferences_set_auto_psi_guard_centi(int64_t centi);
+int64_t mr_preferences_set_auto_mechanism_mask(int64_t mask);
 int64_t mr_preferences_reset(void);
 /* ADR-0004 section 3: explicit "back up and restore defaults" recovery.
    Only a readable corrupt file or a future-schema file can be recovered: the

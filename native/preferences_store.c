@@ -43,8 +43,15 @@ struct preferences {
     int64_t auto_enabled;
     int64_t auto_threshold;
     int64_t auto_cooldown_min;
-    /* Schema 2 extension, third wave (R10 tray). */
+    /* Schema 2 extension, third wave (R10 tray / R10-D): the tray switch plus
+       the automatic-rule knobs the decision engine consumes. Defaults mirror
+       auto_rules.h exactly so an absent line always means the engine default. */
     int64_t tray_enabled;
+    int64_t auto_hysteresis;
+    int64_t auto_interval_enable;
+    int64_t auto_interval_min;
+    int64_t auto_psi_guard_centi;
+    int64_t auto_mechanism_mask;
 };
 
 #define MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT 0
@@ -61,6 +68,20 @@ struct preferences {
 #define MR_AUTO_THRESHOLD_MAX 98
 #define MR_AUTO_COOLDOWN_MIN_MIN 5
 #define MR_AUTO_COOLDOWN_MIN_MAX 1440
+/* R10-D rule knobs. These literals mirror auto_rules.h (MR_AUTO_HYSTERESIS_*,
+   MR_AUTO_INTERVAL_*, MR_AUTO_PSI_GUARD_*); the store compiles standalone, so
+   the contract is the comment plus the round-trip tests, not a shared include. */
+#define MR_AUTO_HYSTERESIS_DEFAULT 10
+#define MR_AUTO_HYSTERESIS_MIN 5
+#define MR_AUTO_HYSTERESIS_MAX 20
+#define MR_AUTO_INTERVAL_ENABLE_DEFAULT 0
+#define MR_AUTO_INTERVAL_MIN_DEFAULT 30
+#define MR_AUTO_INTERVAL_MIN_MIN 5
+#define MR_AUTO_INTERVAL_MIN_MAX 1440
+#define MR_AUTO_PSI_GUARD_CENTI_DEFAULT 4000
+#define MR_AUTO_PSI_GUARD_CENTI_MAX 10000
+#define MR_AUTO_MECHANISM_MASK_DEFAULT 1 /* scope-file reclaim only */
+#define MR_AUTO_MECHANISM_MASK_MAX 15
 
 /* R10 system tray opt-in. The default is off so that a file holding only
    default values still serializes byte-identical to schema 1 (33 bytes,
@@ -89,7 +110,9 @@ static struct store_state state = {
     .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
               MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
               MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT, MR_AUTO_COOLDOWN_MIN_DEFAULT,
-              MR_TRAY_ENABLED_DEFAULT},
+              MR_TRAY_ENABLED_DEFAULT, MR_AUTO_HYSTERESIS_DEFAULT, MR_AUTO_INTERVAL_ENABLE_DEFAULT,
+              MR_AUTO_INTERVAL_MIN_DEFAULT, MR_AUTO_PSI_GUARD_CENTI_DEFAULT,
+              MR_AUTO_MECHANISM_MASK_DEFAULT},
     .values_known = 1,
     .can_save = 1
 };
@@ -527,6 +550,11 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_tray_enabled = 0;
     int seen_auto_threshold = 0;
     int seen_auto_cooldown_min = 0;
+    int seen_auto_hysteresis = 0;
+    int seen_auto_interval_enable = 0;
+    int seen_auto_interval_min = 0;
+    int seen_auto_psi_guard_centi = 0;
+    int seen_auto_mechanism_mask = 0;
     int future_schema = 0;
     int invalid_known_fields = 0;
     int64_t language = MR_PREFERENCES_EN;
@@ -537,6 +565,11 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int64_t auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
     int64_t auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
     int64_t tray_enabled = MR_TRAY_ENABLED_DEFAULT;
+    int64_t auto_hysteresis = MR_AUTO_HYSTERESIS_DEFAULT;
+    int64_t auto_interval_enable = MR_AUTO_INTERVAL_ENABLE_DEFAULT;
+    int64_t auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
+    int64_t auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
+    int64_t auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
 
     for (size_t i = 0; i < length; i++) {
         unsigned char c = bytes[i];
@@ -652,6 +685,67 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                     auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
                 }
             }
+        } else if (key_length == 16 && memcmp(field, "auto_hysteresis", 16) == 0) {
+            if (seen_auto_hysteresis) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_hysteresis = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, MR_AUTO_HYSTERESIS_MIN,
+                                          MR_AUTO_HYSTERESIS_MAX, &parsed) == 0) {
+                    auto_hysteresis = parsed;
+                } else {
+                    auto_hysteresis = MR_AUTO_HYSTERESIS_DEFAULT;
+                }
+            }
+        } else if (key_length == 20 && memcmp(field, "auto_interval_enable", 20) == 0) {
+            if (seen_auto_interval_enable) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_interval_enable = 1;
+                if (value_length == 1 && field_value[0] == '0') auto_interval_enable = 0;
+                else if (value_length == 1 && field_value[0] == '1') auto_interval_enable = 1;
+                else invalid_known_fields = 1;
+            }
+        } else if (key_length == 17 && memcmp(field, "auto_interval_min", 17) == 0) {
+            if (seen_auto_interval_min) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_interval_min = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, MR_AUTO_INTERVAL_MIN_MIN,
+                                          MR_AUTO_INTERVAL_MIN_MAX, &parsed) == 0) {
+                    auto_interval_min = parsed;
+                } else {
+                    auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
+                }
+            }
+        } else if (key_length == 21 && memcmp(field, "auto_psi_guard_centi", 21) == 0) {
+            if (seen_auto_psi_guard_centi) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_psi_guard_centi = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, 1,
+                                          MR_AUTO_PSI_GUARD_CENTI_MAX, &parsed) == 0) {
+                    auto_psi_guard_centi = parsed;
+                } else {
+                    auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
+                }
+            }
+        } else if (key_length == 20 && memcmp(field, "auto_mechanism_mask", 20) == 0) {
+            if (seen_auto_mechanism_mask) {
+                invalid_known_fields = 1;
+            } else {
+                seen_auto_mechanism_mask = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, 1,
+                                          MR_AUTO_MECHANISM_MASK_MAX, &parsed) == 0) {
+                    auto_mechanism_mask = parsed;
+                } else {
+                    auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
+                }
+            }
         }
 
         position = end < length ? end + 1 : length;
@@ -668,6 +762,11 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     value->auto_threshold = auto_threshold;
     value->auto_cooldown_min = auto_cooldown_min;
     value->tray_enabled = tray_enabled;
+    value->auto_hysteresis = auto_hysteresis;
+    value->auto_interval_enable = auto_interval_enable;
+    value->auto_interval_min = auto_interval_min;
+    value->auto_psi_guard_centi = auto_psi_guard_centi;
+    value->auto_mechanism_mask = auto_mechanism_mask;
     return MR_PREFERENCES_VALID;
 }
 
@@ -759,7 +858,12 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
                    value->auto_enabled != MR_AUTO_ENABLED_DEFAULT ||
                    value->auto_threshold != MR_AUTO_THRESHOLD_DEFAULT ||
                    value->auto_cooldown_min != MR_AUTO_COOLDOWN_MIN_DEFAULT ||
-                   value->tray_enabled != MR_TRAY_ENABLED_DEFAULT;
+                   value->tray_enabled != MR_TRAY_ENABLED_DEFAULT ||
+                   value->auto_hysteresis != MR_AUTO_HYSTERESIS_DEFAULT ||
+                   value->auto_interval_enable != MR_AUTO_INTERVAL_ENABLE_DEFAULT ||
+                   value->auto_interval_min != MR_AUTO_INTERVAL_MIN_DEFAULT ||
+                   value->auto_psi_guard_centi != MR_AUTO_PSI_GUARD_CENTI_DEFAULT ||
+                   value->auto_mechanism_mask != MR_AUTO_MECHANISM_MASK_DEFAULT;
     int count = snprintf((char *)buffer, capacity, "schema=%d\nlanguage=%s\ntheme=%s\n",
                          extended ? 2 : 1, language, theme);
     if (count <= 0 || (size_t)count >= capacity) return 0;
@@ -794,9 +898,39 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
         if (count <= 0 || (size_t)count >= capacity - used) return 0;
         used += (size_t)count;
     }
-    if (value->tray_enabled != MR_TRAY_ENABLED_DEFAULT) {
+if (value->tray_enabled != MR_TRAY_ENABLED_DEFAULT) {
         count = snprintf((char *)buffer + used, capacity - used, "tray_enabled=%d\n",
                          value->tray_enabled ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_hysteresis != MR_AUTO_HYSTERESIS_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_hysteresis=%d\n",
+                         (int)value->auto_hysteresis);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_interval_enable != MR_AUTO_INTERVAL_ENABLE_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_interval_enable=%d\n",
+                         value->auto_interval_enable ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_interval_min != MR_AUTO_INTERVAL_MIN_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_interval_min=%d\n",
+                         (int)value->auto_interval_min);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_psi_guard_centi != MR_AUTO_PSI_GUARD_CENTI_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_psi_guard_centi=%d\n",
+                         (int)value->auto_psi_guard_centi);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->auto_mechanism_mask != MR_AUTO_MECHANISM_MASK_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "auto_mechanism_mask=%d\n",
+                         (int)value->auto_mechanism_mask);
         if (count <= 0 || (size_t)count >= capacity - used) return 0;
         used += (size_t)count;
     }
@@ -934,6 +1068,11 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.value.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
         state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
         state.value.tray_enabled = MR_TRAY_ENABLED_DEFAULT;
+        state.value.auto_hysteresis = MR_AUTO_HYSTERESIS_DEFAULT;
+        state.value.auto_interval_enable = MR_AUTO_INTERVAL_ENABLE_DEFAULT;
+        state.value.auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
+        state.value.auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
+        state.value.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
         state.values_known = 1;
         state.can_save = allow_save;
     } else {
@@ -974,7 +1113,16 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                                    requested_value > MR_AUTO_THRESHOLD_MAX)) ||
                    (field == 6 && (requested_value < MR_AUTO_COOLDOWN_MIN_MIN ||
                                    requested_value > MR_AUTO_COOLDOWN_MIN_MAX)) ||
-                   (field == 7 && requested_value != 0 && requested_value != 1))) {
+                   (field == 7 && (requested_value < MR_AUTO_HYSTERESIS_MIN ||
+                                   requested_value > MR_AUTO_HYSTERESIS_MAX)) ||
+                   (field == 8 && requested_value != 0 && requested_value != 1) ||
+                   (field == 9 && (requested_value < MR_AUTO_INTERVAL_MIN_MIN ||
+                                   requested_value > MR_AUTO_INTERVAL_MIN_MAX)) ||
+                   (field == 10 && (requested_value < 1 ||
+                                    requested_value > MR_AUTO_PSI_GUARD_CENTI_MAX)) ||
+                   (field == 11 && (requested_value < 1 ||
+                                    requested_value > MR_AUTO_MECHANISM_MASK_MAX)) ||
+                   (field == 12 && requested_value != 0 && requested_value != 1))) {
         result = MR_PREFERENCES_INVALID_ARGUMENT;
         error = MR_PREFERENCES_ERROR_INVALID_ARGUMENT;
         goto done;
@@ -1019,7 +1167,10 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                                     MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                     MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                     MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
-                                    MR_AUTO_COOLDOWN_MIN_DEFAULT, MR_TRAY_ENABLED_DEFAULT};
+                                    MR_AUTO_COOLDOWN_MIN_DEFAULT, MR_TRAY_ENABLED_DEFAULT,
+                                    MR_AUTO_HYSTERESIS_DEFAULT,
+                                    MR_AUTO_INTERVAL_ENABLE_DEFAULT, MR_AUTO_INTERVAL_MIN_DEFAULT,
+                                    MR_AUTO_PSI_GUARD_CENTI_DEFAULT, MR_AUTO_MECHANISM_MASK_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
         candidate.language = MR_PREFERENCES_EN;
@@ -1030,6 +1181,11 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
         candidate.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
         candidate.tray_enabled = MR_TRAY_ENABLED_DEFAULT;
+        candidate.auto_hysteresis = MR_AUTO_HYSTERESIS_DEFAULT;
+        candidate.auto_interval_enable = MR_AUTO_INTERVAL_ENABLE_DEFAULT;
+        candidate.auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
+        candidate.auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
+        candidate.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
     } else if (field == 0) {
         candidate.language = requested_value;
     } else if (field == 1) {
@@ -1044,8 +1200,21 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_threshold = requested_value;
     } else if (field == 6) {
         candidate.auto_cooldown_min = requested_value;
+    } else if (field == 7) {
+        candidate.auto_hysteresis = requested_value;
+    } else if (field == 8) {
+        candidate.auto_interval_enable = requested_value;
+    } else if (field == 9) {
+        candidate.auto_interval_min = requested_value;
+    } else if (field == 10) {
+        candidate.auto_psi_guard_centi = requested_value;
+    } else if (field == 11) {
+        candidate.auto_mechanism_mask = requested_value;
+    } else if (field == 12) {
+        candidate.tray_enabled = requested_value;
     } else {
         candidate.tray_enabled = requested_value;
+    }
     }
 
     unsigned char canonical[MAX_CONFIG_BYTES];
@@ -1211,6 +1380,11 @@ static void adopt_absent_defaults(int allow_save) {
     state.value.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
     state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
     state.value.tray_enabled = MR_TRAY_ENABLED_DEFAULT;
+    state.value.auto_hysteresis = MR_AUTO_HYSTERESIS_DEFAULT;
+    state.value.auto_interval_enable = MR_AUTO_INTERVAL_ENABLE_DEFAULT;
+    state.value.auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
+    state.value.auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
+    state.value.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
     state.values_known = 1;
     state.can_save = allow_save;
 }
@@ -1453,7 +1627,11 @@ int64_t mr_preferences_recover(void) {
                                    MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                    MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
-                                   MR_AUTO_COOLDOWN_MIN_DEFAULT, MR_TRAY_ENABLED_DEFAULT};
+                                   MR_AUTO_COOLDOWN_MIN_DEFAULT,
+                                   MR_TRAY_ENABLED_DEFAULT,
+                                   MR_AUTO_HYSTERESIS_DEFAULT, MR_AUTO_INTERVAL_ENABLE_DEFAULT,
+                                   MR_AUTO_INTERVAL_MIN_DEFAULT, MR_AUTO_PSI_GUARD_CENTI_DEFAULT,
+                                   MR_AUTO_MECHANISM_MASK_DEFAULT};
     unsigned char canonical[MAX_CONFIG_BYTES];
     size_t canonical_length = serialize_preferences(&defaults, canonical, sizeof(canonical));
     if (canonical_length == 0) {
@@ -1677,7 +1855,49 @@ int64_t mr_preferences_tray_enabled(void) {
 }
 
 int64_t mr_preferences_set_tray_enabled(int64_t tray_enabled) {
-    return store_transaction(7, tray_enabled, 0);
+    return store_transaction(12, tray_enabled, 0);
+}
+
+/* R10-D: the rule-only knobs, same transactional path as the F-05 triple.
+   Getters return -1 on unknown values, exactly like the F-05 getters. */
+int64_t mr_preferences_auto_hysteresis(void) {
+    return state.values_known ? state.value.auto_hysteresis : -1;
+}
+
+int64_t mr_preferences_auto_interval_enable(void) {
+    return state.values_known ? state.value.auto_interval_enable : -1;
+}
+
+int64_t mr_preferences_auto_interval_min(void) {
+    return state.values_known ? state.value.auto_interval_min : -1;
+}
+
+int64_t mr_preferences_auto_psi_guard_centi(void) {
+    return state.values_known ? state.value.auto_psi_guard_centi : -1;
+}
+
+int64_t mr_preferences_auto_mechanism_mask(void) {
+    return state.values_known ? state.value.auto_mechanism_mask : -1;
+}
+
+int64_t mr_preferences_set_auto_hysteresis(int64_t points) {
+    return store_transaction(7, points, 0);
+}
+
+int64_t mr_preferences_set_auto_interval_enable(int64_t enabled) {
+    return store_transaction(8, enabled, 0);
+}
+
+int64_t mr_preferences_set_auto_interval_min(int64_t minutes) {
+    return store_transaction(9, minutes, 0);
+}
+
+int64_t mr_preferences_set_auto_psi_guard_centi(int64_t centi) {
+    return store_transaction(10, centi, 0);
+}
+
+int64_t mr_preferences_set_auto_mechanism_mask(int64_t mask) {
+    return store_transaction(11, mask, 0);
 }
 
 /* F-05 acceptance hook. The production build carries no CI_* markers, so the
