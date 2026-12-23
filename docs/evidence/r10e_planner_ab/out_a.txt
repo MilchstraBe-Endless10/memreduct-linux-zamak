@@ -1,0 +1,214 @@
+scenario=single_calm_big|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=1
+  target|chromium|183500800|50
+scenario=single_calm_big|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=1
+  target|chromium|183500800|50
+scenario=single_calm_big|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=rank_order_fill|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|big|235929600|50
+  target|mid|32505856|50
+scenario=rank_order_fill|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|big|235929600|50
+  target|mid|32505856|50
+scenario=rank_order_fill|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=gain_discount|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|busy|157286400|8000
+  target|calm|111149056|0
+scenario=gain_discount|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|busy|157286400|8000
+  target|calm|111149056|0
+scenario=gain_discount|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=gain_share_tight|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=67108864
+  predicted_accept_bytes=53687091
+  predicted_refault_pages=960
+  targets_count=1
+  target|busy|67108864|8000
+scenario=gain_share_tight|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=67108864
+  predicted_accept_bytes=53687091
+  predicted_refault_pages=960
+  targets_count=1
+  target|busy|67108864|8000
+scenario=gain_share_tight|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=unknown_risk_peer|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|unknown|209715200|-1
+  target|busy|58720256|8000
+scenario=unknown_risk_peer|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|unknown|209715200|-1
+  target|busy|58720256|8000
+scenario=unknown_risk_peer|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=refusal_growing|arm=base
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=refusal_growing|arm=base_repeat
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=refusal_growing|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=telemetry_missing|arm=base
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=telemetry_missing|arm=base_repeat
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=telemetry_missing|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=mixed_budget|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|browser|235929600|50
+  target|media|32505856|50
+scenario=mixed_budget|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=268435456
+  predicted_accept_bytes=214748364
+  predicted_refault_pages=960
+  targets_count=2
+  target|browser|235929600|50
+  target|media|32505856|50
+scenario=mixed_budget|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+scenario=tight_multi|arm=base
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=134217728
+  predicted_accept_bytes=107374182
+  predicted_refault_pages=960
+  targets_count=2
+  target|cache_a|78643200|50
+  target|cache_b|55574528|50
+scenario=tight_multi|arm=base_repeat
+  worth_cleaning=true
+  strategy=file_first_scoped
+  round_budget_bytes=134217728
+  predicted_accept_bytes=107374182
+  predicted_refault_pages=960
+  targets_count=2
+  target|cache_a|78643200|50
+  target|cache_b|55574528|50
+scenario=tight_multi|arm=zero_budget
+  worth_cleaning=false
+  strategy=none
+  round_budget_bytes=0
+  predicted_accept_bytes=0
+  predicted_refault_pages=-1
+  targets_count=0
+R10E_DRIVER_DONE
