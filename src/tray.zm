@@ -1,0 +1,97 @@
+# R10-C tray-side memory history and severity tier.
+#
+# Two pure, UI-free pieces the tray and the main window share:
+#
+#   1. Ring: a fixed-capacity history of memory-usage samples. The GUI tick
+#      appends one sample every 3 s (the same cadence as refresh()), so a
+#      capacity of 60 covers the last three minutes. Ring never allocates
+#      after it fills: the oldest sample is overwritten in place.
+#   2. tier(): the upstream severity colour mapping. Mem Reduct 3.5.2 paints
+#      its tray icon green below 70 %, orange from 70 % and red from 90 %;
+#      the same thresholds and the same order drive both the C bridge icon
+#      name and the sparkline colour. The tier is computed once per sample on
+#      this side and handed to mr_tray_update as a number, so the C side
+#      never re-derives a threshold.
+#
+# percent_hundredths is the usage percentage times 100 (6.70 % = 670), the
+# exact unit memory.percent_hundredths() produces and the C bridge consumes.
+# No file, no clock, no FFI in this module: every function is unit-testable.
+
+pub const RING_CAPACITY: i64 = 60
+
+pub const TRAY_TIER_NORMAL: i64 = 0
+pub const TRAY_TIER_WARNING: i64 = 1
+pub const TRAY_TIER_DANGER: i64 = 2
+
+# Upstream colour thresholds, in hundredths of a percent (70 % = 7000).
+pub const WARNING_PERCENT_HUNDREDTHS: i64 = 7000
+pub const DANGER_PERCENT_HUNDREDTHS: i64 = 9000
+
+pub struct Ring:
+    samples: [i64]
+    # Index of the next write slot. Before the ring fills, head always equals
+    # len(samples); once full, head points at the oldest sample, which the
+    # next push overwrites.
+    head: i64
+
+pub fn ring_new() -> Ring:
+    Ring(samples: [], head: 0)
+
+pub fn ring_push(r: &mut Ring, value: i64):
+    if len(r.samples) < RING_CAPACITY:
+        r.samples.push(value)
+    else:
+        r.samples[r.head] = value
+    r.head = (r.head + 1) % RING_CAPACITY
+
+# Sample i, counting from the oldest (i = 0) to the newest
+# (i = ring_len - 1). Uniform over both the filling and the full states:
+# before the ring fills head == len, so the modulo is the identity.
+pub fn ring_at(r: &Ring, i: i64) -> i64:
+    let n = len(r.samples)
+    r.samples[(r.head + i) % n]
+
+pub fn ring_len(r: &Ring) -> i64:
+    len(r.samples)
+
+# Severity tier for one sample. The C bridge maps tier to an icon-theme name
+# and never re-derives a threshold (see native/tray_bridge.h); the sparkline
+# uses the same tier so the two views can never disagree.
+pub fn tray_tier(percent_hundredths: i64) -> i64:
+    if percent_hundredths >= DANGER_PERCENT_HUNDREDTHS:
+        TRAY_TIER_DANGER
+    elif percent_hundredths >= WARNING_PERCENT_HUNDREDTHS:
+        TRAY_TIER_WARNING
+    else:
+        TRAY_TIER_NORMAL
+
+fn test_tray_tier_thresholds():
+    assert tray_tier(0) == TRAY_TIER_NORMAL
+    assert tray_tier(520) == TRAY_TIER_NORMAL
+    assert tray_tier(6999) == TRAY_TIER_NORMAL
+    assert tray_tier(7000) == TRAY_TIER_WARNING
+    assert tray_tier(8999) == TRAY_TIER_WARNING
+    assert tray_tier(9000) == TRAY_TIER_DANGER
+    assert tray_tier(10000) == TRAY_TIER_DANGER
+
+fn test_ring_fills_then_wraps():
+    let mut r = ring_new()
+    assert ring_len(&r) == 0
+    for i in 0..RING_CAPACITY:
+        ring_push(&mut r, i)
+    assert ring_len(&r) == RING_CAPACITY
+    assert ring_at(&r, 0) == 0
+    assert ring_at(&r, RING_CAPACITY - 1) == RING_CAPACITY - 1
+    # One more push overwrites the oldest slot in place; capacity stays put.
+    ring_push(&mut r, 60)
+    assert ring_len(&r) == RING_CAPACITY
+    assert ring_at(&r, 0) == 1
+    assert ring_at(&r, RING_CAPACITY - 1) == 60
+
+fn test_ring_partial_is_in_order():
+    let mut r = ring_new()
+    ring_push(&mut r, 111)
+    ring_push(&mut r, 222)
+    assert ring_len(&r) == 2
+    assert ring_at(&r, 0) == 111
+    assert ring_at(&r, 1) == 222
