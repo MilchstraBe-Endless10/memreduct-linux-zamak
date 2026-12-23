@@ -492,7 +492,7 @@ fn draw_general(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disabl
     frame(s, p, w, h, 107, text(zh, "General configuration:", "选项:"), fg)
     checkbox(s, p, w, h, 116, text(zh, "Always on top", "窗口始终置顶"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 117, text(zh, "Load on system startup", "开机自启"), fg, disabled, border, focus)
-    checkbox(s, p, w, h, 118, text(zh, "Start minimized", "最小化启动（不显示窗口）"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 118, text(zh, "Start minimized", "最小化启动"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 120, text(zh, "Confirm memory cleaning start", "在内存清理前手动确认"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 119, text(zh, "Skip \"User Account Control\" prompt warning", "跳过“用户账户控制（UAC）”提示"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 121, text(zh, "Periodically check for updates (recommended)", "自动检查更新（推荐）"), fg, disabled, border, focus)
@@ -857,7 +857,7 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
 
 fn unavailable_status(target: i64, zh: bool) -> string:
     if target == 117: return text(zh, "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own.", "未实现：开机自启需要写入会话级自启动项，本版本不会自行创建。")
-    if target == 118: return text(zh, "Not implemented: starting minimized needs a tray icon to restore the window; this build has no tray.", "未实现：启动时最小化需要托盘图标才能找回窗口；本版本没有托盘支持。")
+    if target == 118: return text(zh, "Not implemented: starting minimized would hide the window to the tray; this build always shows the window.", "未实现：最小化启动需要将窗口隐藏到托盘；本版本的主窗口始终显示。")
     if target == 119: return text(zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
     if target == 121: return text(zh, "Not implemented: this product has no network component, so nothing checks for updates.", "未实现：本产品无联网组件，不会检查更新。")
     if target == 124 or target == 125 or target == 126 or target == 127 or target == 128 or target == 129 or target == 130 or target == 131 or target == 132 or target == 153:
@@ -865,7 +865,7 @@ fn unavailable_status(target: i64, zh: bool) -> string:
     if target == 133 or target == 134 or target == 135 or target == 136 or target == 137 or target == 139 or target == 140:
         return text(zh, "Tray appearance is not implemented; upstream defaults are read-only and not saved", "托盘外观尚未实现；上游默认值仅供只读参考且不会保存")
     if target == 141 or target == 142 or target == 143 or target == 144 or target == 145 or target == 146 or target == 147 or target == 148 or target == 149 or target == 150 or target == 151 or target == 152:
-        return text(zh, "Tray actions are not implemented; displayed upstream defaults are not saved", "托盘操作尚未实现；显示的上游默认值不会保存")
+        return text(zh, "Tray actions are fixed built-ins (show window, quit); upstream options are read-only and not saved", "托盘动作为固定内置项（显示主窗口、退出）；上游选项仅供只读参考且不会保存")
     if target == 154: return text(zh, "Result logging is not implemented; no log was written", "结果日志尚未实现；没有写入日志")
     text(zh, "This upstream default is read-only and is not saved in this build", "此上游默认值仅供只读参考，当前版本不会保存")
 
@@ -1213,7 +1213,7 @@ fn test_settings_resource_mapping_is_complete():
 fn test_only_language_and_shell_actions_are_enabled():
     assert unavailable_status(119, false) == "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here."
     assert unavailable_status(117, false) == "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own."
-    assert unavailable_status(118, false) == "Not implemented: starting minimized needs a tray icon to restore the window; this build has no tray."
+    assert unavailable_status(118, false) == "Not implemented: starting minimized would hide the window to the tray; this build always shows the window."
     assert unavailable_status(121, false) == "Not implemented: this product has no network component, so nothing checks for updates."
     assert unavailable_status(153, false) == "Cleanup is disabled; upstream defaults are read-only and are not saved"
     assert unavailable_status(154, false) == "Result logging is not implemented; no log was written"

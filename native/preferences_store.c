@@ -43,6 +43,8 @@ struct preferences {
     int64_t auto_enabled;
     int64_t auto_threshold;
     int64_t auto_cooldown_min;
+    /* Schema 2 extension, third wave (R10 tray). */
+    int64_t tray_enabled;
 };
 
 #define MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT 0
@@ -59,6 +61,11 @@ struct preferences {
 #define MR_AUTO_THRESHOLD_MAX 98
 #define MR_AUTO_COOLDOWN_MIN_MIN 5
 #define MR_AUTO_COOLDOWN_MIN_MAX 1440
+
+/* R10 system tray opt-in. The default is off so that a file holding only
+   default values still serializes byte-identical to schema 1 (33 bytes,
+   a641d3ad...), the same invariant the F-05 fields carry. */
+#define MR_TRAY_ENABLED_DEFAULT 0
 
 struct config_snapshot {
     int64_t status;
@@ -81,7 +88,8 @@ struct store_state {
 static struct store_state state = {
     .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
               MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
-              MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT, MR_AUTO_COOLDOWN_MIN_DEFAULT},
+              MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT, MR_AUTO_COOLDOWN_MIN_DEFAULT,
+              MR_TRAY_ENABLED_DEFAULT},
     .values_known = 1,
     .can_save = 1
 };
@@ -516,6 +524,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_always_on_top = 0;
     int seen_confirm_clear = 0;
     int seen_auto_enabled = 0;
+    int seen_tray_enabled = 0;
     int seen_auto_threshold = 0;
     int seen_auto_cooldown_min = 0;
     int future_schema = 0;
@@ -527,6 +536,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int64_t auto_enabled = MR_AUTO_ENABLED_DEFAULT;
     int64_t auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
     int64_t auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
+    int64_t tray_enabled = MR_TRAY_ENABLED_DEFAULT;
 
     for (size_t i = 0; i < length; i++) {
         unsigned char c = bytes[i];
@@ -604,6 +614,15 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                 else if (value_length == 1 && field_value[0] == '1') auto_enabled = 1;
                 else invalid_known_fields = 1;
             }
+        } else if (key_length == 12 && memcmp(field, "tray_enabled", 12) == 0) {
+            if (seen_tray_enabled) {
+                invalid_known_fields = 1;
+            } else {
+                seen_tray_enabled = 1;
+                if (value_length == 1 && field_value[0] == '0') tray_enabled = 0;
+                else if (value_length == 1 && field_value[0] == '1') tray_enabled = 1;
+                else invalid_known_fields = 1;
+            }
         } else if (key_length == 14 && memcmp(field, "auto_threshold", 14) == 0) {
             if (seen_auto_threshold) {
                 invalid_known_fields = 1;
@@ -648,6 +667,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     value->auto_enabled = auto_enabled;
     value->auto_threshold = auto_threshold;
     value->auto_cooldown_min = auto_cooldown_min;
+    value->tray_enabled = tray_enabled;
     return MR_PREFERENCES_VALID;
 }
 
@@ -738,7 +758,8 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
                    value->confirm_clear != MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT ||
                    value->auto_enabled != MR_AUTO_ENABLED_DEFAULT ||
                    value->auto_threshold != MR_AUTO_THRESHOLD_DEFAULT ||
-                   value->auto_cooldown_min != MR_AUTO_COOLDOWN_MIN_DEFAULT;
+                   value->auto_cooldown_min != MR_AUTO_COOLDOWN_MIN_DEFAULT ||
+                   value->tray_enabled != MR_TRAY_ENABLED_DEFAULT;
     int count = snprintf((char *)buffer, capacity, "schema=%d\nlanguage=%s\ntheme=%s\n",
                          extended ? 2 : 1, language, theme);
     if (count <= 0 || (size_t)count >= capacity) return 0;
@@ -770,6 +791,12 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
     if (value->auto_cooldown_min != MR_AUTO_COOLDOWN_MIN_DEFAULT) {
         count = snprintf((char *)buffer + used, capacity - used, "auto_cooldown_min=%d\n",
                          (int)value->auto_cooldown_min);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->tray_enabled != MR_TRAY_ENABLED_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "tray_enabled=%d\n",
+                         value->tray_enabled ? 1 : 0);
         if (count <= 0 || (size_t)count >= capacity - used) return 0;
         used += (size_t)count;
     }
@@ -906,6 +933,7 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.value.auto_enabled = MR_AUTO_ENABLED_DEFAULT;
         state.value.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
         state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
+        state.value.tray_enabled = MR_TRAY_ENABLED_DEFAULT;
         state.values_known = 1;
         state.can_save = allow_save;
     } else {
@@ -945,7 +973,8 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                    (field == 5 && (requested_value < MR_AUTO_THRESHOLD_MIN ||
                                    requested_value > MR_AUTO_THRESHOLD_MAX)) ||
                    (field == 6 && (requested_value < MR_AUTO_COOLDOWN_MIN_MIN ||
-                                   requested_value > MR_AUTO_COOLDOWN_MIN_MAX)))) {
+                                   requested_value > MR_AUTO_COOLDOWN_MIN_MAX)) ||
+                   (field == 7 && requested_value != 0 && requested_value != 1))) {
         result = MR_PREFERENCES_INVALID_ARGUMENT;
         error = MR_PREFERENCES_ERROR_INVALID_ARGUMENT;
         goto done;
@@ -990,7 +1019,7 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                                     MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                     MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                     MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
-                                    MR_AUTO_COOLDOWN_MIN_DEFAULT};
+                                    MR_AUTO_COOLDOWN_MIN_DEFAULT, MR_TRAY_ENABLED_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
         candidate.language = MR_PREFERENCES_EN;
@@ -1000,6 +1029,7 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_enabled = MR_AUTO_ENABLED_DEFAULT;
         candidate.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
         candidate.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
+        candidate.tray_enabled = MR_TRAY_ENABLED_DEFAULT;
     } else if (field == 0) {
         candidate.language = requested_value;
     } else if (field == 1) {
@@ -1012,8 +1042,10 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_enabled = requested_value;
     } else if (field == 5) {
         candidate.auto_threshold = requested_value;
-    } else {
+    } else if (field == 6) {
         candidate.auto_cooldown_min = requested_value;
+    } else {
+        candidate.tray_enabled = requested_value;
     }
 
     unsigned char canonical[MAX_CONFIG_BYTES];
@@ -1178,6 +1210,7 @@ static void adopt_absent_defaults(int allow_save) {
     state.value.auto_enabled = MR_AUTO_ENABLED_DEFAULT;
     state.value.auto_threshold = MR_AUTO_THRESHOLD_DEFAULT;
     state.value.auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
+    state.value.tray_enabled = MR_TRAY_ENABLED_DEFAULT;
     state.values_known = 1;
     state.can_save = allow_save;
 }
@@ -1420,7 +1453,7 @@ int64_t mr_preferences_recover(void) {
                                    MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                    MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
-                                   MR_AUTO_COOLDOWN_MIN_DEFAULT};
+                                   MR_AUTO_COOLDOWN_MIN_DEFAULT, MR_TRAY_ENABLED_DEFAULT};
     unsigned char canonical[MAX_CONFIG_BYTES];
     size_t canonical_length = serialize_preferences(&defaults, canonical, sizeof(canonical));
     if (canonical_length == 0) {
@@ -1635,6 +1668,16 @@ int64_t mr_preferences_set_auto_threshold(int64_t threshold) {
 
 int64_t mr_preferences_set_auto_cooldown_min(int64_t minutes) {
     return store_transaction(6, minutes, 0);
+}
+
+/* R10 system tray. Mirrors the auto_enabled pattern: -1 when the stored file
+   could not be parsed, otherwise the stored 0/1. */
+int64_t mr_preferences_tray_enabled(void) {
+    return state.values_known ? state.value.tray_enabled : -1;
+}
+
+int64_t mr_preferences_set_tray_enabled(int64_t tray_enabled) {
+    return store_transaction(7, tray_enabled, 0);
 }
 
 /* F-05 acceptance hook. The production build carries no CI_* markers, so the

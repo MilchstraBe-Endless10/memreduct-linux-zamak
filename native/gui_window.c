@@ -814,6 +814,33 @@ int64_t mr_gui_set_always_on_top(int64_t on)
     return 1;
 }
 
+/* R10-C tray bridge: the tray menu's "Show window" action. This build never
+ * hides the main window, so the honest meaning of the action is deiconify
+ * plus present on the existing toplevel: restore an iconified window and
+ * raise/focus it when another window has it buried. Returns 1 when a main
+ * toplevel was presented, 0 when none exists (e.g. before app.run). */
+int64_t mr_gui_show_main_window(void)
+{
+    GList *windows = gtk_window_list_toplevels();
+    GtkWindow *main_window = NULL;
+
+    for (GList *item = windows; item != NULL; item = item->next) {
+        GtkWindow *window = (GtkWindow *)item->data;
+        const char *title = gtk_window_get_title(window);
+        if (title != NULL && strcmp(title, "Mem Reduct") == 0) {
+            main_window = window;
+            break;
+        }
+    }
+    g_list_free(windows);
+    if (main_window == NULL) main_window = main_window_ref;
+    if (main_window == NULL) return 0;
+
+    gtk_window_deiconify(main_window);
+    gtk_window_present(main_window);
+    return 1;
+}
+
 
 /* The settings dialog is modal in the original and has no maximize affordance;
  * asking for one would surface a visible-but-disabled button (Issue #11). */
