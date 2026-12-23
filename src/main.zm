@@ -15,6 +15,7 @@ use zram
 use diagnostics
 use planner
 use smart_clean_ui
+use tray
 use std/env
 use std/string
 
@@ -409,6 +410,21 @@ extern fn mr_gui_lock_window_sizes(main_width: i64, main_height: i64, settings_w
 extern fn mr_gui_install_key_bridge() -> i64
 extern fn mr_gui_set_main_background(dark: i64) -> i64
 extern fn mr_gui_set_always_on_top(on: i64) -> i64
+# R10-C tray bridge (native/tray_bridge.c): every function answers -1 when the
+# appindicator library is unavailable, 0 means "no pending action". The .zm
+# side declares i64-only externs, so startup uses the mr_tray_start_default
+# wrapper instead of passing C strings across the FFI boundary.
+extern fn mr_tray_probe() -> i64
+extern fn mr_tray_start_default(zh: i64) -> i64
+extern fn mr_tray_poll() -> i64
+# Face refresh: percent/tier/psi in the bridge's quantity convention
+# (percent*100 clamped 0..10000, tier already computed by tray.tray_tier,
+# psi*100 negative = unknown, zh language switch). -1 = tray never started;
+# the GUI thread calls this once per tick, not on a timer of its own.
+extern fn mr_tray_update(percent_hundredths: i64, tier: i64, psi_centi: i64, zh: i64) -> i64
+# Shows the main window from the tray menu (deiconify + present, see
+# native/gui_window.c). Returns 1 when a main toplevel was presented.
+extern fn mr_gui_show_main_window() -> i64
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
 extern fn mr_gui_settings_scroll_x() -> i64
@@ -436,6 +452,7 @@ struct MainWindow:
     swap_free: i64
     page_cache_estimate: i64
     sample_ok: bool
+    tray_ring: tray.Ring
     draw_logged: bool
     test_mode: bool
     deep_scope_ack: i64
@@ -3941,6 +3958,30 @@ fn refresh(s: &mut MainWindow):
     if s.test_mode:
         mr_runtime_emit(f"CI_MEMORY source=/proc/meminfo MemTotal={snapshot.total} MemAvailable={snapshot.available} CachedPageCache={snapshot.page_cache} SReclaimableSlab={snapshot.reclaimable_slab} SwapTotal={snapshot.swap_total} SwapFree={snapshot.swap_free}")
     s.canvas.redraw()
+    tray_face_push(s)
+
+# R10-C tray: one face update per meminfo sample, reusing exactly the fields
+# refresh() just stored — no second /proc read on the GUI thread. The C
+# bridge keeps its own copy of the face and swaps the icon only when the
+# tier changed. A failed sample leaves the fields zeroed, so this returns
+# without pushing: a dead /proc must never paint a false "all clear", and
+# keeping the last face is the honest state. A bridge return of -1 only
+# means the tray never started (headless CI, missing appindicator): one
+# cheap failed call per sample and nothing else. PSI has no stored field —
+# it is read here with negative = unknown, the same convention the
+# four-step flow and smart clean already use. The same sample also lands in
+# s.tray_ring, the fixed 60-slot history on the 3 s cadence, so sparkline
+# consumers read memory history without doing their own sampling.
+fn tray_face_push(s: &mut MainWindow):
+    if not s.sample_ok: return
+    let used = s.mem_total - s.mem_available
+    let percent = memory.percent_hundredths(used, s.mem_total)
+    tray.ring_push(&mut s.tray_ring, percent)
+    let tier = tray.tray_tier(percent)
+    let psi_centi = memory.psi_some_avg10_centi() catch e: -1
+    let applied = mr_tray_update(percent, tier, psi_centi, if s.zh: 1 else: 0)
+    if s.test_mode:
+        mr_runtime_emit(f"CI_TRAY_UPDATE percent_hundredths={percent} tier={tier} psi_centi={psi_centi} applied={applied}")
 
 fn finish_clean_simulation(s: &mut MainWindow, bridge_result: i64):
     let state = clean_result_state(bridge_result)
@@ -4143,6 +4184,29 @@ fn tick(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_CLOSE_REQUEST source=delete_event")
         set_settings_open(s, false)
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_CLOSE_REQUEST_HANDLED main_visible=true")
+    # R10-C tray: the menu handlers in the C bridge only set atomic flags; the
+    # GUI thread drains them here, once per tick. Poll answers -1 when the
+    # tray never started (no appindicator library, start failed), so "no
+    # tray" costs one cheap call per second and nothing else. Show reuses the
+    # main-close path's window semantics; Quit is deliberately routed through
+    # close_window so an in-flight memory operation blocks it exactly like
+    # the X button does. Clean now (3) enters the same Clean menu row the
+    # popup menu uses, so a tray click cannot drift from a menu click.
+    let tray_action = mr_tray_poll()
+    if tray_action == 1:
+        let shown = mr_gui_show_main_window()
+        if s.test_mode: mr_runtime_emit(f"CI_TRAY_ACTION action=show_window presented={shown}")
+    elif tray_action == 2:
+        if s.test_mode: mr_runtime_emit("CI_TRAY_ACTION action=quit requested=true")
+        close_window(s)
+    elif tray_action == 3:
+        # One guard set, one confirmation dialog, one telemetry vocabulary.
+        # The redraw makes the outcome -- the confirm dialog, or the disabled
+        # reason in the status bar -- visible immediately, without waiting for
+        # the next 3 s sample.
+        let dispatched = clean_menu_row_1(s)
+        if s.test_mode: mr_runtime_emit(f"CI_TRAY_ACTION action=clean_now dispatched={dispatched}")
+        s.canvas.redraw()
     if clean_operation_busy(s.clean_state):
         let mock_stage = if s.clean_simulation: mr_runtime_mock_stage() else: 0
         let bridge_result = mr_poll_reclaim()
@@ -4289,6 +4353,54 @@ fn begin_clean(s: &mut MainWindow):
         s.clean_state = clean_start_failure_state(start_result)
         s.status = clean_result_status(s.zh, s.clean_state)
         if s.test_mode: mr_runtime_emit(f"CI_CLEAN result=start-failed start_state={start_result} automatic_retry=false")
+
+# R10-C tray: the Clean menu row (index 1) shared by the popup menu and the
+# tray's "Clean now" item — one guard set, one confirmation dialog, one
+# telemetry vocabulary. The tray routes here directly instead of through
+# activate(): the pulse/balanced/process views early-return before the
+# menu-row dispatch, so a synthetic row target would be swallowed by an open
+# panel. Returns true when the request entered the confirmation dialog or
+# started a clean; false means a guard reported why the row is disabled.
+fn clean_menu_row_1(s: &mut MainWindow) -> bool:
+    if (s.clean_simulation or (s.clean_production and s.main_close_guard_ready)) and clean_simulation_can_start(s.clean_state):
+        s.status = ""
+        if s.confirm_clear:
+            # Settings > Cleanup confirmation is on (the upstream default).
+            s.clean_state = 1
+            s.clean_confirm_focus = 0
+            if s.test_mode:
+                let confirm_mode = if s.clean_simulation: "simulation" else: "production"
+                mr_runtime_emit(f"CI_CLEAN_CONFIRM open=true mode={confirm_mode} confirm_clear=true")
+        else:
+            # The user turned the confirmation off; start through the same
+            # helper the confirm button uses, so guards are not bypassed.
+            if s.test_mode: mr_runtime_emit("CI_CLEAN_CONFIRM open=false reason=confirm_clear_disabled")
+            begin_clean(s)
+        return true
+    # Report the REASON this row is disabled, not a blanket "disabled".
+    # The old text bundled "safe window-close handling unavailable"
+    # together with the page-cache gate, so a user could not tell
+    # whether they needed a rebuild, an install, or nothing at all.
+    # The two conditions are independent and are now named separately.
+    if not s.main_close_guard_ready:
+        s.status = label(s.zh,
+            "Memory cleaning is disabled: the close guard for the main window did not initialize.",
+            "内存清理已禁用：主窗口关闭保护未初始化。")
+    else:
+        # Built in? q18: mr_production_clean_enabled() answers 1 only in
+        # builds from build-production-clean-gui.sh or the m0+m1
+        # profile. Everything else is a build choice, not a missing
+        # kernel feature -- clean_capability_text keeps them apart.
+        let built_in = if s.clean_production or (s.test_mode and s.clean_simulation): 1 else: 0
+        let cap = clean_capability_text(s.zh, built_in, 0)
+        s.status = if cap == "":
+            label(s.zh,
+                "Memory cleaning is ready; the confirmation step was not reached.",
+                "内存清理就绪；未进入确认步骤。")
+        else:
+            cap
+    if s.test_mode: mr_runtime_emit(f"CI_CLEAN_DISABLED action=none main_close_guard_ready={s.main_close_guard_ready}")
+    return false
 
 fn activate(s: &mut MainWindow, target: f64):
     if s.pulse_view == 1:
@@ -4615,44 +4727,10 @@ fn activate(s: &mut MainWindow, target: f64):
                 s.status = clean_result_status(s.zh, s.clean_state)
                 if s.test_mode: mr_runtime_emit("CI_CLEAN_SELF_MENU action=skipped reason=busy")
         elif index == 1:
-            if (s.clean_simulation or (s.clean_production and s.main_close_guard_ready)) and clean_simulation_can_start(s.clean_state):
-                s.status = ""
-                if s.confirm_clear:
-                    # Settings > Cleanup confirmation is on (the upstream default).
-                    s.clean_state = 1
-                    s.clean_confirm_focus = 0
-                    if s.test_mode:
-                        let confirm_mode = if s.clean_simulation: "simulation" else: "production"
-                        mr_runtime_emit(f"CI_CLEAN_CONFIRM open=true mode={confirm_mode} confirm_clear=true")
-                else:
-                    # The user turned the confirmation off; start through the same
-                    # helper the confirm button uses, so guards are not bypassed.
-                    if s.test_mode: mr_runtime_emit("CI_CLEAN_CONFIRM open=false reason=confirm_clear_disabled")
-                    begin_clean(s)
-            else:
-                # Report the REASON this row is disabled, not a blanket "disabled".
-                # The old text bundled "safe window-close handling unavailable"
-                # together with the page-cache gate, so a user could not tell
-                # whether they needed a rebuild, an install, or nothing at all.
-                # The two conditions are independent and are now named separately.
-                if not s.main_close_guard_ready:
-                    s.status = label(s.zh,
-                        "Memory cleaning is disabled: the close guard for the main window did not initialize.",
-                        "内存清理已禁用：主窗口关闭保护未初始化。")
-                else:
-                    # Built in? q18: mr_production_clean_enabled() answers 1 only in
-                    # builds from build-production-clean-gui.sh or the m0+m1
-                    # profile. Everything else is a build choice, not a missing
-                    # kernel feature -- clean_capability_text keeps them apart.
-                    let built_in = if s.clean_production or (s.test_mode and s.clean_simulation): 1 else: 0
-                    let cap = clean_capability_text(s.zh, built_in, 0)
-                    s.status = if cap == "":
-                        label(s.zh,
-                            "Memory cleaning is ready; the confirmation step was not reached.",
-                            "内存清理就绪；未进入确认步骤。")
-                    else:
-                        cap
-                if s.test_mode: mr_runtime_emit(f"CI_CLEAN_DISABLED action=none main_close_guard_ready={s.main_close_guard_ready}")
+            # The tray's "Clean now" item routes here too: clean_menu_row_1
+            # holds the same guard set, confirmation dialog and telemetry
+            # vocabulary, so a tray click cannot drift from a menu click.
+            clean_menu_row_1(s)
         elif index == 9:
             # The default balanced action is the policy, and the policy has a
             # target range: the applications the user explicitly enrolled. The
@@ -5168,7 +5246,7 @@ fn main():
         canvas: canvas, settings_canvas: settings_canvas, width: f64(width - 12), height: f64(height - 12),
         zh: initial_zh, dark: initial_dark, menu: 0, popup: 0, hover: 0.0, pressed: 0.0,
         focus: -1.0, menu_focus: 0.0, collapsed_groups: 0, selected_group: initial_selected_group, status: "", mem_total: 0, mem_available: 0, swap_total: 0,
-        swap_free: 0, page_cache_estimate: 0, sample_ok: false, draw_logged: false,
+        swap_free: 0, page_cache_estimate: 0, sample_ok: false, tray_ring: tray.ring_new(), draw_logged: false,
         test_mode: test_mode, test_timeout_ms: test_timeout, elapsed_ms: 0, deep_scope_ack: 0, deep_pressure_active: false, deep_entry_avail: 0, ci_sample_failure_latched: false, sample_failure_draw_logged: false,
         clean_simulation: clean_simulation, clean_production: clean_production,
         xproc_simulation: xproc_simulation, main_close_guard_ready: main_close_guard_ready, xproc_view: 0, xproc_state: 0, xproc_cancel_status: 0,
@@ -5248,6 +5326,13 @@ fn main():
     )
     state.status = preferences_load_feedback(initial_zh, preferences_status)
     if mr_runtime_start_settings() != 0: set_settings_open(&mut state, true)
+    # R10-C tray: probe first (library present?), then start once. The menu
+    # lives entirely in the C bridge; the GUI thread only drains its flags in
+    # tick(). probe/start 每个都只在进程里跑一次，不构成轮询。
+    let tray_probe = mr_tray_probe()
+    let tray_started = mr_tray_start_default(if initial_zh: 1 else: 0)
+    if test_mode:
+        mr_runtime_emit(f"CI_TRAY_START probe={tray_probe} started={tray_started}")
     if mr_runtime_start_balanced_picker() != 0:
         bal_refresh(&mut state)
         bal_rescan(&mut state)
