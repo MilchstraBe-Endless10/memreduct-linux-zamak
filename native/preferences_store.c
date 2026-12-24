@@ -1215,7 +1215,6 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
     } else {
         candidate.tray_enabled = requested_value;
     }
-    }
 
     unsigned char canonical[MAX_CONFIG_BYTES];
     size_t canonical_length = serialize_preferences(&candidate, canonical, sizeof(canonical));
