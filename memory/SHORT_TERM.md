@@ -471,3 +471,25 @@
 - 语义备忘：仅 RETURNED_PHYSICAL/LOGICAL_ONLY 计真实回收，SWAPPED/LOGICAL
   低接受措辞不计物理产出；畸形回复=MR_COOP_MALFORMED（app_coop.c:491-507）；
   GUI 计数器只读。分支仅本地提交、未推送，由 coordinator 统一集成进 PR #54。
+
+## 2026-12-24 R10-F t6 收口：auto 规则引擎接入 main.zm（决策→调度消费链闭环）
+
+- 上轮会话在「写 main.zm 接线」前中断（桥已写完未接线）：本次补完。`native/auto_exec_gui.c/.h`
+  （上轮半成品，平面桥契约完整）入 zam.toml sources；main.zm extern 5 个 R10-D 偏好 getter
+  （setter 留给 settings UI，未接线）+ 桥 7 函数；`auto_mode_tick` 决策/执行段改走桥：
+  压力路径（source=0，used_centi=percent_hundredths(used,total)）优先；压力未到线且
+  interval_enable=1 才走 timer 路径（source=1）；TRIGGER+非空可执行集 → mr_sched_round
+  （psi_stop 取用户 psi_guard_centi）；decision 6（no-mechanism）按桥头契约回落 F-05
+  自我回收；PSI 读不到传 -1 → clamp 成最大值 → REFUSED_PSI（fail-closed，看不见压力绝不回收）。
+  CI_AUTO_TICK/CI_AUTO_RUN emission 保留原有字段格式（Python CI 无字面断言，仅存储层断言）。
+- 验证（本机实测）：zam check OK；zam build LINK OK（桥 OBJECT MISS 后编译链接通过）；
+  zam test 189/189；unittest discover 1198 项 = 1197 绿 + 1 FAIL。
+- **1 FAIL 归属判定（基线实证）**：test_production_wrapper_has_no_environment_control_or_ci_logs
+  （gui_window_prod.c 现编 wrapper 的 nm -u 断言禁 gtk_window_deiconify）。stash 本轮全部改动后
+  干净基线 e60ebb7 同样 FAILED → 与 t6 无关。根因：159b4b5(11-16) 引入、R10-C tray(842be11)
+  路径下 gui_window.c:839 的托盘「恢复主窗口」诚实调用 deiconify+present（注释 :818 明说
+  honest meaning），与生产包装器「禁窗口环境控制」安全断言正面冲突。
+  **DECISION_REQUIRED（Codex/用户裁决，不越权）**：①托盘恢复属合法用户功能 → 把 deiconify
+  移出生产禁列并说明理由；或②生产 wrapper 禁恢复功能 → 改 tray 恢复路径。两条都动安全边界，
+  本轮未动任何一侧。
+- 文档：docs/R10-AUTO-RULES.md §9 顶部补 t6 收口说明（第 1 条 settings UI 暴露仍开放）。

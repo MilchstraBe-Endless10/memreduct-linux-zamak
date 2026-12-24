@@ -362,6 +362,26 @@ extern fn mr_self_reclaim_error() -> i64
 extern fn mr_self_reclaim_auto_note(ran: i64) -> i64
 extern fn mr_self_reclaim_auto_runs() -> i64
 extern fn mr_self_reclaim_auto_refusals() -> i64
+# R10-D schema 2 wave 2 auto rule fields (R10-AUTO-RULES.md §9.2). The five
+# setters stay unwired until the settings UI exposes them (§9.1); the getters
+# feed the auto tick's rule assembly below.
+extern fn mr_preferences_auto_hysteresis() -> i64
+extern fn mr_preferences_auto_interval_enable() -> i64
+extern fn mr_preferences_auto_interval_min() -> i64
+extern fn mr_preferences_auto_psi_guard_centi() -> i64
+extern fn mr_preferences_auto_mechanism_mask() -> i64
+# R10-F t6: flat-FFI bridge, the only place the GUI's auto tick meets the
+# rule engine (auto_rules) and the verified scheduler round. Decision-only
+# rounds return 0..7 (mr_auto_decision); a scheduler round returns
+# 100 + mr_sched_result.status. Last-round facts are process-local, -1
+# before the first round.
+extern fn mr_auto_gui_round(enabled: i64, threshold_percent: i64, cooldown_min: i64, hysteresis_percent: i64, interval_enable: i64, interval_min: i64, psi_guard_centi: i64, mechanism_mask: i64, mem_available_centi: i64, psi_some_centi: i64, trigger_source: i64, now_ms: i64, mem_available_bytes: i64) -> i64
+extern fn mr_auto_gui_last_decision() -> i64
+extern fn mr_auto_gui_last_exec_bits() -> i64
+extern fn mr_auto_gui_last_status() -> i64
+extern fn mr_auto_gui_last_stop() -> i64
+extern fn mr_auto_gui_last_mechanism() -> i64
+extern fn mr_auto_gui_last_accepted() -> i64
 extern fn mr_auto_now_ms() -> i64
 # 生产构建里没有 CI_* 标记，自动模式「到底动没动过」只能靠文件留痕：若
 # <配置根>/memreduct-zamak/auto-mode.trace 存在，打开自动模式后每次重绘追加
@@ -969,6 +989,20 @@ fn persist_auto_enabled(s: &mut MainWindow, enabled: bool):
 # 一次判定。调用方只保证「此刻 tick 跑到了」，其余判断都在这里：开关、
 # 60 秒节流、冷却、阈值、页缓存下限。无论结论如何都记一次计数器，
 # 计数器就是「它到底跑了没有」的旁证。
+# Stable names for the mr_auto_decision enum (auto_rules.h, order fixed by
+# the decision core in auto_rules.c). Status line and CI markers use these,
+# never the bare number.
+fn auto_decision_name(code: i64) -> string:
+    if code == 0: return "idle"
+    if code == 1: return "trigger"
+    if code == 2: return "wait-hysteresis"
+    if code == 3: return "wait-cooldown"
+    if code == 4: return "refused-psi"
+    if code == 5: return "disabled"
+    if code == 6: return "no-mechanism"
+    if code == 7: return "wait-timer"
+    f"decision-{code}"
+
 fn auto_mode_tick(s: &mut MainWindow):
     if not s.auto_enabled: return
     let now_ms = mr_auto_now_ms()
@@ -977,9 +1011,6 @@ fn auto_mode_tick(s: &mut MainWindow):
     s.auto_tick_ms = now_ms
     s.auto_ticks += 1
     mr_self_reclaim_auto_tick_note()
-    let now_s = f64(now_ms) / 1000.0
-    let mut last_s = 0.0
-    if s.auto_last_run_ms >= 0: last_s = f64(s.auto_last_run_ms) / 1000.0
     # 采样失败绝不能变成「可以执行」：记为 sample-unavailable 并什么都不碰。
     let snapshot = memory.sample() catch e:
         let decision = auto_mode.evaluate_unavailable(true, "Memory sample unavailable; nothing was reclaimed", "内存采样不可用；未执行回收")
@@ -987,23 +1018,59 @@ fn auto_mode_tick(s: &mut MainWindow):
         mr_self_reclaim_auto_note(0)
         if s.test_mode: mr_runtime_emit(f"CI_AUTO_TICK decision={decision.reason} sampled=false auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
         return
-    let decision = auto_mode.evaluate(&snapshot, true, s.auto_threshold, s.auto_cooldown_min, now_s, last_s)
-    s.auto_last_reason = decision.reason
-    if not decision.run:
-        mr_self_reclaim_auto_note(0)
-        if s.test_mode: mr_runtime_emit(f"CI_AUTO_TICK decision={decision.reason} sampled=true auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
+    # ---- R10-F t6：决策与执行走 R10-D 规则引擎的平面桥 -------------------
+    # 桥是规则引擎（auto_rules）与已验证调度回收路径（mr_sched_round）之间
+    # 唯一的会面点。压力路径（trigger_source=0）优先；只有压力未到线、且
+    # timer 开着时才把这一拍交给 timer 路径（trigger_source=1）。迟滞/冷却/
+    # 到点判定都在 decide 内部完成。PSI 读不到时传 -1：桥内 clamp 后成为
+    # 最大值，规则引擎按 REFUSED_PSI 拒绝 —— 看不见压力时绝不回收，与
+    # balance_snapshot 的 fail-closed 纪律一致。开关已在入口判定，桥内
+    # enabled 恒传 1。
+    let used_centi = memory.percent_hundredths(snapshot.used(), snapshot.total)
+    let psi_centi = memory.psi_some_avg10_centi() catch e: -1
+    let interval_enable = mr_preferences_auto_interval_enable()
+    let mut trigger_source = 0
+    if used_centi < s.auto_threshold * 100 and interval_enable == 1: trigger_source = 1
+    let rv = mr_auto_gui_round(
+        1, s.auto_threshold, s.auto_cooldown_min, mr_preferences_auto_hysteresis(),
+        interval_enable, mr_preferences_auto_interval_min(),
+        mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask(),
+        used_centi, psi_centi, trigger_source, now_ms, snapshot.available * 1024)
+    let decision_name = auto_decision_name(mr_auto_gui_last_decision())
+    if rv >= 100:
+        # 调度轮已跑（TRIGGER + 生产门下非空可执行集）。成绩从桥的 last 段取；
+        # accepted_bytes 是真字节，换 MiB 前先除回 KiB 口径。
+        let status = rv - 100
+        let accepted = mr_auto_gui_last_accepted()
+        s.auto_runs += 1
+        s.auto_last_run_ms = mr_auto_now_ms()
+        s.auto_last_reason = "sched-round"
+        s.clean_state = 0
+        let accepted_mib = memory.mib(accepted // 1024)
+        s.status = label(s.zh,
+            f"Automatic reclaim ran (scheduler round, non-root): status {status}, accepted ~{accepted_mib} MiB",
+            f"自动回收已执行（调度轮、无 root）：status {status}，接受约 {accepted_mib} MiB")
+        if s.test_mode: mr_runtime_emit(f"CI_AUTO_RUN decision={decision_name} trigger_source={trigger_source} status={status} accepted_bytes={accepted} stop={mr_auto_gui_last_stop()} mechanism={mr_auto_gui_last_mechanism()} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
+        s.canvas.redraw()
         return
-    # 到这里才真正执行，只走非特权路径。
-    let result = mr_self_reclaim()
-    mr_self_reclaim_auto_note(1)
-    s.auto_runs += 1
-    s.auto_last_run_ms = mr_auto_now_ms()
-    let state = clean_self_state_for(result)
-    s.clean_state = 0
-    let freed_mib = memory.mib(mr_self_reclaim_bytes())
-    s.status = label(s.zh, f"Automatic reclaim ran (unprivileged, this process only): {clean_self_status_text(s.zh, state)} ~{freed_mib} MiB", f"自动回收已执行（非特权、仅本进程）：{clean_self_status_text(s.zh, state)} 约 {freed_mib} MiB")
-    if s.test_mode: mr_runtime_emit(f"CI_AUTO_RUN decision={decision.reason} status={result} accepted_bytes={mr_self_reclaim_bytes()} failed_batches={mr_self_reclaim_failed_batches()} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
-    s.canvas.redraw()
+    if rv == 6:
+        # 白名单只含全局位（映射为 -1）时没有任何可执行机制：按桥头契约回落
+        # F-05 的非特权自我回收路径。到这里才真正执行，只走非特权路径。
+        let result = mr_self_reclaim()
+        mr_self_reclaim_auto_note(1)
+        s.auto_runs += 1
+        s.auto_last_run_ms = mr_auto_now_ms()
+        let state = clean_self_state_for(result)
+        s.clean_state = 0
+        let freed_mib = memory.mib(mr_self_reclaim_bytes())
+        s.status = label(s.zh, f"Automatic reclaim ran (unprivileged, this process only): {clean_self_status_text(s.zh, state)} ~{freed_mib} MiB", f"自动回收已执行（非特权、仅本进程）：{clean_self_status_text(s.zh, state)} 约 {freed_mib} MiB")
+        if s.test_mode: mr_runtime_emit(f"CI_AUTO_RUN decision={decision_name} status={result} accepted_bytes={mr_self_reclaim_bytes()} failed_batches={mr_self_reclaim_failed_batches()} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
+        s.canvas.redraw()
+        return
+    # 决策为「不执行」：诚实记录拒绝原因，什么都不碰。
+    if s.test_mode: mr_runtime_emit(f"CI_AUTO_TICK decision={decision_name} sampled=true trigger_source={trigger_source} exec_bits={mr_auto_gui_last_exec_bits()} auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
+    s.auto_last_reason = decision_name
+    mr_self_reclaim_auto_note(0)
 fn root_menu_target(menu: i64, row: i64) -> f64:
     if menu == 1:
         if row == 0: return 101.0

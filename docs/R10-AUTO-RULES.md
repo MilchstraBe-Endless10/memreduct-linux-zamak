@@ -154,6 +154,16 @@ auto_threshold、auto_cooldown_min）继续由老 getter/setter 承载。
 
 ## 9. 留给 t6 的集成缺口（本任务**未动**，明确不越权）
 
+> **2026-12-24 t6 收口（feat/r10-f-integration）**：第 2、3 条已完成。
+> `native/auto_exec_gui.c/.h`（平面桥，唯一会面点）已入 zam.toml sources 并链接通过；
+> `src/main.zm` 已 extern 5 个偏好 getter + 桥 7 函数，`auto_mode_tick` 决策/执行段
+> 改走桥：压力路径（source=0）优先、timer 路径（source=1）仅在压力未到线且
+> interval_enable=1 时进入；TRIGGER+非空可执行集走 `mr_sched_round`（psi_stop 取
+> 用户 psi_guard），`no-mechanism` 按桥头契约回落 F-05 自我回收；PSI 读不到传 -1
+> → REFUSED_PSI（fail-closed）。第 1 条（settings UI 暴露 auto_* 偏好）仍未做，
+> 偏好 setter 未接线。zam check OK、zam build LINK OK、zam test 189/189。
+
+
 以下在提交范围内**没有改动**，文档在此点明给集成者：
 
 1. **settings UI 未暴露 5 个新键（+既有 3 键的规则页）**：本任务无权改
