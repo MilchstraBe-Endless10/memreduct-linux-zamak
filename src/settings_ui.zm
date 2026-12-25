@@ -18,6 +18,11 @@ pub fn action_toggle_confirm_clear() -> i64: 14
 # recovery (corrupt file, or a future-schema file after its second
 # confirmation). Main maps this to mr_preferences_recover.
 pub fn action_recover_preferences() -> i64: 15
+pub fn action_toggle_auto_hysteresis() -> i64: 16
+pub fn action_toggle_auto_interval_enable() -> i64: 17
+pub fn action_toggle_auto_interval_min() -> i64: 18
+pub fn action_toggle_auto_psi_guard_centi() -> i64: 19
+pub fn action_toggle_auto_mechanism_mask() -> i64: 20
 
 struct TestPreview:
     resource_id: i64
@@ -43,11 +48,17 @@ pub struct State:
     emit_geometry: bool
     region_scroll: i64
     logged_region_scroll: i64
-    # Live values of the two settings this build actually persists (schema 2).
+    # Live values of the five settings this build actually persists (schema 2,
+    # IDs 116/120/160-164).
     # They are seeded from the store every time the dialog opens, so the boxes
     # can never show a value the disk does not hold.
     always_on_top: bool
     confirm_clear: bool
+    auto_hysteresis: bool
+    auto_interval_enable: bool
+    auto_interval_min: bool
+    auto_psi_guard_centi: bool
+    auto_mechanism_mask: bool
     # Last known LoadStatus of the preferences store, mirrored from main so the
     # Reset modal can show the right note (corrupt file, future schema) and the
     # confirm button can route to the recovery transaction instead of the
@@ -58,11 +69,16 @@ pub struct State:
     composition: composition.Data
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, load_status: 1, composition: composition.empty())
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, auto_hysteresis: false, auto_interval_enable: false, auto_interval_min: false, auto_psi_guard_centi: false, auto_mechanism_mask: false, load_status: 1, composition: composition.empty())
 
-pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool):
+pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, auto_hysteresis: bool, auto_interval_enable: bool, auto_interval_min: bool, auto_psi_guard_centi: bool, auto_mechanism_mask: bool):
     s.always_on_top = always_on_top
     s.confirm_clear = confirm_clear
+    s.auto_hysteresis = auto_hysteresis
+    s.auto_interval_enable = auto_interval_enable
+    s.auto_interval_min = auto_interval_min
+    s.auto_psi_guard_centi = auto_psi_guard_centi
+    s.auto_mechanism_mask = auto_mechanism_mask
 
 # Mirror the store's LoadStatus into the dialog so the Reset modal can name
 # the recovery path before any I/O happens.
@@ -1208,7 +1224,7 @@ fn test_settings_resource_mapping_is_complete():
     assert page_control_ids(2) == "133,134,135,136,137,138,139,140"
     assert page_control_ids(3) == "141,142,143,144,145,146,147,148,149,150,151,152"
     assert page_control_ids(5) == ""  # composition page: no upstream widgets
-    assert page_control_ids(4) == "153,154"
+    assert page_control_ids(4) == "153,154,160,161,162,163,164"
 
 fn test_only_language_and_shell_actions_are_enabled():
     assert unavailable_status(119, false) == "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here."

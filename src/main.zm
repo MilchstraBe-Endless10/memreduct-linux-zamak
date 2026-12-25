@@ -800,7 +800,7 @@ fn sync_persisted_window_preferences(s: &mut MainWindow):
     let applied = mr_gui_set_always_on_top(if s.always_on_top: 1 else: 0)
     if s.test_mode: mr_runtime_emit(f"CI_KEEP_ABOVE enabled={s.always_on_top} applied={applied != 0} source=preferences")
     if s.settings_open:
-        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear)
+        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, mr_preferences_auto_hysteresis() != 0, mr_preferences_auto_interval_enable() != 0, mr_preferences_auto_interval_min() != 0, mr_preferences_auto_psi_guard_centi() != 0, mr_preferences_auto_mechanism_mask() != 0)
 
 fn persist_always_on_top(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
@@ -4080,7 +4080,7 @@ fn sample_for_ui(s: &mut MainWindow) -> memory.Snapshot!string:
 
 fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool, load_status: i64) -> settings_ui.State:
     let mut settings = settings_ui.initial(test_mode)
-    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear)
+    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear, mr_preferences_auto_hysteresis() != 0, mr_preferences_auto_interval_enable() != 0, mr_preferences_auto_interval_min() != 0, mr_preferences_auto_psi_guard_centi() != 0, mr_preferences_auto_mechanism_mask() != 0)
     settings_ui.set_load_status(&mut settings, load_status)
     settings
 
