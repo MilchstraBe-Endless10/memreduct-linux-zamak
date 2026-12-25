@@ -131,6 +131,11 @@ fn check_state_source(page: i64, id: i64, is_checkbox: bool) -> string:
     elif page == 4:
         if id == 153: return "SettingsProc: IsAllowStandbyListCleanup default FALSE"
         if id == 154: return "SettingsProc: LogCleanResults default FALSE"
+        if id == 160: return "SettingsProc: auto_hysteresis default 10"
+        if id == 161: return "SettingsProc: auto_interval_enable default FALSE"
+        if id == 162: return "SettingsProc: auto_interval_min default 30"
+        if id == 163: return "SettingsProc: auto_psi_guard_centi default 4000"
+        if id == 164: return "SettingsProc: auto_mechanism_mask default 1"
     "resource.rc does not encode checked state"
 
 fn win32_non_elevated_enabled(page: i64, id: i64) -> bool:
@@ -238,9 +243,14 @@ pub fn lookup(page: i64, id: i64) -> ControlSpec:
         if id == 152: return item(page, id, "checkbox", "Button", "IDC_SHOW_CLEAN_RESULT_CHK", "BS_AUTOCHECKBOX | BS_MULTILINE", 8.0, 110.0, 244.0, 12.0, 0.0, false)
         if id == 151: return item(page, id, "checkbox", "Button", "IDC_NOTIFICATIONSOUND_CHK", "BS_AUTOCHECKBOX | BS_MULTILINE", 8.0, 122.0, 244.0, 12.0, 0.0, false)
     elif page == 4:
-        if id == 107: return item(page, id, "groupbox", "Button", "IDC_TITLE_1", "BS_GROUPBOX", 0.0, 0.0, 260.0, 46.0, 0.0, false)
+        if id == 107: return item(page, id, "groupbox", "Button", "IDC_TITLE_1", "BS_GROUPBOX", 0.0, 0.0, 260.0, 94.0, 0.0, false)
         if id == 153: return item(page, id, "checkbox", "Button", "IDC_ALLOWSTANDBYLISTCLEANUP_CHK", "BS_AUTOCHECKBOX", 8.0, 12.0, 244.0, 10.0, 0.0, false)
         if id == 154: return item(page, id, "checkbox", "Button", "IDC_LOGRESULTS_CHK", "BS_AUTOCHECKBOX", 8.0, 24.0, 244.0, 10.0, 0.0, false)
+        if id == 160: return item(page, id, "checkbox", "Button", "IDC_AUTO_HYSTERESIS_CHK", "BS_AUTOCHECKBOX", 8.0, 36.0, 244.0, 10.0, 0.0, false)
+        if id == 161: return item(page, id, "checkbox", "Button", "IDC_AUTO_INTERVAL_ENABLE_CHK", "BS_AUTOCHECKBOX", 8.0, 48.0, 244.0, 10.0, 0.0, false)
+        if id == 162: return item(page, id, "checkbox", "Button", "IDC_AUTO_INTERVAL_MIN_CHK", "BS_AUTOCHECKBOX", 8.0, 60.0, 244.0, 10.0, 0.0, false)
+        if id == 163: return item(page, id, "checkbox", "Button", "IDC_AUTO_PSI_GUARD_CENTI_CHK", "BS_AUTOCHECKBOX", 8.0, 72.0, 244.0, 10.0, 0.0, false)
+        if id == 164: return item(page, id, "checkbox", "Button", "IDC_AUTO_MECHANISM_MASK_CHK", "BS_AUTOCHECKBOX", 8.0, 84.0, 244.0, 10.0, 0.0, false)
     ControlSpec(page: page, dialog_id: 101 + page, id: id, symbol: "", kind: "unknown", class_name: "", class_style: "", style: "", exstyle: "", x: 0.0, y: 0.0, w: 0.0, h: 0.0, closed_h: 0.0, resource_style_enabled: false, win32_non_elevated_enabled: false, linux_enabled: false, checked: false, state_source: "unknown")
 
 pub fn visible_rect(spec: &ControlSpec, canvas_width: f64, canvas_height: f64) -> ui.Rect:
@@ -330,7 +340,7 @@ fn test_every_control_in_each_settings_resource_has_a_fixture():
     let memory = [109,124,110,125,126,127,128,129,130,111,131,132]
     let appearance = [107,133,134,135,136,137,112,138,139,140]
     let tray = [113,141,142,143,144,145,146,114,147,148,149,150,115,152,151]
-    let advanced = [107,153,154]
+    let advanced = [107,153,154,160,161,162,163,164]
     for id in general:
         let spec = lookup(0, id)
         assert(spec.kind != "unknown" and spec.dialog_id == 101 and spec.state_source != "unknown")
@@ -396,7 +406,8 @@ fn test_tray_combos_match_measured_windows_closed_height():
 fn test_settingsproc_check_states_and_non_elevated_disables_are_recorded():
     assert(lookup(0, 120).checked and lookup(0, 120).state_source == "SettingsProc: IsShowReductConfirmation default TRUE")
     assert(lookup(2, 136).checked and lookup(3, 151).checked and lookup(3, 152).checked)
-    assert(not lookup(0, 116).checked and not lookup(1, 125).checked and not lookup(4, 153).checked)
+    assert(not lookup(0, 116).checked and not lookup(1, 125).checked and not lookup(4, 153).checked and not lookup(4, 154).checked)
+    assert(not lookup(4, 160).checked and not lookup(4, 161).checked and not lookup(4, 162).checked and not lookup(4, 163).checked and not lookup(4, 164).checked)
     assert(not lookup(0, 119).win32_non_elevated_enabled)
     for id in [125,126,127,128,129,130,131,132]:
         assert(not lookup(1, id).win32_non_elevated_enabled)
