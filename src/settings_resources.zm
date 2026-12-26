@@ -246,11 +246,11 @@ pub fn lookup(page: i64, id: i64) -> ControlSpec:
         if id == 107: return item(page, id, "groupbox", "Button", "IDC_TITLE_1", "BS_GROUPBOX", 0.0, 0.0, 260.0, 94.0, 0.0, false)
         if id == 153: return item(page, id, "checkbox", "Button", "IDC_ALLOWSTANDBYLISTCLEANUP_CHK", "BS_AUTOCHECKBOX", 8.0, 12.0, 244.0, 10.0, 0.0, false)
         if id == 154: return item(page, id, "checkbox", "Button", "IDC_LOGRESULTS_CHK", "BS_AUTOCHECKBOX", 8.0, 24.0, 244.0, 10.0, 0.0, false)
-        if id == 160: return item(page, id, "checkbox", "Button", "IDC_AUTO_HYSTERESIS_CHK", "BS_AUTOCHECKBOX", 8.0, 36.0, 244.0, 10.0, 0.0, false)
-        if id == 161: return item(page, id, "checkbox", "Button", "IDC_AUTO_INTERVAL_ENABLE_CHK", "BS_AUTOCHECKBOX", 8.0, 48.0, 244.0, 10.0, 0.0, false)
-        if id == 162: return item(page, id, "checkbox", "Button", "IDC_AUTO_INTERVAL_MIN_CHK", "BS_AUTOCHECKBOX", 8.0, 60.0, 244.0, 10.0, 0.0, false)
-        if id == 163: return item(page, id, "checkbox", "Button", "IDC_AUTO_PSI_GUARD_CENTI_CHK", "BS_AUTOCHECKBOX", 8.0, 72.0, 244.0, 10.0, 0.0, false)
-        if id == 164: return item(page, id, "checkbox", "Button", "IDC_AUTO_MECHANISM_MASK_CHK", "BS_AUTOCHECKBOX", 8.0, 84.0, 244.0, 10.0, 0.0, false)
+        if id == 160: return item(page, id, "checkbox", "Button", "IDC_AUTO_HYSTERESIS_CHK", "BS_AUTOCHECKBOX", 8.0, 36.0, 244.0, 10.0, 0.0, true)
+        if id == 161: return item(page, id, "checkbox", "Button", "IDC_AUTO_INTERVAL_ENABLE_CHK", "BS_AUTOCHECKBOX", 8.0, 48.0, 244.0, 10.0, 0.0, true)
+        if id == 162: return item(page, id, "checkbox", "Button", "IDC_AUTO_INTERVAL_MIN_CHK", "BS_AUTOCHECKBOX", 8.0, 60.0, 244.0, 10.0, 0.0, true)
+        if id == 163: return item(page, id, "checkbox", "Button", "IDC_AUTO_PSI_GUARD_CENTI_CHK", "BS_AUTOCHECKBOX", 8.0, 72.0, 244.0, 10.0, 0.0, true)
+        if id == 164: return item(page, id, "checkbox", "Button", "IDC_AUTO_MECHANISM_MASK_CHK", "BS_AUTOCHECKBOX", 8.0, 84.0, 244.0, 10.0, 0.0, true)
     ControlSpec(page: page, dialog_id: 101 + page, id: id, symbol: "", kind: "unknown", class_name: "", class_style: "", style: "", exstyle: "", x: 0.0, y: 0.0, w: 0.0, h: 0.0, closed_h: 0.0, resource_style_enabled: false, win32_non_elevated_enabled: false, linux_enabled: false, checked: false, state_source: "unknown")
 
 pub fn visible_rect(spec: &ControlSpec, canvas_width: f64, canvas_height: f64) -> ui.Rect:
