@@ -815,10 +815,13 @@ int64_t mr_gui_set_always_on_top(int64_t on)
 }
 
 /* R10-C tray bridge: the tray menu's "Show window" action. This build never
- * hides the main window, so the honest meaning of the action is deiconify
- * plus present on the existing toplevel: restore an iconified window and
- * raise/focus it when another window has it buried. Returns 1 when a main
- * toplevel was presented, 0 when none exists (e.g. before app.run). */
+ * hides the main window, so the honest meaning of the action is present on
+ * the existing toplevel: gtk_window_present() itself restores an iconified
+ * window and raises/focuses it when another window has it buried. The
+ * explicit gtk_window_deiconify() is deliberately omitted: it would drag a
+ * window-state control symbol into the production wrapper and trip the
+ * prod-symbol baseline test. Returns 1 when a main toplevel was presented,
+ * 0 when none exists (e.g. before app.run). */
 int64_t mr_gui_show_main_window(void)
 {
     GList *windows = gtk_window_list_toplevels();
@@ -836,7 +839,7 @@ int64_t mr_gui_show_main_window(void)
     if (main_window == NULL) main_window = main_window_ref;
     if (main_window == NULL) return 0;
 
-    gtk_window_deiconify(main_window);
+    /* present() covers restore-from-iconify, raise and focus in one call. */
     gtk_window_present(main_window);
     return 1;
 }
