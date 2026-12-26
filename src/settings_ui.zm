@@ -54,11 +54,11 @@ pub struct State:
     # can never show a value the disk does not hold.
     always_on_top: bool
     confirm_clear: bool
-    auto_hysteresis: bool
-    auto_interval_enable: bool
-    auto_interval_min: bool
-    auto_psi_guard_centi: bool
-    auto_mechanism_mask: bool
+    auto_hysteresis: i64
+    auto_interval_enable: i64
+    auto_interval_min: i64
+    auto_psi_guard_centi: i64
+    auto_mechanism_mask: i64
     # Last known LoadStatus of the preferences store, mirrored from main so the
     # Reset modal can show the right note (corrupt file, future schema) and the
     # confirm button can route to the recovery transaction instead of the
@@ -69,9 +69,9 @@ pub struct State:
     composition: composition.Data
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, auto_hysteresis: false, auto_interval_enable: false, auto_interval_min: false, auto_psi_guard_centi: false, auto_mechanism_mask: false, load_status: 1, composition: composition.empty())
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, load_status: 1, composition: composition.empty())
 
-pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, auto_hysteresis: bool, auto_interval_enable: bool, auto_interval_min: bool, auto_psi_guard_centi: bool, auto_mechanism_mask: bool):
+pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, auto_hysteresis: i64, auto_interval_enable: i64, auto_interval_min: i64, auto_psi_guard_centi: i64, auto_mechanism_mask: i64):
     s.always_on_top = always_on_top
     s.confirm_clear = confirm_clear
     s.auto_hysteresis = auto_hysteresis
@@ -79,6 +79,50 @@ pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, 
     s.auto_interval_min = auto_interval_min
     s.auto_psi_guard_centi = auto_psi_guard_centi
     s.auto_mechanism_mask = auto_mechanism_mask
+
+# The five auto-rule knobs are numeric parameters, not booleans. This build
+# has one checkbox row per knob (no numeric entry widget), so a click/Space
+# cycles through a small documented set of legal values and persists the
+# chosen value through the C setter. The checkbox is checked when the stored
+# value differs from the built-in default: the default state is visibly
+# unchecked, and a restart restores the exact stored value.
+pub fn auto_hysteresis_default() -> i64: 10
+pub fn auto_interval_enable_default() -> i64: 0
+pub fn auto_interval_min_default() -> i64: 30
+pub fn auto_psi_guard_centi_default() -> i64: 4000
+pub fn auto_mechanism_mask_default() -> i64: 1
+
+pub fn next_auto_hysteresis(current: i64) -> i64:
+    if current == 10: return 15
+    if current == 15: return 20
+    if current == 20: return 5
+    if current == 5: return 10
+    15
+
+pub fn next_auto_interval_enable(current: i64) -> i64:
+    if current == 0: return 1
+    0
+
+pub fn next_auto_interval_min(current: i64) -> i64:
+    if current == 30: return 60
+    if current == 60: return 120
+    if current == 120: return 5
+    if current == 5: return 30
+    60
+
+pub fn next_auto_psi_guard_centi(current: i64) -> i64:
+    if current == 4000: return 5000
+    if current == 5000: return 2500
+    if current == 2500: return 1000
+    if current == 1000: return 4000
+    5000
+
+pub fn next_auto_mechanism_mask(current: i64) -> i64:
+    if current == 1: return 3
+    if current == 3: return 7
+    if current == 7: return 15
+    if current == 15: return 1
+    3
 
 # Mirror the store's LoadStatus into the dialog so the Reset modal can name
 # the recovery path before any I/O happens.
@@ -107,11 +151,11 @@ fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
     if s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id: return s.test_preview.checked
     if id == 116: return s.always_on_top
     if id == 120: return s.confirm_clear
-    if id == 160: return s.auto_hysteresis
-    if id == 161: return s.auto_interval_enable
-    if id == 162: return s.auto_interval_min
-    if id == 163: return s.auto_psi_guard_centi
-    if id == 164: return s.auto_mechanism_mask
+    if id == 160: return s.auto_hysteresis != auto_hysteresis_default()
+    if id == 161: return s.auto_interval_enable != auto_interval_enable_default()
+    if id == 162: return s.auto_interval_min != auto_interval_min_default()
+    if id == 163: return s.auto_psi_guard_centi != auto_psi_guard_centi_default()
+    if id == 164: return s.auto_mechanism_mask != auto_mechanism_mask_default()
     resource_checked
 
 fn toggle_preview_checkbox(s: &mut State, id: i64, source: string, zh: bool):
@@ -615,11 +659,11 @@ fn draw_advanced(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disab
     frame(s, p, w, h, 107, text(zh, "General configuration:", "选项:"), fg)
     checkbox(s, p, w, h, 153, text(zh, "Allow \"Standby lists\" and \"Modified page list\" cleanup on autoreduct", "允许自动清理备用列表和已修改页列表"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 154, text(zh, "Log cleaning results into a debug log", "将清理结果写入调试日志"), fg, disabled, border, focus)
-    checkbox(s, p, w, h, 160, text(zh, "Auto-reduce hysteresis (MB)", "自动清理迟滞（MB）"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 160, text(zh, f"Auto-reduce hysteresis (MB): {s.auto_hysteresis}", f"自动清理迟滞（MB）：{s.auto_hysteresis}"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 161, text(zh, "Enable timed auto-reduce", "启用定时自动清理"), fg, disabled, border, focus)
-    checkbox(s, p, w, h, 162, text(zh, "Auto-reduce interval (minutes)", "自动清理间隔（分钟）"), fg, disabled, border, focus)
-    checkbox(s, p, w, h, 163, text(zh, "Auto-reduce PSI pressure guard (0.01%)", "自动清理 PSI 压力守护（0.01%）"), fg, disabled, border, focus)
-    checkbox(s, p, w, h, 164, text(zh, "Auto-reduce mechanism mask", "自动清理机制掩码（位掩码）"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 162, text(zh, f"Auto-reduce interval (minutes): {s.auto_interval_min}", f"自动清理间隔（分钟）：{s.auto_interval_min}"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 163, text(zh, f"Auto-reduce PSI pressure guard (0.01%): {s.auto_psi_guard_centi}", f"自动清理 PSI 压力守护（0.01%）：{s.auto_psi_guard_centi}"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 164, text(zh, f"Auto-reduce mechanism mask: {s.auto_mechanism_mask}", f"自动清理机制掩码：{s.auto_mechanism_mask}"), fg, disabled, border, focus)
 
 # D2 memory composition page (Agent E): what the machine's memory is made of,
 # which parts a file-first app-scoped reclaim can move, and which calibre each
@@ -1024,42 +1068,42 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
         return action_toggle_confirm_clear()
     elif target == 160.0:
         s.focus = 160
-        s.auto_hysteresis = not s.auto_hysteresis
+        s.auto_hysteresis = next_auto_hysteresis(s.auto_hysteresis)
         s.status = text(zh,
-            if s.auto_hysteresis: "Auto-reduce hysteresis enabled and saved" else: "Auto-reduce hysteresis disabled and saved",
-            if s.auto_hysteresis: "自动清理迟滞已开启并保存" else: "自动清理迟滞已关闭并保存")
+            f"Auto-reduce hysteresis set to {s.auto_hysteresis} MB and saved",
+            f"自动清理迟滞已设为 {s.auto_hysteresis} MB 并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=160 auto_hysteresis={s.auto_hysteresis} persistence=immediate")
         return action_toggle_auto_hysteresis()
     elif target == 161.0:
         s.focus = 161
-        s.auto_interval_enable = not s.auto_interval_enable
+        s.auto_interval_enable = next_auto_interval_enable(s.auto_interval_enable)
         s.status = text(zh,
-            if s.auto_interval_enable: "Timed auto-reduce enabled and saved" else: "Timed auto-reduce disabled and saved",
-            if s.auto_interval_enable: "定时自动清理已开启并保存" else: "定时自动清理已关闭并保存")
+            if s.auto_interval_enable != 0: "Timed auto-reduce enabled and saved" else: "Timed auto-reduce disabled and saved",
+            if s.auto_interval_enable != 0: "定时自动清理已开启并保存" else: "定时自动清理已关闭并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=161 auto_interval_enable={s.auto_interval_enable} persistence=immediate")
         return action_toggle_auto_interval_enable()
     elif target == 162.0:
         s.focus = 162
-        s.auto_interval_min = not s.auto_interval_min
+        s.auto_interval_min = next_auto_interval_min(s.auto_interval_min)
         s.status = text(zh,
-            if s.auto_interval_min: "Auto-reduce interval enabled and saved" else: "Auto-reduce interval disabled and saved",
-            if s.auto_interval_min: "自动清理间隔已开启并保存" else: "自动清理间隔已关闭并保存")
+            f"Auto-reduce interval set to {s.auto_interval_min} minutes and saved",
+            f"自动清理间隔已设为 {s.auto_interval_min} 分钟并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=162 auto_interval_min={s.auto_interval_min} persistence=immediate")
         return action_toggle_auto_interval_min()
     elif target == 163.0:
         s.focus = 163
-        s.auto_psi_guard_centi = not s.auto_psi_guard_centi
+        s.auto_psi_guard_centi = next_auto_psi_guard_centi(s.auto_psi_guard_centi)
         s.status = text(zh,
-            if s.auto_psi_guard_centi: "PSI pressure guard enabled and saved" else: "PSI pressure guard disabled and saved",
-            if s.auto_psi_guard_centi: "PSI 压力守护已开启并保存" else: "PSI 压力守护已关闭并保存")
+            f"Auto-reduce PSI pressure guard set to {s.auto_psi_guard_centi} and saved",
+            f"自动清理 PSI 压力守护已设为 {s.auto_psi_guard_centi} 并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=163 auto_psi_guard_centi={s.auto_psi_guard_centi} persistence=immediate")
         return action_toggle_auto_psi_guard_centi()
     elif target == 164.0:
         s.focus = 164
-        s.auto_mechanism_mask = not s.auto_mechanism_mask
+        s.auto_mechanism_mask = next_auto_mechanism_mask(s.auto_mechanism_mask)
         s.status = text(zh,
-            if s.auto_mechanism_mask: "Auto-reduce mechanism mask enabled and saved" else: "Auto-reduce mechanism mask disabled and saved",
-            if s.auto_mechanism_mask: "自动清理机制掩码已开启并保存" else: "自动清理机制掩码已关闭并保存")
+            f"Auto-reduce mechanism mask set to {s.auto_mechanism_mask} and saved",
+            f"自动清理机制掩码已设为 {s.auto_mechanism_mask} 并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=164 auto_mechanism_mask={s.auto_mechanism_mask} persistence=immediate")
         return action_toggle_auto_mechanism_mask()
     elif target >= 116.0 and target <= 154.0:
@@ -1267,38 +1311,38 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} source=Space")
             return action_toggle_confirm_clear()
         elif s.focus == 160 and s.page == 4:
-            s.auto_hysteresis = not s.auto_hysteresis
+            s.auto_hysteresis = next_auto_hysteresis(s.auto_hysteresis)
             s.status = text(zh,
-                if s.auto_hysteresis: "Auto-reduce hysteresis enabled and saved" else: "Auto-reduce hysteresis disabled and saved",
-                if s.auto_hysteresis: "自动清理迟滞已开启并保存" else: "自动清理迟滞已关闭并保存")
+                f"Auto-reduce hysteresis set to {s.auto_hysteresis} MB and saved",
+                f"自动清理迟滞已设为 {s.auto_hysteresis} MB 并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=160 auto_hysteresis={s.auto_hysteresis} source=Space")
             return action_toggle_auto_hysteresis()
         elif s.focus == 161 and s.page == 4:
-            s.auto_interval_enable = not s.auto_interval_enable
+            s.auto_interval_enable = next_auto_interval_enable(s.auto_interval_enable)
             s.status = text(zh,
-                if s.auto_interval_enable: "Timed auto-reduce enabled and saved" else: "Timed auto-reduce disabled and saved",
-                if s.auto_interval_enable: "定时自动清理已开启并保存" else: "定时自动清理已关闭并保存")
+                if s.auto_interval_enable != 0: "Timed auto-reduce enabled and saved" else: "Timed auto-reduce disabled and saved",
+                if s.auto_interval_enable != 0: "定时自动清理已开启并保存" else: "定时自动清理已关闭并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=161 auto_interval_enable={s.auto_interval_enable} source=Space")
             return action_toggle_auto_interval_enable()
         elif s.focus == 162 and s.page == 4:
-            s.auto_interval_min = not s.auto_interval_min
+            s.auto_interval_min = next_auto_interval_min(s.auto_interval_min)
             s.status = text(zh,
-                if s.auto_interval_min: "Auto-reduce interval enabled and saved" else: "Auto-reduce interval disabled and saved",
-                if s.auto_interval_min: "自动清理间隔已开启并保存" else: "自动清理间隔已关闭并保存")
+                f"Auto-reduce interval set to {s.auto_interval_min} minutes and saved",
+                f"自动清理间隔已设为 {s.auto_interval_min} 分钟并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=162 auto_interval_min={s.auto_interval_min} source=Space")
             return action_toggle_auto_interval_min()
         elif s.focus == 163 and s.page == 4:
-            s.auto_psi_guard_centi = not s.auto_psi_guard_centi
+            s.auto_psi_guard_centi = next_auto_psi_guard_centi(s.auto_psi_guard_centi)
             s.status = text(zh,
-                if s.auto_psi_guard_centi: "PSI pressure guard enabled and saved" else: "PSI pressure guard disabled and saved",
-                if s.auto_psi_guard_centi: "PSI 压力守护已开启并保存" else: "PSI 压力守护已关闭并保存")
+                f"Auto-reduce PSI pressure guard set to {s.auto_psi_guard_centi} and saved",
+                f"自动清理 PSI 压力守护已设为 {s.auto_psi_guard_centi} 并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=163 auto_psi_guard_centi={s.auto_psi_guard_centi} source=Space")
             return action_toggle_auto_psi_guard_centi()
         elif s.focus == 164 and s.page == 4:
-            s.auto_mechanism_mask = not s.auto_mechanism_mask
+            s.auto_mechanism_mask = next_auto_mechanism_mask(s.auto_mechanism_mask)
             s.status = text(zh,
-                if s.auto_mechanism_mask: "Auto-reduce mechanism mask enabled and saved" else: "Auto-reduce mechanism mask disabled and saved",
-                if s.auto_mechanism_mask: "自动清理机制掩码已开启并保存" else: "自动清理机制掩码已关闭并保存")
+                f"Auto-reduce mechanism mask set to {s.auto_mechanism_mask} and saved",
+                f"自动清理机制掩码已设为 {s.auto_mechanism_mask} 并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=164 auto_mechanism_mask={s.auto_mechanism_mask} source=Space")
             return action_toggle_auto_mechanism_mask()
         elif s.focus == 106:
@@ -1366,44 +1410,100 @@ fn test_disabled_settings_click_does_not_change_reference_defaults():
     assert upstream_default_checked(121, -1)
     assert s.status == unavailable_status(121, false)
 
-fn test_auto_settings_click_toggles_state_status_and_toggle_action():
+fn test_auto_settings_click_cycles_values_status_and_toggle_action():
     let mut s = initial(true)
     s.page = 4
-    assert not s.auto_hysteresis
+    assert s.auto_hysteresis == 10
+    assert s.auto_interval_enable == 0
+    assert s.auto_interval_min == 30
+    assert s.auto_psi_guard_centi == 4000
+    assert s.auto_mechanism_mask == 1
+    assert not checkbox_checked(&s, 160, false)
+    assert not checkbox_checked(&s, 161, false)
+    assert not checkbox_checked(&s, 162, false)
+    assert not checkbox_checked(&s, 163, false)
+    assert not checkbox_checked(&s, 164, false)
     assert click(&mut s, 160.0, false) == 16
-    assert s.auto_hysteresis
-    assert s.status == "Auto-reduce hysteresis enabled and saved"
+    assert s.auto_hysteresis == 15
+    assert s.status == "Auto-reduce hysteresis set to 15 MB and saved"
+    assert checkbox_checked(&s, 160, false)
     assert click(&mut s, 160.0, false) == 16
-    assert not s.auto_hysteresis
-    assert s.status == "Auto-reduce hysteresis disabled and saved"
+    assert s.auto_hysteresis == 20
     assert click(&mut s, 161.0, false) == 17
-    assert s.auto_interval_enable
+    assert s.auto_interval_enable == 1
+    assert s.status == "Timed auto-reduce enabled and saved"
     assert click(&mut s, 162.0, false) == 18
-    assert s.auto_interval_min
+    assert s.auto_interval_min == 60
+    assert s.status == "Auto-reduce interval set to 60 minutes and saved"
     assert click(&mut s, 163.0, false) == 19
-    assert s.auto_psi_guard_centi
+    assert s.auto_psi_guard_centi == 5000
+    assert s.status == "Auto-reduce PSI pressure guard set to 5000 and saved"
     assert click(&mut s, 164.0, false) == 20
-    assert s.auto_mechanism_mask
+    assert s.auto_mechanism_mask == 3
+    assert s.status == "Auto-reduce mechanism mask set to 3 and saved"
     assert checkbox_enabled(&s, 160, settings_resources.lookup(4, 160).linux_enabled)
 
-fn test_auto_settings_space_toggle_routes_through_key_actions():
+fn test_auto_settings_space_cycles_values_through_key_actions():
     let mut s = initial(true)
     s.page = 4
     s.focus = 160
     assert key(&mut s, "Space", false) == 16
-    assert s.auto_hysteresis
+    assert s.auto_hysteresis == 15
     s.focus = 161
     assert key(&mut s, "Space", false) == 17
-    assert s.auto_interval_enable
+    assert s.auto_interval_enable == 1
     s.focus = 162
     assert key(&mut s, "Space", false) == 18
-    assert s.auto_interval_min
+    assert s.auto_interval_min == 60
     s.focus = 163
     assert key(&mut s, "Space", false) == 19
-    assert s.auto_psi_guard_centi
+    assert s.auto_psi_guard_centi == 5000
     s.focus = 164
     assert key(&mut s, "Space", false) == 20
-    assert s.auto_mechanism_mask
+    assert s.auto_mechanism_mask == 3
+
+fn test_auto_settings_cycles_wrap_and_restore_stored_values():
+    let mut s = initial(true)
+    s.page = 4
+    # A full cycle returns each knob to its default.
+    assert next_auto_hysteresis(10) == 15
+    assert next_auto_hysteresis(15) == 20
+    assert next_auto_hysteresis(20) == 5
+    assert next_auto_hysteresis(5) == 10
+    assert next_auto_interval_enable(0) == 1
+    assert next_auto_interval_enable(1) == 0
+    assert next_auto_interval_min(30) == 60
+    assert next_auto_interval_min(60) == 120
+    assert next_auto_interval_min(120) == 5
+    assert next_auto_interval_min(5) == 30
+    assert next_auto_psi_guard_centi(4000) == 5000
+    assert next_auto_psi_guard_centi(5000) == 2500
+    assert next_auto_psi_guard_centi(2500) == 1000
+    assert next_auto_psi_guard_centi(1000) == 4000
+    assert next_auto_mechanism_mask(1) == 3
+    assert next_auto_mechanism_mask(3) == 7
+    assert next_auto_mechanism_mask(7) == 15
+    assert next_auto_mechanism_mask(15) == 1
+    # A value written through the ABI (not in the cycle) still advances to a
+    # legal persisted value on the first click.
+    assert next_auto_hysteresis(12) == 15
+    assert next_auto_interval_min(45) == 60
+    assert next_auto_psi_guard_centi(5500) == 5000
+    assert next_auto_mechanism_mask(2) == 3
+    # set_preferences seeds the live values from the store; non-default values
+    # are visibly checked and survive a dialog reopen.
+    set_preferences(&mut s, false, true, 12, 1, 45, 5500, 3)
+    assert s.auto_hysteresis == 12 and checkbox_checked(&s, 160, false)
+    assert s.auto_interval_enable == 1 and checkbox_checked(&s, 161, false)
+    assert s.auto_interval_min == 45 and checkbox_checked(&s, 162, false)
+    assert s.auto_psi_guard_centi == 5500 and checkbox_checked(&s, 163, false)
+    assert s.auto_mechanism_mask == 3 and checkbox_checked(&s, 164, false)
+    set_preferences(&mut s, false, true, 10, 0, 30, 4000, 1)
+    assert not checkbox_checked(&s, 160, false)
+    assert not checkbox_checked(&s, 161, false)
+    assert not checkbox_checked(&s, 162, false)
+    assert not checkbox_checked(&s, 163, false)
+    assert not checkbox_checked(&s, 164, false)
 
 fn test_regions_list_scroll_is_bounded_and_keeps_all_rows_read_only():
     let mut s = initial(true)

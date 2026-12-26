@@ -806,7 +806,7 @@ fn sync_persisted_window_preferences(s: &mut MainWindow):
     let applied = mr_gui_set_always_on_top(if s.always_on_top: 1 else: 0)
     if s.test_mode: mr_runtime_emit(f"CI_KEEP_ABOVE enabled={s.always_on_top} applied={applied != 0} source=preferences")
     if s.settings_open:
-        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, mr_preferences_auto_hysteresis() != 0, mr_preferences_auto_interval_enable() != 0, mr_preferences_auto_interval_min() != 0, mr_preferences_auto_psi_guard_centi() != 0, mr_preferences_auto_mechanism_mask() != 0)
+        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
 
 fn persist_always_on_top(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
@@ -820,39 +820,33 @@ fn persist_confirm_clear(s: &mut MainWindow, on: bool):
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=confirm_clear value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
-# R10-F B3: the auto-page checkboxes persist through the same transactional
-# store as every other preference. Toggling a rule on writes its legal
-# default value (setting the rule active); toggling it off leaves the stored
-# value untouched — except auto_interval_enable, whose 0/1 flag is itself the
-# state, so off writes 0.
-fn persist_auto_hysteresis(s: &mut MainWindow, on: bool):
-    if not on: return
-    let result = mr_preferences_set_auto_hysteresis(10)
-    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_hysteresis value=10 status={result} known={mr_preferences_values_known() != 0}")
+# R10-F B3 / R10-FINAL: the auto-page controls persist through the same
+# transactional store as every other preference. The four numeric knobs cycle
+# through legal values in settings_ui; the interval-enable flag is 0/1. Each
+# handler writes the exact value the UI shows and re-applies the store result.
+fn persist_auto_hysteresis(s: &mut MainWindow, value: i64):
+    let result = mr_preferences_set_auto_hysteresis(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_hysteresis value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
-fn persist_auto_interval_enable(s: &mut MainWindow, on: bool):
-    let value = if on: 1 else: 0
+fn persist_auto_interval_enable(s: &mut MainWindow, value: i64):
     let result = mr_preferences_set_auto_interval_enable(value)
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_interval_enable value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
-fn persist_auto_interval_min(s: &mut MainWindow, on: bool):
-    if not on: return
-    let result = mr_preferences_set_auto_interval_min(30)
-    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_interval_min value=30 status={result} known={mr_preferences_values_known() != 0}")
+fn persist_auto_interval_min(s: &mut MainWindow, value: i64):
+    let result = mr_preferences_set_auto_interval_min(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_interval_min value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
-fn persist_auto_psi_guard_centi(s: &mut MainWindow, on: bool):
-    if not on: return
-    let result = mr_preferences_set_auto_psi_guard_centi(4000)
-    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_psi_guard_centi value=4000 status={result} known={mr_preferences_values_known() != 0}")
+fn persist_auto_psi_guard_centi(s: &mut MainWindow, value: i64):
+    let result = mr_preferences_set_auto_psi_guard_centi(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_psi_guard_centi value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
-fn persist_auto_mechanism_mask(s: &mut MainWindow, on: bool):
-    if not on: return
-    let result = mr_preferences_set_auto_mechanism_mask(1)
-    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_mechanism_mask value=1 status={result} known={mr_preferences_values_known() != 0}")
+fn persist_auto_mechanism_mask(s: &mut MainWindow, value: i64):
+    let result = mr_preferences_set_auto_mechanism_mask(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_mechanism_mask value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
 
@@ -4089,7 +4083,7 @@ fn tray_face_push(s: &mut MainWindow):
     let psi_centi = memory.psi_some_avg10_centi() catch e: -1
     let applied = mr_tray_update(percent, tier, psi_centi, if s.zh: 1 else: 0)
     if s.test_mode:
-        mr_runtime_emit(f"CI_TRAY_UPDATE percent_hundredths={percent} tier={tier} psi_centi={psi_centi} applied={applied}")
+        mr_runtime_emit(f"CI_TRAY_UPDATE percent_hundredths={percent} tier={tier} psi_centi={psi_centi} applied={applied} ring_len={tray.ring_len(&s.tray_ring)}")
 
 fn finish_clean_simulation(s: &mut MainWindow, bridge_result: i64):
     let state = clean_result_state(bridge_result)
@@ -4121,7 +4115,7 @@ fn sample_for_ui(s: &mut MainWindow) -> memory.Snapshot!string:
 
 fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool, load_status: i64) -> settings_ui.State:
     let mut settings = settings_ui.initial(test_mode)
-    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear, mr_preferences_auto_hysteresis() != 0, mr_preferences_auto_interval_enable() != 0, mr_preferences_auto_interval_min() != 0, mr_preferences_auto_psi_guard_centi() != 0, mr_preferences_auto_mechanism_mask() != 0)
+    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
     settings_ui.set_load_status(&mut settings, load_status)
     settings
 

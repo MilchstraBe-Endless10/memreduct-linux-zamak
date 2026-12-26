@@ -178,6 +178,32 @@ class TestAutoRuleKnobs(unittest.TestCase):
             self.assertEqual(getattr(lib, getter)(), expected, getter)
         self.assertEqual(self.config.read_bytes(), DEFAULTS)
 
+    def test_ui_cycle_values_persist_and_reload(self):
+        """The values the settings UI cycles to (15/1/60/5000/3) round-trip
+        through the same store and are read back by a fresh library."""
+        self.make_config()
+        lib = self.build_lib()
+        self.assertEqual(lib.mr_preferences_load(), 1)
+        ui_values = (15, 1, 60, 5000, 3)
+        for (setter, _), value in zip(SETTERS, ui_values):
+            self.assertEqual(getattr(lib, setter)(value), COMMITTED_DURABLE)
+        expected = (
+            b'schema=2\nlanguage=en\ntheme=light\n'
+            b'auto_hysteresis=15\n'
+            b'auto_interval_enable=1\n'
+            b'auto_interval_min=60\n'
+            b'auto_psi_guard_centi=5000\n'
+            b'auto_mechanism_mask=3\n'
+        )
+        self.assertEqual(self.config.read_bytes(), expected)
+
+        fresh = self.work / 'libprefs-ui-fresh.so'
+        compile_store(fresh, self.root)
+        fresh_lib = bind_api(ctypes.CDLL(str(fresh)))
+        self.assertEqual(fresh_lib.mr_preferences_load(), 1)
+        for (getter, _), value in zip(GETTERS, ui_values):
+            self.assertEqual(getattr(fresh_lib, getter)(), value, getter)
+
 
 if __name__ == '__main__':
     unittest.main()

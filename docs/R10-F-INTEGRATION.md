@@ -29,30 +29,36 @@ R10-F 批次 `feat/r10-f-integration` 分支，自基线 `e60ebb7`（t6 前）�
 
 - 五个 checkbox 挂在 advanced 列：`let advanced = [107,153,154,160,161,162,163,164]`（:343），
   groupbox 107 高度扩至 94（腾出 5 × 12 DLU 行位）。
-- 机制对应 zero-fill：初始不勾选（:410 断言），勾选即显式写默认值——**不会静默激活**
-  （见 §5 红线）。
+- **R10-FINAL 语义修正（2026-12-26）**：R10-F 原实现把四个数值旋钮的勾选态写成
+  `mr_preferences_auto_*() != 0`，而它们的默认值（10/30/4000/1）本来就非零，导致
+  打开设置窗即显示勾选、取消勾选不落盘、重启后又变回勾选。R10-FINAL 改为：
+  - 四个数值旋钮（160/162/163/164）的 checkbox 表示「已偏离默认值」：默认值不勾选；
+    点击/空格在合法值集合内循环并立即经 C setter 落盘（160: 10→15→20→5→10；
+    162: 30→60→120→5→30；163: 4000→5000→2500→1000→4000；164: 1→3→7→15→1）；
+  - 161（interval_enable）仍是 0/1 开关：0→1→0；
+  - 标签显示当前值（如 `Auto-reduce hysteresis (MB): 15`），重启后从存储读回并显示；
+  - 经 ABI 写入的非循环值（如 12/45/5500/3）首次点击会前进到集合内下一个合法值。
+  默认值仍不写行（稀疏序列化不变），因此默认文件保持 33 字节 schema=1。
 
 ## 3. UI 状态与动作（settings_ui.zm，t8 `c74759a` / t10 `f988421`）
 
-- `State` 增 5 个 bool（160..164 勾选态）；initial 与 `set_preferences`（7 参）
-  同步读写；`checkbox_checked` 覆盖 160–164；page_control_ids 收录。
+- `State` 增 5 个 i64（160..164 当前值，默认 10/0/30/4000/1）；initial 与
+  `set_preferences`（7 参）同步读写；`checkbox_checked` 覆盖 160–164（数值旋钮
+  = 偏离默认值，161 = 非 0）；page_control_ids 收录。
 - 绘制走 `checkbox_enabled`（:346）自动正常色；hit :883-887 / 映射测试 :1247。
 - click 5 分支（:1024 后）+ Space 5 分支（:1222 后）+ `next_focus` 迁移；
-  5 组断言 + 2 个新测试。
+  5 组断言 + 3 个新测试（含循环回绕与 ABI 非循环值）。
 - 157..159（threshold/cooldown/interval 数值控件）不在本批改动范围，仍按既有
-  路径运行——注意 160 的语义是复选框勾选显式写默认，不做数值编辑。
+  路径运行——160/162/163/164 以「点击循环合法值」代替数值键入。
 
 ## 4. 主程序接线（main.zm，t11 `8f37d3e`）
 
 - 5 个 setter extern（:373-377，此前只 extern getter）。
 - 5 个 `persist_auto_*` 函数（:828-852/820 区）：
-  - 勾选 → `mr_preferences_set_auto_*(合法默认)`（hysteresis=10 / interval_enable=1 /
-    interval_min=30 / psi_guard_centi=4000 / mask=1），随后 `apply_stored_preferences`
-    **立即生效**；
-  - 取消 → 不写（`if not on: return`，回到默认=0 语义），**interval_enable 例外：
-    取消时显式写 0**——因为 interval_enable 的默认就是 0，必须落 0 才能撤销之前
-    的 1（否则重启后残留 1）。
-  - 每个 persist 后 emit `CI_PREFERENCE_SAVE`（field=槽位）供 CI 观测。
+  - 每个函数接收 UI 当前值（i64），调用 `mr_preferences_set_auto_*(value)`，
+    随后 `apply_stored_preferences` **立即生效**；
+  - 默认值不写行（稀疏序列化），非默认值写行并升级 schema=2；
+  - 每个 persist 后 emit `CI_PREFERENCE_SAVE`（field=槽位, value=实际值）供 CI 观测。
 - action 16–20 分发（settings_mouse_up :5166+ 与 settings_key :5199+ 两处同构）：
   16→hysteresis / 17→interval_enable / 18→interval_min / 19→psi / 20→mask。
 
@@ -60,7 +66,7 @@ R10-F 批次 `feat/r10-f-integration` 分支，自基线 `e60ebb7`（t6 前）�
 
 | 红线 | 落地位置 |
 |---|---|
-| 自动模式默认关闭、不得悄悄激活 | 默认 enabled=0、interval_enable=0（C 侧 + UI 初始不勾）；UI 勾选是**显式**用户动作才写 1 |
+| 自动模式默认关闭、不得悄悄激活 | 默认 enabled=0、interval_enable=0（C 侧 + UI 初始不勾）；UI 勾选是**显式**用户动作才写非默认值/1 |
 | 只走白名单内机制 | mask 默认 1（file-first 作用域），setter 槽位 11 校验 1..15；桥接层全局 drop_caches 位仍映射 -1（R10-D 不变） |
 | 不越界写存储 | 五个 setter 全走 `store_transaction(7..11)` 值校验（preferences_store.c:1107-1125 区），越界回退默认、不拒整文件 |
 | byte-identical | t7..t12 **不改任何既有行内容**：116/120/153/154 既有行、既有序列化顺序（hysteresis→interval_enable→interval_min→psi→mask）全部保持 |
@@ -98,7 +104,8 @@ gdb 实跑，本地不作伪）。
 
 ## 8. 未决 / 下一步
 
-- 数值编辑控件（threshold/cooldown/interval 的 SpinBox 语义）不在本批；目前 160
-  语义固定为「勾选=写默认」，不提供任意数值键入。
+- 数值编辑控件（threshold/cooldown/interval 的 SpinBox 语义）不在本批；160/162/163/164
+  以「点击循环合法值」代替任意数值键入（R10-FINAL 修正了原「勾选=写默认」导致的
+  初始勾选/取消不落盘缺陷）。
 - p3a ABI 脚本在无生产二进制的 CI 环境预期 NOT RUN（保留 `bash -n` 语法门槛）。
 - 分支未推送；集成/合并由 coordinator 统一处理（沿用 R10-B/C 交接约定）。
