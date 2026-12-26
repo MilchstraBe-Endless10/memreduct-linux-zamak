@@ -5,7 +5,7 @@
 - 基线：PR #55 已合并（merge commit `6448a355c747792a49c4c57d75f81cfa44db83e3`，
   main CI run 51952749370 success）；main 历史含 R8 → R9 → R9.1 → R9.2 → R10-A..F →
   R10-FINAL（`aa650b5`）
-- 统一 Draft PR：__PR_LINK__
+- 统一 Draft PR：https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/56
 - 状态枚举：**VERIFIED** / **FAILED** / **NOT VERIFIED** / **NOT RUN** / **BLOCKED**
 
 ## 1. 结论
@@ -23,9 +23,9 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 |---|---|
 | main 基线 | `6448a355c747792a49c4c57d75f81cfa44db83e3`（PR #55 合并提交） |
 | 工作分支 | `feat/r11-release`（自 `origin/main` 创建） |
-| 最终 HEAD | __HEAD__ |
-| 统一 Draft PR | __PR_LINK__ |
-| CI | __CI__ |
+| 最终 HEAD | d245537（代码与测试修复提交；PR 链接与 CI 结果记录提交在其后） |
+| 统一 Draft PR | https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/56 |
+| CI | PASS（PR #56，head d245537，15/15 checks 全绿；该 head 的 6 个 workflow run 全部 success） |
 
 ## 3. 验收矩阵
 
@@ -43,6 +43,17 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 | R11 安装器 release 测试 | `tests/test_r11_install_release.py` | 11 tests OK | **VERIFIED** |
 | R11 p3a 车道竞态回归 | `tests/test_r11_hyprland_lane.py` | 4 tests OK | **VERIFIED** |
 | R11 自动清理受控验收 | `tests/test_r11_auto_acceptance.py` | 12 tests OK | **VERIFIED** |
+| CI 全量 unittest（head `d245537`） | `linux` job | 1244 tests OK（skipped=33，expected failures=1，324.248 s） | **VERIFIED** |
+
+- CI 首轮（head `a996cb6`）`linux` 失败于既有 flake：`tests/test_crossproc_candidates.py`
+  的固定夹具 PID（5000..5039）与 runner 测试进程自身 PID（5018）冲突，扫描器按设计跳过
+  自身 PID，导致 `test_candidate_after_previous_32_row_limit_is_offered` 得到 40 != 41。
+  已在 `d245537` 修复（`add_process` 夹具 PID 避开测试进程自身 PID，直接写夹具改用
+  `add_process` 返回目录），本地 26 tests OK + 自身 PID 碰撞模拟通过；`d245537` 的
+  `linux` 全量 1244 tests OK。
+- 统一 Draft PR CI（head `d245537`）：15/15 checks 全绿；该 head 的 6 个 workflow run
+  （`build-and-test` pull_request + push、`input-integrity`、`P2A-R4 isolated GUI probes`、
+  `P2B production main window`、`R8-R1 opt-in candidate gate evidence`）全部 success。
 
 ### 3.2 正式 production-release 产物
 
