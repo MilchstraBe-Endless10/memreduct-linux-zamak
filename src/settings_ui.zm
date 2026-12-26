@@ -107,6 +107,11 @@ fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
     if s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id: return s.test_preview.checked
     if id == 116: return s.always_on_top
     if id == 120: return s.confirm_clear
+    if id == 160: return s.auto_hysteresis
+    if id == 161: return s.auto_interval_enable
+    if id == 162: return s.auto_interval_min
+    if id == 163: return s.auto_psi_guard_centi
+    if id == 164: return s.auto_mechanism_mask
     resource_checked
 
 fn toggle_preview_checkbox(s: &mut State, id: i64, source: string, zh: bool):
@@ -163,7 +168,7 @@ fn page_control_ids(index: i64) -> string:
     # Page 5 (memory composition) owns no upstream resources: it draws fixed
     # child-rect rows, so there is nothing to list.
     if index == 5: return ""
-    "153,154"
+    "153,154,160,161,162,163,164"
 
 fn child(s: &State, w: f64, h: f64, x: f64, y: f64, width: f64, height: f64) -> ui.Rect:
     ui_geometry.settings_child_rect(w, h, x, y, width, height)
@@ -367,6 +372,11 @@ fn checkbox(s: &State, p: &ui.Painter, w: f64, h: f64, id: i64, title: string, f
             p.line(pixel_box.x + 5.0, pixel_box.y + 9.5, pixel_box.x + 11.0, pixel_box.y + 2.0, disabled)
     let mut text_size = 8.0
     if id == 153: text_size = 7.0
+    if id == 160: text_size = 7.0
+    if id == 161: text_size = 7.0
+    if id == 162: text_size = 7.0
+    if id == 163: text_size = 7.0
+    if id == 164: text_size = 7.0
     let label_x = r.x + ui_geometry.settings_checkbox_label_inset_px()
     let has_checkbox_focus = enabled and s.focus == id
     let mut focus_rect = ui.rect(r.x, r.y, 0.0, 0.0)
@@ -605,6 +615,11 @@ fn draw_advanced(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disab
     frame(s, p, w, h, 107, text(zh, "General configuration:", "选项:"), fg)
     checkbox(s, p, w, h, 153, text(zh, "Allow \"Standby lists\" and \"Modified page list\" cleanup on autoreduct", "允许自动清理备用列表和已修改页列表"), fg, disabled, border, focus)
     checkbox(s, p, w, h, 154, text(zh, "Log cleaning results into a debug log", "将清理结果写入调试日志"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 160, text(zh, "Auto-reduce hysteresis (MB)", "自动清理迟滞（MB）"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 161, text(zh, "Enable timed auto-reduce", "启用定时自动清理"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 162, text(zh, "Auto-reduce interval (minutes)", "自动清理间隔（分钟）"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 163, text(zh, "Auto-reduce PSI pressure guard (0.01%)", "自动清理 PSI 压力守护（0.01%）"), fg, disabled, border, focus)
+    checkbox(s, p, w, h, 164, text(zh, "Auto-reduce mechanism mask", "自动清理机制掩码（位掩码）"), fg, disabled, border, focus)
 
 # D2 memory composition page (Agent E): what the machine's memory is made of,
 # which parts a file-first app-scoped reclaim can move, and which calibre each
@@ -865,6 +880,11 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
     else:
         if resource_rect(s, 153, width, height).contains(x, y): return 153.0
         if resource_rect(s, 154, width, height).contains(x, y): return 154.0
+        if resource_rect(s, 160, width, height).contains(x, y): return 160.0
+        if resource_rect(s, 161, width, height).contains(x, y): return 161.0
+        if resource_rect(s, 162, width, height).contains(x, y): return 162.0
+        if resource_rect(s, 163, width, height).contains(x, y): return 163.0
+        if resource_rect(s, 164, width, height).contains(x, y): return 164.0
     if s.page == 5:
         # The composition page owns no upstream widgets; its rows are text and
         # only the nav/Reset/Close targets above can be hit.
