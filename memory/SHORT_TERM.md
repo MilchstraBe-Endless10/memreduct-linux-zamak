@@ -503,3 +503,40 @@
 - 验证矩阵（本机全部实测）：`python3 -m unittest discover -s tests` → **1204 项 OK（skipped=6/expected failures=1，0 失败）**；`tests.test_native` 30/30；`tests.test_r10f_auto_settings` 6/6；`zam check .` OK；`zam test .` 191/191；`zam build .` LINK OK（0982d345 新对象）；`bash -n scripts/ci/p3a-preferences-abi.sh` OK；p3a 实跑 = 缺生产二进制预期 NOT RUN（exit 0 干净提示）。工作树干净。
 - 已知风险：**zam 0.2.0 对象缓存按 wrapper（prod.c）自身文本键控，不追踪 #include 的 gui_window.c 变化**——t15 改了 gui_window.c 未动 prod.c 文本，zam 生产构建可能链旧对象致 deiconify 残留（测试走 cc 直编已证干净）；若生产构建符号表仍含 deiconify，需在 prod.c 加一行注释强制重建对象。p3a 中 gdb 实跑需生产二进制（CI 环境预期 NOT RUN）。
 - 下一步：p3a ABI 脚本在生产二进制就绪后补 gdb 实跑验收；分支未推送，集成/合并由 coordinator 统一处理（沿用 R10-B/C 交接约定）。
+
+## 2026-12-26 R10-FINAL 六线统一集成与发布候选交付（feat/r10-release，PR #55 Draft → main）
+
+- 分支/PR：统一发布分支 `feat/r10-release`（自 `feat/r10-f-integration` 快进），Draft PR #55
+  https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/55 面向 `main`，未合并；
+  PR #52/#53/#54 保持 OPEN/Draft，不删分支。
+- 提交链：`c92e80a`（P0 构建缓存修复 + 自动规则 UI 循环修复 + `r10-final-xvfb.sh` 新车道 +
+  `test_r10_build_cache.py`/`test_r10_final_acceptance.py`）→ `ebc0c2b`（五份 R10 最终报告 +
+  p2b production 车道 SIGPIPE 修复）→ `9732daa`（CI-only 测试修正：缺 gdb 的 exit 2 也算
+  NOT RUN）→ `1d87f0d`（报告写入 PR #55 链接）→ 本记录提交（CI 结果回填）。
+- P0 根因与修复：Zam 0.2.0 对象缓存按 wrapper 源文本键控，不追踪 `#include` 的
+  `gui_window.c`/`gui_window_ci.c` 变化，导致生产构建链旧对象（t15 删 deiconify 后仍残留）。
+  `scripts/zam-build.sh` 改为内容哈希键控（wrapper + 被包含源文件 + 构建参数），并新增
+  `tests/test_r10_build_cache.py` 覆盖；生产构建不再依赖陈旧对象。
+- 自动规则 UI 缺陷修复：四个数值旋钮（160/162/163/164）checkbox 改为「偏离默认值才勾选」，
+  点击/空格在合法值集合内循环并立即经 C setter 落盘，标签显示当前值；161 仍为 0/1 开关；
+  不改 preferences schema/ABI，不放宽安全门。
+- 本地验证（同一代码 HEAD `c92e80a`）：全量 unittest **1217 tests OK**（skipped=6，
+  expected failures=1，短 TMPDIR `/dev/shm/r10t`）；`zam check .` OK；`zam test .` 192/192；
+  `bash scripts/zam-build.sh .` OK（sha `e031c61b…`）；`verify_project.py` PASS（34 files）；
+  `bash -n` 39 scripts PASS；ASan/UBSan 专项 54 tests OK；生产构建 default/clean/m1 均 exit 0
+  （未安装未执行），gate 4/4 PASS ×3，P3A ABI 61 asserts ×3 PASS；Xvfb 车道
+  `r10-final-xvfb.sh` 19/19、`p3a-preferences-xvfb.sh` PASS、`p2b-production-xvfb.sh` PASS、
+  `r7-smart-clean`/`p2e`/`p3a-recovery-gui`/`input-integrity` PASS；`p3b`/`p3c` 过时
+  （SUPERSEDED，R7 智能流程取代 Clean 菜单）、`p3d` Shift+Tab 已知限制、`p2c-settings` 本机
+  NOT RUN（缺 wmctrl，CI 覆盖）。
+- CI（head `1d87f0d`）：**16/16 checks PASS**（7 个 workflow run 全部 success：
+  build-and-test ×2、P2B production ×1、P2A-R4、R8-R1 opt-in、input-integrity、d2b-local-psi；
+  含 `linux` ×2、`P2C settings window under Xvfb` ×2、X11/Wayland production、
+  m1-opt-in-candidate 4-gate、zam-cache ×2、p2e ×2、input-integrity、d2b-local-psi）。
+  明细见 `docs/R10-RELEASE-CANDIDATE.md` §3 与 `docs/R10-FINAL-ACCEPTANCE.md` §2.9。
+- 五份报告：`docs/R10-IMPLEMENTATION-REPORT.md`、`docs/R10-EFFECT-REGRESSION.md`、
+  `docs/R10-RELEASE-CANDIDATE.md`、`docs/R10-MEMREDUCT-352-PARITY.md`、
+  `docs/R10-FINAL-ACCEPTANCE.md`。
+- 未执行/红线：无真实 PAGEOUT、无全局 drop_caches、无 Swap/ZRAM/swapoff、不杀用户应用、
+  不改 Polkit/PAM、不覆盖系统安装文件、M1 不默认启用；合并需 Owner 批准（R11 批准项见
+  `docs/R10-FINAL-ACCEPTANCE.md` §5）。

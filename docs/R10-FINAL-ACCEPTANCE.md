@@ -121,8 +121,30 @@ ASan/UBSan 专项 54 tests OK。
 
 ### 2.9 统一 Draft PR CI
 
-**PENDING-CI**（推送后由 GitHub Actions 运行；结果回填到本节与
-`docs/R10-RELEASE-CANDIDATE.md`）。
+**PASS**（PR #55，head `1d87f0d`，16/16 checks 全绿；该 head 的 7 个 workflow run 全部
+`success`）：
+
+| Workflow run | 事件 | 结果 |
+|---|---|---|
+| build-and-test（51944359620） | pull_request | success |
+| build-and-test（51944355182） | push | success |
+| P2B production main window（51944359632） | pull_request | success |
+| P2A-R4 isolated GUI probes（51944359676） | pull_request | success |
+| R8-R1 opt-in candidate gate evidence（51944359689） | pull_request | success |
+| input-integrity（51944359631） | pull_request | success |
+| d2b-local-psi（51944359688） | pull_request | success |
+
+覆盖的 16 项检查：`linux` ×2、`P2C settings window under Xvfb` ×2、`zam-cache-regression` ×2、
+`Keyboard focus bridge (Return/Tab/Space) under Xvfb` ×2、`Production UI window under X11 (Xvfb)`、
+`Production UI surface under Wayland (Weston Headless / Pixman)`、`The production lane still rejects
+what it claims to reject`、`m1-opt-in-candidate build + 4-gate disassembly proof`、
+`GTK Canvas input (Xvfb / XTEST)`、`GTK Canvas lifecycle (Weston Headless / Pixman)`、
+`xvfb-input-integrity`、`d2b-local-psi`。
+
+首轮 CI（head `ebc0c2b`）仅 `linux` 失败：`test_p3a_abi_missing_binary_is_not_run_not_pass`
+断言缺生产二进制时必须打印 “Production executable missing”，但 GitHub runner 未安装 `gdb`，
+脚本先打印 “Missing ABI test command: gdb” 并同样 exit 2（NOT RUN，不是 PASS）。已在 `9732daa`
+修正测试接受任意 exit 2 的缺工具/缺二进制提示；`1d87f0d` 重跑全绿。
 
 ## 3. 生产构建与 ABI 明细
 
@@ -157,7 +179,7 @@ ASan/UBSan 专项 54 tests OK。
    `Tab` 而非 `Shift+Tab`；`p3d` 车道因此失败。实验证明仅移除拦截仍报告 `Tab`；
    本轮未改键桥。
 3. **`p2c-settings-xvfb.sh` 本机 NOT RUN**：依赖 `wmctrl`，本机未安装且无 sudo；
-   CI runner 安装 wmctrl 后可运行。
+   CI runner 安装 wmctrl 后已运行并通过（head `1d87f0d`，`P2C settings window under Xvfb` ×2 PASS）。
 4. **托盘历史曲线绘制未实现**：只有 60 槽 ring 数据与 tier 图标；`docs/R10-TRAY.md`
    提到的 sparkline 未落地，按实际代码标注。
 5. **SNI/DBusMenu 只验不实现**：Xvfb 无托盘宿主，真实桌面托盘未验证。

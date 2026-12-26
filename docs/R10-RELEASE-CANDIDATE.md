@@ -99,8 +99,8 @@ GTK 3.24.52 下完成；未安装、未执行任何特权操作。
 | `p3a-recovery-gui-xvfb.sh` | **PASS** |
 | `input-integrity-xvfb.sh` | **PASS**（36/36 到达，0 丢失） |
 | `p3b` / `p3c` / `p3d` | **FAILED / 过时或已知限制**（见 `docs/R10-FINAL-ACCEPTANCE.md` §4） |
-| `p2c-settings-xvfb.sh` | **NOT RUN（本机缺 wmctrl）** |
-| 统一 Draft PR CI | **PENDING-CI** |
+| `p2c-settings-xvfb.sh` | 本机 **NOT RUN**（缺 wmctrl）；CI **PASS**（head `1d87f0d`） |
+| 统一 Draft PR CI | **PASS**（PR #55，head `1d87f0d`，16/16 checks；7 个 workflow run 全部 success） |
 
 ## 4. Gate 反汇编汇总
 
