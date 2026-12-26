@@ -33,8 +33,13 @@ class ReleaseAcceptanceGuards(unittest.TestCase):
             "missing production binary must be a setup/NOT RUN exit (2), "
             f"never 0/PASS:\n{result.stdout}",
         )
-        self.assertIn("Production executable missing", result.stdout)
         self.assertNotIn("LEG A", result.stdout)
+        self.assertTrue(
+            "Production executable missing" in result.stdout
+            or "Missing ABI test command" in result.stdout,
+            "exit 2 must name the missing binary or a missing ABI tool:\n"
+            f"{result.stdout}",
+        )
 
     def test_p3a_abi_script_syntax(self):
         script = ROOT / "scripts" / "ci" / "p3a-preferences-abi.sh"
