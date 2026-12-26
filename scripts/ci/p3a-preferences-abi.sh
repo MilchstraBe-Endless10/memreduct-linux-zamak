@@ -133,6 +133,18 @@ required_symbols=(
   mr_preferences_auto_threshold
   mr_preferences_auto_cooldown_min
   mr_preferences_set_auto_enabled
+  # R10-D: the five rule-only knobs ride the same store transaction (slots
+  # 7..11) as the F-05 triple, so the ABI leg must pin their symbols too.
+  mr_preferences_auto_hysteresis
+  mr_preferences_auto_interval_enable
+  mr_preferences_auto_interval_min
+  mr_preferences_auto_psi_guard_centi
+  mr_preferences_auto_mechanism_mask
+  mr_preferences_set_auto_hysteresis
+  mr_preferences_set_auto_interval_enable
+  mr_preferences_set_auto_interval_min
+  mr_preferences_set_auto_psi_guard_centi
+  mr_preferences_set_auto_mechanism_mask
   # 自动模式的现场计数器与单调时钟：验收要能从进程外读到「它跑没跑」。
   mr_self_reclaim_auto_note
   mr_self_reclaim_auto_runs
@@ -191,6 +203,21 @@ printf "AOT_STAGE=%ld\n", (long)mr_preferences_last_stage()
 printf "SETCC=%ld\n", (long)mr_preferences_set_confirm_clear(0)
 printf "CC_STAGE=%ld\n", (long)mr_preferences_last_stage()
 printf "CC_ERR=%ld\n", (long)mr_preferences_last_error()
+printf "SETHYST=%ld\n", (long)mr_preferences_set_auto_hysteresis(12)
+printf "HYST_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "HYST_ERR=%ld\n", (long)mr_preferences_last_error()
+printf "SETINTEN=%ld\n", (long)mr_preferences_set_auto_interval_enable(1)
+printf "INTEN_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "INTEN_ERR=%ld\n", (long)mr_preferences_last_error()
+printf "SETINTMIN=%ld\n", (long)mr_preferences_set_auto_interval_min(45)
+printf "INTMIN_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "INTMIN_ERR=%ld\n", (long)mr_preferences_last_error()
+printf "SETPSI=%ld\n", (long)mr_preferences_set_auto_psi_guard_centi(5500)
+printf "PSI_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "PSI_ERR=%ld\n", (long)mr_preferences_last_error()
+printf "SETMASK=%ld\n", (long)mr_preferences_set_auto_mechanism_mask(3)
+printf "MASK_STAGE=%ld\n", (long)mr_preferences_last_stage()
+printf "MASK_ERR=%ld\n", (long)mr_preferences_last_error()
 printf "AOT=%ld\n", (long)mr_preferences_always_on_top()
 printf "CC=%ld\n", (long)mr_preferences_confirm_clear()
 printf "READBACK=%ld\n", (long)mr_preferences_last_readback_status()
@@ -215,6 +242,11 @@ printf "LANG=%ld\n", (long)mr_preferences_language()
 printf "THEME=%ld\n", (long)mr_preferences_theme()
 printf "AOT=%ld\n", (long)mr_preferences_always_on_top()
 printf "CC=%ld\n", (long)mr_preferences_confirm_clear()
+printf "HYST=%ld\n", (long)mr_preferences_auto_hysteresis()
+printf "INTEN=%ld\n", (long)mr_preferences_auto_interval_enable()
+printf "INTMIN=%ld\n", (long)mr_preferences_auto_interval_min()
+printf "PSI=%ld\n", (long)mr_preferences_auto_psi_guard_centi()
+printf "MASK=%ld\n", (long)mr_preferences_auto_mechanism_mask()
 printf "VALUESKNOWN=%ld\n", (long)mr_preferences_values_known()
 printf "CANSAVE=%ld\n", (long)mr_preferences_can_save()
 kill
@@ -293,6 +325,24 @@ expect_value "$artifact_dir/abi-write-round.log" CC_STAGE 14
 expect_value "$artifact_dir/abi-write-round.log" CC_ERR 0
 expect_value "$artifact_dir/abi-write-round.log" AOT 1
 expect_value "$artifact_dir/abi-write-round.log" CC 0
+# R10-D: the five rule-only knobs commit through the same transaction machine
+# (0 = COMMITTED_DURABLE, stage 14 = COMPLETE). Non-default values were used
+# so the read round can tell written from default.
+expect_value "$artifact_dir/abi-write-round.log" SETHYST 0
+expect_value "$artifact_dir/abi-write-round.log" HYST_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" HYST_ERR 0
+expect_value "$artifact_dir/abi-write-round.log" SETINTEN 0
+expect_value "$artifact_dir/abi-write-round.log" INTEN_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" INTEN_ERR 0
+expect_value "$artifact_dir/abi-write-round.log" SETINTMIN 0
+expect_value "$artifact_dir/abi-write-round.log" INTMIN_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" INTMIN_ERR 0
+expect_value "$artifact_dir/abi-write-round.log" SETPSI 0
+expect_value "$artifact_dir/abi-write-round.log" PSI_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" PSI_ERR 0
+expect_value "$artifact_dir/abi-write-round.log" SETMASK 0
+expect_value "$artifact_dir/abi-write-round.log" MASK_STAGE 14
+expect_value "$artifact_dir/abi-write-round.log" MASK_ERR 0
 # READBACK 的语义（见 native/preferences_store.h 注释 + preferences_store.c:758/964）：
 #   -1 = 本次事务根本不需要 readback（这是**成功路径**，`committed_durable` 从不给
 #         readback_status 赋值，它保持初始化值 -1）；
@@ -335,7 +385,7 @@ file_size="$(stat -c '%s' "$config_file")"
 expected_file="$work/expected.conf"
 # Non-default extension values are written sparsely, in a fixed order, and the
 # schema is bumped to 2 only because such a line exists.
-printf 'schema=2\nlanguage=zh-CN\ntheme=dark\nalways_on_top=1\nconfirm_clear=0\n' >"$expected_file"
+printf 'schema=2\nlanguage=zh-CN\ntheme=dark\nalways_on_top=1\nconfirm_clear=0\nauto_hysteresis=12\nauto_interval_enable=1\nauto_interval_min=45\nauto_psi_guard_centi=5500\nauto_mechanism_mask=3\n' >"$expected_file"
 cmp -s "$expected_file" "$config_file" || {
   printf 'Preference bytes are not the canonical form. Actual:\n' >&2
   od -c "$config_file" >&2 || true
@@ -368,6 +418,11 @@ expect_value "$artifact_dir/abi-read-round.log" LANG 1
 expect_value "$artifact_dir/abi-read-round.log" THEME 1
 expect_value "$artifact_dir/abi-read-round.log" AOT 1
 expect_value "$artifact_dir/abi-read-round.log" CC 0
+expect_value "$artifact_dir/abi-read-round.log" HYST 12
+expect_value "$artifact_dir/abi-read-round.log" INTEN 1
+expect_value "$artifact_dir/abi-read-round.log" INTMIN 45
+expect_value "$artifact_dir/abi-read-round.log" PSI 5500
+expect_value "$artifact_dir/abi-read-round.log" MASK 3
 expect_value "$artifact_dir/abi-read-round.log" VALUESKNOWN 1
 expect_value "$artifact_dir/abi-read-round.log" CANSAVE 1
 
@@ -389,6 +444,11 @@ printf "AFTER_LANG=%ld\n", (long)mr_preferences_language()
 printf "AFTER_THEME=%ld\n", (long)mr_preferences_theme()
 printf "AFTER_AOT=%ld\n", (long)mr_preferences_always_on_top()
 printf "AFTER_CC=%ld\n", (long)mr_preferences_confirm_clear()
+printf "AFTER_HYST=%ld\n", (long)mr_preferences_auto_hysteresis()
+printf "AFTER_INTEN=%ld\n", (long)mr_preferences_auto_interval_enable()
+printf "AFTER_INTMIN=%ld\n", (long)mr_preferences_auto_interval_min()
+printf "AFTER_PSI=%ld\n", (long)mr_preferences_auto_psi_guard_centi()
+printf "AFTER_MASK=%ld\n", (long)mr_preferences_auto_mechanism_mask()
 kill
 quit
 GDB
@@ -404,6 +464,11 @@ expect_value "$artifact_dir/abi-reset-round.log" AFTER_LANG 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_THEME 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_AOT 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_CC 1
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_HYST 10
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_INTEN 0
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_INTMIN 30
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_PSI 4000
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_MASK 1
 
 printf 'schema=1\nlanguage=en\ntheme=light\n' >"$expected_file"
 cmp -s "$expected_file" "$config_file" || {

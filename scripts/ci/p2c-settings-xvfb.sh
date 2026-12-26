@@ -381,6 +381,18 @@ wait_new_marker "$flow_marker" "$flow_before"
 capture "$window_id" 'production-clean-flow-en.png' "337x${main_h}"
 wait_marker_re 'CI_SMART_PLAN worth=false'
 wait_marker_re 'CI_SMART_RESULT outcome=declined'
+# R8: the advanced working-set entry — expand details (Enter), click the
+# entry line, assert the advanced page reports the gate honestly (the CI
+# build compiles the default gate: enabled=0), then back out with Escape.
+# Nothing here can execute a clean: the declined branch ran first.
+adv_before="$(grep -Fc -- 'CI_SMART_ADV open=true' "$artifact_dir/p2c-client.log" || true)"
+xdotool key --clearmodifiers Return
+wait_marker 'CI_SMART_FOLD state=expanded'
+click "$window_id" 80 252
+wait_new_marker 'CI_SMART_ADV open=true enabled=0' "$adv_before"
+capture "$window_id" 'production-clean-flow-advanced-en.png' "337x${main_h}"
+xdotool key --clearmodifiers Escape
+wait_marker 'CI_SMART_ADV open=false'
 xdotool key --clearmodifiers Escape
 wait_marker 'CI_SMART_FLOW phase=closed'
 

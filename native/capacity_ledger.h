@@ -100,6 +100,12 @@ struct mr_cap_ledger {
     uint64_t cgroup_init_current;
 
     uint32_t missing;   /* bitwise MR_CAP_MISSING_* */
+
+    /* R8 (B4), append-only: mm_stat column 5 (mem_used_max, bytes) — the
+     * high-water mark of the zram pool. The current pool alone under-reports
+     * the risk: a pool that peaked near disksize may currently be small, but
+     * it has already proven it can grow back to that size. */
+    uint64_t zram_max_used;
 };
 
 enum mr_cap_missing {
@@ -123,6 +129,10 @@ struct mr_cap_config {
     uint32_t anon_cold_fraction_centi;  /* default 2500: quarter of Inact(anon) */
     uint64_t throttle_max_bytes;        /* default 256 MiB */
     uint64_t dirty_flag_bytes;          /* default 64 MiB dirty+writeback flag */
+    /* R8 (B4), append-only: mm_stat mem_used_max / disksize above which the
+     * anonymous (advanced-reclaim) budget is refused. Default 9000 = 90%, the
+     * same line the workingset helper's own near-full gate enforces. */
+    uint32_t zram_high_water_gate_centi;
 };
 
 enum mr_cap_class {
@@ -138,7 +148,19 @@ enum mr_cap_bottleneck {
     MR_CAP_BN_ZRAM_SLOTS   = 1u << 1,
     MR_CAP_BN_AVAIL_FLOOR  = 1u << 2,
     MR_CAP_BN_DIRTY        = 1u << 3,
-    MR_CAP_BN_ZRAM_RATIO   = 1u << 4   /* compression ratio unknown/absent */
+    MR_CAP_BN_ZRAM_RATIO   = 1u << 4,  /* compression ratio unknown/absent */
+    /* R8 (B4): mm_stat mem_used_max close to disksize — the zram pool has
+     * historically run near capacity, so pushing MORE anonymous pages in is
+     * refused for the advanced (anon-pageout) path. Append-only ABI. */
+    MR_CAP_BN_ZRAM_HIGH_WATER = 1u << 5,
+    /* R8 (B4): a non-zram swap device is nearly full, so additional swap-out
+     * pressure risks thrash on disk swap with no headroom. Excludes the
+     * anonymous budget; file-page reclaim never lands on swap and stays. */
+    MR_CAP_BN_DISK_SWAP_NEAR_FULL = 1u << 6,
+    /* R8-R1 (B1): /proc/swaps unreadable or corrupt — swap telemetry is
+     * UNKNOWN, which is not evidence of safety. Refuses the anonymous
+     * budget; file-page reclaim never lands on swap and stays eligible. */
+    MR_CAP_BN_SWAP_TELEMETRY = 1u << 7
 };
 
 enum mr_cap_refuse_reason {
@@ -166,6 +188,12 @@ struct mr_cap_budget {
     uint32_t psi_some_centi;        /* echo of the input used for the verdict */
     uint32_t zram_slots_used_centi; /* percent x100 of zram swap slots used */
     uint64_t avail_floor_bytes;     /* floor applied (echo of config) */
+
+    /* R8 (B4), append-only. zram_high_water_centi: mem_used_max / disksize
+     * (0 when disksize is unknown). disk_swap_full_centi: the highest
+     * used/size ratio among NON-zram swap devices (0 when there are none). */
+    uint32_t zram_high_water_centi;
+    uint32_t disk_swap_full_centi;
 };
 
 /* Read-only sweep of every ledger source under `root` (NULL = "/"). Returns 0

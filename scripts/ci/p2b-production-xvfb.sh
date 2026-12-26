@@ -187,7 +187,7 @@ lock_owner="$(sed -n '1p' "/tmp/.X${display_number}-lock" 2>/dev/null | tr -d ' 
 }
 # Third proof, and the one that would have caught the earlier fake: the server we
 # just connected to must report the geometry we asked Xvfb for, not the desktop's.
-server_dimensions="$(xdpyinfo 2>/dev/null | awk '/dimensions:/{print $2; exit}')"
+server_dimensions="$(xdpyinfo 2>/dev/null | awk '/dimensions:/{if (!found) {print $2; found=1}} END{if (!found) exit 1}')"
 [[ "$server_dimensions" == "1024x768" ]] || {
   printf 'Connected X server reports %s, expected the private Xvfb 1024x768.\n' \
     "${server_dimensions:-nothing}" >&2

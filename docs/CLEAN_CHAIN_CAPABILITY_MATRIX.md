@@ -183,3 +183,25 @@ helper sha256 `b0652c8ac3ae70576e39b71fbdcd047a7c57f23873fec2e45b1b691b34c45a5e`
 - 本矩阵**没有**把「有测试」写成「已在真机验收」；真机证据只在 G-02 中如实标为人工观测且缺自动化。
 - 本矩阵**没有**对两个上游 SHA 的正确性作裁决，只记录各自来源与已归档的澄清文档。
 - 未运行真机特权清理（`drop_caches` 实际写入、S4 实际压力回收）—— 本矩阵全部结论来自源码、测试与已构建产物，不越权做现场破坏性操作。
+
+## 7. R8-R6 增补：M1 workingset PAGEOUT 能力行（2026-12-17）
+
+| 能力 | 状态 | 证据位置 |
+|---|---|---|
+| 单进程 process_madvise(MADV_PAGEOUT)（特权 helper） | 已实现，**真机收益未测** | `native/workingset_helper.c`（安装版 sha256 `d2809f5f…`）；四 UID/保护审计/压力门/批循环均在源码可查；真机安装/授权链见 `docs/R8-R5-NATIVE-ACCEPTANCE.md` |
+| cgroup 级 memory.reclaim（ACTION_SCOPE） | **未实现**（零副作用拒绝） | helper 收到 SCOPE 即返回 NOT_DELEGATED；产品文档不得宣称 cgroup 级回收 |
+| 默认 profile 是否启用 M1 | **未启用**（gate=0，opt-in） | 反汇编 `mr_production_clean_enabled`/`mr_workingset_gui_enabled` = xor eax,eax（R5） |
+| 真机 PAGEOUT 实测（B 组） | **BLOCKED**（等 Owner 批准） | 设计+harness：`scripts/r6_pageout_experiment.py`（无批准只打印设计 exit 2，有测试） |
+| 配对收益实测（C 组） | **BLOCKED**（依赖 B） | `scripts/r6_product_experiment.py`（--dry-run 已验证）；结果将回填 `docs/R8-R6-ACCEPTANCE.md` |
+| 适用/不适用与卡顿风险 | 条件性建议 | `docs/R8-R6-ACCEPTANCE.md` §D（待 B/C 数据终审） |
+
+## 8. R8-R7 实测增补（2026-12-18）
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 真实 PAGEOUT 内核执行 | **VERIFIED**（4 次真实调用） | advised==accepted；6 批 67.1 MiB / 1 批 4 KiB（gate 2 限制）；fixture 存活+校验完整；`docs/R8-R7-ACCEPTANCE.md` §2.3 |
+| polkit 拒绝/取消/认证失败/错误身份 | **VERIFIED** | 真机 polkitest：A5/A4/A5b/A6 全部零副作用拒绝 |
+| polkit 正常授权（非管理员自身凭据） | **NOT VERIFIED** | action 需 admin 身份（polkit 提示 4 个 admin 身份） |
+| 配对收益（3 对交织） | **VERIFIED（净收益不显著）** | 对照组同样被系统换出；t300 切回延迟 +196 ms CI 全负；数据 `docs/R8-R7-PAIRED-DATA.json` |
+| 应用级 opt-in 清理 | **建议开发** | 实测支持 per-app 选择，不支持自动全选 |
+| cgroup memory.reclaim | 未实现，**不建议本轮开发** | gate 2 在本机 swap 持续活动下同样受限 |

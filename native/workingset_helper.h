@@ -69,6 +69,19 @@ enum mr_workingset_status {
     MR_WS_PRESSURE_REFUSED = 8,     /* see §"pressure gate" in the design doc */
     MR_WS_PARTIAL = 9,              /* some batches accepted, then stopped */
     MR_WS_IO_ERROR = 10,            /* a syscall failed mid-run */
+    /* R8-R1 (A2/A3): fail-closed telemetry. The run refused to write, or
+     * stopped mid-run, because safety evidence was missing/unreadable —
+     * never reinterpreted as 0 or "no pressure". */
+    MR_WS_MEASUREMENT_UNAVAILABLE = 11, /* zero writes: required evidence
+                                         * (MemAvailable / swap / PSI / vmstat)
+                                         * was unreadable or corrupt */
+    /* R8-R3 (A): a process_madvise call returned LESS than the batch asked
+     * for (short), or zero. The kernel processed only part of (or none of)
+     * the submitted region. The un-processed remainder is NOT retried (the
+     * no-auto-retry safety principle stands) and NOT silently skipped: the
+     * run stops and reports this state. The shortfall is always visible as
+     * advised_bytes - accepted_bytes. */
+    MR_WS_SHORT_RETURN = 12,
 };
 
 /* ---------------------------------------------------------------------------
@@ -153,7 +166,15 @@ struct mr_workingset_reply {
      * surface the reason rather than showing a zero result as "nothing to do". */
     uint8_t  stopped_by_pressure;
     uint8_t  pressure_reason;   /* see enum mr_workingset_pressure_reason */
-    uint8_t  reserved[6];
+    /* R8-R1 (A2): per-snapshot validity. 0 means the reading FAILED and the
+     * numeric field is meaningless — the GUI must show "unavailable", never
+     * "0 KiB". Repurposed from the former reserved[6] block (same bytes,
+     * same struct size, ABI layout unchanged). */
+    uint8_t  mem_available_before_valid;
+    uint8_t  mem_available_after_valid;
+    uint8_t  psi_before_valid;
+    uint8_t  psi_after_valid;
+    uint8_t  reserved[2];
 };
 
 /* Why a run stopped early. Kept as an enum so the GUI text can be specific. */
@@ -164,6 +185,9 @@ enum mr_workingset_pressure_reason {
                                           * non-zram device */
     MR_WS_PRESSURE_PSI_HIGH = 3,         /* some avg300 above threshold */
     MR_WS_PRESSURE_MEMAVAIL_FLOOR = 4,   /* reserve_bytes would be breached */
+    /* R8-R1 (A3): telemetry that a safety gate DEPENDS ON was unreadable or
+     * corrupt. Refusal, never a skip. */
+    MR_WS_PRESSURE_TELEMETRY_UNAVAILABLE = 5,
 };
 
 /* ---------------------------------------------------------------------------
@@ -173,14 +197,33 @@ enum mr_workingset_pressure_reason {
 #define MR_WORKINGSET_MAX_BYTES_HARD   (1024ULL * 1024ULL * 1024ULL)  /* 1 GiB */
 #define MR_WORKINGSET_MAX_BATCHES      64u
 #define MR_WORKINGSET_BATCH_BYTES      (64ULL * 1024ULL * 1024ULL)    /* 64 MiB */
+/* R8-R1 (A7): the effective per-run ceiling of the wsbr bridge is the GUI's
+ * own batch schedule (8 batches x 64 MiB = 512 MiB). A budget above this can
+ * never execute — the GUI must not offer or display one as if it could. */
+#define MR_WORKINGSET_RUN_CEILING_BYTES (8u * MR_WORKINGSET_BATCH_BYTES)
+/* R8-R1 (A4): the production floor reserve. The GUI must pass a non-zero
+ * reserve; the helper refuses a zero reserve rather than letting the caller
+ * waive the system's own headroom. 512 MiB on the 16 GiB-class targets this
+ * product addresses (>= 3.1% of RAM), and it is a FLOOR the helper enforces
+ * itself from its own MemAvailable reads — the caller cannot waive it. */
+#define MR_WORKINGSET_RESERVE_BYTES_MIN (512ULL * 1024ULL * 1024ULL)
+/* Bridge-side alias (the bridge includes this header via the helper header
+ * or defines its own mirror — kept as the same value by _Static_assert). */
+#ifndef MR_WORKSET_RESERVE_FLOOR_BYTES
+#define MR_WORKSET_RESERVE_FLOOR_BYTES MR_WORKINGSET_RESERVE_BYTES_MIN
+#endif
 
 /* ---------------------------------------------------------------------------
  * MGLRU read-only age estimate — OPTIONAL, PROBE-ONLY
  *
- * Lived experience on this machine (2026-11-26): /sys/kernel/mm/mglru does NOT
- * exist, so the interface must report "unsupported" rather than guessing. It is
- * declared here so a future kernel that exposes it can be used without changing
- * the request layout.
+ * Lived experience: pre-5.19 kernels or kernels with MGLRU disabled have no
+ * /sys/kernel/mm/lru_gen, so the interface must report "unsupported" rather
+ * than guessing. Where the directory DOES exist (measured on this machine:
+ * kernel 7.2.15-omarchy, CONFIG_LRU_GEN=y, min_ttl_ms=1000), sysfs exposes
+ * only `enabled` and `min_ttl_ms` — no per-generation age readout — so the
+ * probe answers UNREADABLE even though the path exists. It is declared here so
+ * a future kernel that exposes a read-only generations channel can be used
+ * without changing the request layout.
  *
  * This is an ESTIMATE for the GUI to display next to a candidate. It must never
  * be used to widen what the helper will touch: the reclaim set stays the one the
@@ -210,7 +253,7 @@ struct mr_workingset_mglru_age {
  * ------------------------------------------------------------------------- */
 
 /* Read the MGLRU age estimate. Pure read; safe to call unprivileged. Implementers
- * must return MR_WS_MGLRU_UNSUPPORTED when /sys/kernel/mm/mglru is absent, and
+ * must return MR_WS_MGLRU_UNSUPPORTED when /sys/kernel/mm/lru_gen is absent, and
  * must not fall back to debugfs or any other source. */
 int mr_workingset_mglru_probe(struct mr_workingset_mglru_age *out);
 

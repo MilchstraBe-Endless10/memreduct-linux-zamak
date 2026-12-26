@@ -120,6 +120,8 @@ class GuardTest(unittest.TestCase):
         for name in ("mr_bal_exec_status_name", "mr_bal_exec_stop_name"):
             getattr(cls.lib, name).argtypes = [ctypes.c_int64]
             getattr(cls.lib, name).restype = ctypes.c_char_p
+        cls.lib.mr_bal_exec_translate_reclaim_stop.argtypes = [ctypes.c_int64]
+        cls.lib.mr_bal_exec_translate_reclaim_stop.restype = ctypes.c_int64
 
     @classmethod
     def tearDownClass(cls):
@@ -364,6 +366,99 @@ class GuardTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
         self.assertEqual(ctypes.sizeof(ExecConfig), sizes["config"])
         self.assertEqual(ctypes.sizeof(ExecResult), sizes["result"])
+
+    # ---- R10 reclaim→exec stop translation -------------------------------
+
+    def test_translate_reclaim_stop_maps_every_reclaim_value(self):
+        """Pin the reclaim→exec stop table value-by-value (R10).
+
+        The two enums collide on numbers: reclaim 3 is "kernel has no
+        memory.reclaim" while exec 3 is "error", and reclaim 4 is "error"
+        while exec 4 is "budget_met". The mapping is therefore an explicit
+        per-value table, and this test pins every value so no future enum
+        reshuffle can silently move a boundary: the shared prefix 0,1,2,5,6
+        keeps its number, reclaim 3 (unsupported) gets its own exec value 7
+        instead of folding into error, reclaim 7..14 map one-to-one onto the
+        exec values appended with them, and anything unknown (including
+        reclaim 15, exec values, and negatives) becomes exec 16 UNKNOWN,
+        never a guess.
+        """
+        translate = self.lib.mr_bal_exec_translate_reclaim_stop
+        expected = {
+            0: 0,   # none -> none
+            1: 1,   # no_cold_pages -> no_cold_pages
+            2: 2,   # stall_rising -> stall
+            3: 7,   # unsupported -> its own value, NOT exec 3 (error)
+            4: 3,   # error -> error
+            5: 5,   # refault -> refault
+            6: 6,   # low_yield -> low_yield
+            7: 8,   # global_psi_absolute
+            8: 9,   # local_psi_unavailable
+            9: 10,  # zram_cost
+            10: 11,  # swap_io
+            11: 12,  # measurement_unavailable
+            12: 13,  # eagain_ask_unmet
+            13: 14,  # eagain_partial_reclaimed
+            14: 15,  # eagain_unverifiable
+        }
+        for reclaim_stop, exec_stop in expected.items():
+            self.assertEqual(
+                translate(reclaim_stop), exec_stop,
+                msg="reclaim stop %d must translate to exec stop %d"
+                    % (reclaim_stop, exec_stop))
+        for unknown in (-2, -1, 15, 16, 17, 100):
+            self.assertEqual(
+                translate(unknown), 16,
+                msg="unknown reclaim stop %d must become exec UNKNOWN(16)"
+                    % unknown)
+
+    def test_translate_reclaim_stop_is_injective_on_reclaim_domain(self):
+        """The translation must not merge two different reclaim stops.
+
+        Every distinct reclaim stop 0..14 must land on a distinct exec stop:
+        the executor's guard decisions, scheduler bookkeeping and GUI wording
+        all key off this value, so collapsing two reclaim reasons into one
+        exec reason would silently erase information (e.g. "kernel refused
+        with partial reclaim measured" must stay separable from "kernel
+        refused, counters unreadable"). Unknown inputs may share UNKNOWN;
+        the defined domain may not.
+        """
+        translate = self.lib.mr_bal_exec_translate_reclaim_stop
+        seen = {}
+        for reclaim_stop in range(0, 15):
+            exec_stop = translate(reclaim_stop)
+            self.assertNotIn(
+                exec_stop, seen,
+                msg="reclaim stops %d and %d both translate to exec stop %d"
+                    % (seen.get(exec_stop, -1), reclaim_stop, exec_stop))
+            seen[exec_stop] = reclaim_stop
+        # Exactly 15 distinct exec values for 15 distinct reclaim values.
+        self.assertEqual(len(seen), 15)
+
+    def test_translate_reclaim_stop_names_track_the_mapping(self):
+        """Every translated value must carry an honest stop name.
+
+        A translation to 7..16 is only useful if mr_bal_exec_stop_name has a
+        word for it; otherwise the GUI would fall back to "invalid". This
+        pins name(value) for the full appended vocabulary.
+        """
+        translate = self.lib.mr_bal_exec_translate_reclaim_stop
+        stop_name = self.lib.mr_bal_exec_stop_name
+        expected_names = {
+            0: "none", 1: "no_cold_pages", 2: "stall", 3: "error",
+            4: "budget_met", 5: "refault", 6: "low_yield",
+            7: "unsupported", 8: "global_psi_absolute",
+            9: "local_psi_unavailable", 10: "zram_cost", 11: "swap_io",
+            12: "measurement_unavailable", 13: "eagain_ask_unmet",
+            14: "eagain_partial_reclaimed", 15: "eagain_unverifiable",
+            16: "unknown", 17: "invalid",
+        }
+        for value, name in expected_names.items():
+            self.assertEqual(stop_name(value).decode(), name)
+        # The translation of every reclaim value must be a named exec stop.
+        for reclaim_stop in range(0, 15):
+            exec_stop = translate(reclaim_stop)
+            self.assertNotEqual(stop_name(exec_stop).decode(), "invalid")
 
 
 if __name__ == "__main__":
