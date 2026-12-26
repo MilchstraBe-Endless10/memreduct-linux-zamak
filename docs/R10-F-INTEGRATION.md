@@ -88,6 +88,9 @@ R10-F 批次 `feat/r10-f-integration` 分支，自基线 `e60ebb7`（t6 前）�
 | f988421 | t10：160–164 真实 toggle（click/Space/next_focus/断言 191/191） |
 | 8f37d3e | t11：5 setter extern + 5 persist_auto_* + 两处 action 分发（191/191） |
 | 4ce5283 | t12：p3a ABI 覆盖 5 setter + 5 getter |
+| f1ac252 | t13：本文档（控件映射表 + 红线落地 + 提交表） |
+| 2b75169 | t14：修 auto 旋钮 key_length 解析（hyst/psi/mask，写盘即丢根因）+ B6 单测 6/6 |
+| e6d84be | t15：show-main-window 去掉冗余 deiconify（恢复 prod wrapper 符号基线） |
 
 验证矩阵见批次报告（`zam check` OK / `zam test` 191 passed 0 failed /
 `bash -n scripts/ci/p3a-preferences-abi.sh` OK；p3a 脚本本体需生产二进制的
