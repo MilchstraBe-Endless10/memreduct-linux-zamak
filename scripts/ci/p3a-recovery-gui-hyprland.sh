@@ -132,6 +132,29 @@ shot_focused_window() {
   grim -g "$geometry" "$1"
 }
 
+# Resolve the real app process behind $! (env/stdbuf may still be mid-exec).
+# The old inline version raced: ps could read "stdbuf" before exec, pgrep -P
+# found no child yet, and `[[ -n "$resolved" ]] && app_pid=...` returned 1
+# under `set -e`, killing the lane. Poll briefly and never let a failed
+# resolution trip set -e.
+resolve_app_pid() {
+  local tries=0 candidate
+  while (( tries < 40 )); do
+    if [[ "$(ps -o comm= -p "$app_pid" 2>/dev/null)" == *memreduct* ]]; then
+      return 0
+    fi
+    for candidate in $(pgrep -P "$app_pid" 2>/dev/null || true); do
+      if [[ "$(ps -o comm= -p "$candidate" 2>/dev/null)" == *memreduct* ]]; then
+        app_pid="$candidate"
+        return 0
+      fi
+    done
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
 # run_scenario <name> <fixture-mode: corrupt|symlink> <expected-load-status>
 run_scenario() {
   local name="$1" mode="$2" expected="$3"
@@ -150,11 +173,10 @@ run_scenario() {
   app_pid="$!"
   # $! may be a subshell wrapper instead of the binary; resolve the real
   # app process so focus checks and termination target the actual client.
-  if [[ "$(ps -o comm= -p "$app_pid" 2>/dev/null)" != *memreduct* ]]; then
-    resolved="$(pgrep -P "$app_pid" 2>/dev/null | while read -r candidate; do \
-      [[ "$(ps -o comm= -p "$candidate" 2>/dev/null)" == *memreduct* ]] && { printf '%s\n' "$candidate"; break; }; done)"
-    [[ -n "$resolved" ]] && app_pid="$resolved"
-  fi
+  resolve_app_pid || {
+    printf 'Could not resolve the app process (pid %s)\n' "$app_pid" >&2
+    exit 1
+  }
   wait_marker "CI_PREFERENCES load_status=$expected"
   wait_marker 'CI_PRODUCTION_START'
   focus_our_window 'Mem Reduct'

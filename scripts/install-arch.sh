@@ -7,6 +7,7 @@ cd "$root"
 
 candidate_gui=''
 candidate_mode=0
+release_mode=0
 preflight_only=0
 # F-07: --manifest prints exactly the absolute paths this script would write and
 # exits before anything is installed. It runs no install(1) and needs no root.
@@ -15,7 +16,7 @@ preflight_only=0
 # drift apart without a test going red.
 manifest_only=0
 usage() {
-    printf 'Usage: %s [--manifest | --m0-m1-candidate ABSOLUTE_GUI_PATH | --check-m0-m1-candidate ABSOLUTE_GUI_PATH]\n' "$0" >&2
+    printf 'Usage: %s [--manifest | --production-release ABSOLUTE_GUI_PATH | --check-production-release ABSOLUTE_GUI_PATH | --m0-m1-candidate ABSOLUTE_GUI_PATH | --check-m0-m1-candidate ABSOLUTE_GUI_PATH]\n' "$0" >&2
     exit 2
 }
 if (($#)) && [[ "$1" == '--manifest' ]]; then
@@ -26,6 +27,8 @@ fi
 if (($#)); then
     (($# == 2)) || usage
     case "$1" in
+        --production-release) release_mode=1 ;;
+        --check-production-release) release_mode=1; preflight_only=1 ;;
         --m0-m1-candidate) candidate_mode=1 ;;
         --check-m0-m1-candidate) candidate_mode=1; preflight_only=1 ;;
         *) usage ;;
@@ -36,9 +39,26 @@ if (($#)); then
         exit 2
     }
 fi
+# R11: the default path used to install build/memreduct_zamak-* -- the CI-hook
+# build (gui_test.c / gui_window_ci.c / async_privileged.c). That artifact must
+# never enter a formal install; the formal entry is --production-release with
+# the accepted production-release artifact (see docs/R11-INSTALL-PLAN.md).
+if ((release_mode == 0 && candidate_mode == 0 && manifest_only == 0)); then
+    echo 'Refusing the default install: build/memreduct_zamak-* is the CI-hook build and must not be installed as the formal product.' >&2
+    echo 'Use --production-release ABSOLUTE_GUI_PATH (preflight: --check-production-release).' >&2
+    exit 2
+fi
 
 helper_source='build/memreduct-zamak-helper'
 policy_source='packaging/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy'
+if ((release_mode)); then
+    # The production-release artifact directory is self-contained: the GUI,
+    # the page-cache helper, the Polkit policy and the accepted SHA-256
+    # manifest all sit next to each other.
+    release_dir="$(dirname "$candidate_gui")"
+    helper_source="$release_dir/memreduct-zamak-helper"
+    policy_source="$release_dir/io.github.milchstrasse_endless10.memreduct.zamak.policy"
+fi
 # R8-R3 (B): transactional install support.
 #   MEMREDUCT_ZAMAK_INSTALL_PREFIX redirects every /usr target under a sandbox
 #   prefix so the install/rollback machinery can be tested WITHOUT root and
@@ -84,7 +104,7 @@ ws_policy_target='/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.m
 ws_action_id='io.github.milchstrasse_endless10.memreduct.zamak.workingset'
 # The manifest answers "which paths would be written" and must work on a tree
 # that has not been built yet -- that is exactly when a packager reads it.
-if ((!manifest_only)); then
+if ((!manifest_only)) && ((release_mode == 0)); then
 [[ -f "$helper_source" ]] || { echo 'First run: bash scripts/build-arch.sh' >&2; exit 1; }
 [[ -f "$policy_source" ]] || { echo "Missing Polkit action definition: $policy_source" >&2; exit 1; }
 fi
@@ -95,7 +115,10 @@ have_xproc=0
 # Manifest mode runs on an unbuilt tree, so the "are the files there" checks
 # above are skipped; the reachability checks that need the installed files are
 # skipped too. What remains is exactly what --manifest answers: the path list.
-if ((!manifest_only)) && [[ -e "$xproc_helper_source" || -e "$xproc_policy_source" ]]; then
+# The production-release profile ships ONLY the page-cache helper and its
+# policy: the experimental cross-process / workingset privileged components
+# are deliberately not installed.
+if ((!manifest_only)) && ((release_mode == 0)) && [[ -e "$xproc_helper_source" || -e "$xproc_policy_source" ]]; then
     [[ -f "$xproc_helper_source" && ! -L "$xproc_helper_source" &&
        -f "$xproc_policy_source" && ! -L "$xproc_policy_source" ]] || {
         echo 'Cross-process helper and policy must both be regular, non-symlink files.' >&2
@@ -161,6 +184,109 @@ if ((candidate_mode)); then
     bin="$candidate_gui"
 else
     bin=''
+fi
+
+# --- R11: production-release preflight --------------------------------------
+# The formal product artifact is the production-release build (the
+# m0-installed-release profile: page-cache gate enabled, cross-process /
+# advise / workingset gates disabled, production runtime with no CI hooks).
+# This preflight proves the profile from the ELF itself -- gate bodies by
+# disassembly, the required feature symbols, the absence of test hooks -- and
+# binds the GUI, the page-cache helper and the Polkit policy to the accepted
+# SHA-256 manifest that ships next to them. It writes nothing and needs no root.
+release_gui_sha=''
+release_helper_sha=''
+release_policy_sha=''
+production_release_preflight() {
+    local gui="$1" dir helper policy manifest symbols sym
+    [[ -f "$gui" && ! -L "$gui" && -x "$gui" ]] || {
+        echo 'Production-release GUI must be an executable regular non-symlink file.' >&2
+        return 1
+    }
+    command -v nm >/dev/null 2>&1 && command -v strings >/dev/null 2>&1 && command -v objdump >/dev/null 2>&1 || {
+        echo 'Production-release validation requires nm, strings and objdump.' >&2
+        return 1
+    }
+    dir="$(dirname "$gui")"
+    helper="$dir/memreduct-zamak-helper"
+    policy="$dir/io.github.milchstrasse_endless10.memreduct.zamak.policy"
+    manifest="$dir/production-release-sha256.txt"
+    [[ -f "$helper" && ! -L "$helper" && -x "$helper" ]] || {
+        echo "Production-release helper missing or not executable: $helper" >&2
+        return 1
+    }
+    [[ -f "$policy" && ! -L "$policy" ]] || {
+        echo "Production-release Polkit policy missing: $policy" >&2
+        return 1
+    }
+    [[ -f "$manifest" && ! -L "$manifest" ]] || {
+        echo "Production-release SHA-256 manifest missing: $manifest" >&2
+        return 1
+    }
+    # Gate semantics, not just symbol presence: the disassembly verifier fails
+    # on any body that is not the expected constant return.
+    bash "$root/scripts/ci/verify-gate-disassembly.sh" "$gui" \
+        'mr_production_clean_enabled=1,mr_xproc_capability_enabled=0,mr_crossproc_advise_enabled=0,mr_workingset_gui_enabled=0' \
+        >/dev/null || {
+        echo 'Production-release gate disassembly check failed (expected pagecache=1, crossproc=0, advise=0, workingset=0).' >&2
+        return 1
+    }
+    symbols="$(nm "$gui")"
+    if grep -Eq 'mr_gui_test_|mr_ci_emit|mr_start_reclaim_mock|mr_(xproc|cand)_test_|production_clean_gate_default|production_crossproc_gate_enabled|production_advise_gate_enabled|production_workingset_gate_enabled' <<<"$symbols" ||
+       strings "$gui" | grep -Eq 'MEMREDUCT_CI|MEMREDUCT_TEST|P2C_FONT_CANDIDATE'; then
+        echo 'Production-release GUI contains a test hook, a disabled gate or an experimental gate.' >&2
+        return 1
+    fi
+    for sym in mr_production_clean_enabled mr_xproc_capability_enabled \
+               mr_crossproc_advise_enabled mr_workingset_gui_enabled \
+               mr_start_reclaim mr_reclaim_preflight mr_self_reclaim \
+               mr_bal_bridge_policy_plan mr_bal_bridge_policy_run_batch \
+               mr_bal_bridge_policy_finish mr_tray_start_default mr_tray_poll \
+               mr_auto_gui_round mr_auto_gui_last_decision \
+               mr_preferences_auto_enabled mr_preferences_set_auto_hysteresis \
+               mr_zram_gui_refresh mr_gui_show_main_window; do
+        grep -q " T $sym\$" <<<"$symbols" || {
+            echo "Production-release GUI is missing required feature symbol: $sym" >&2
+            return 1
+        }
+    done
+    # Helper / policy pairing: the page-cache action pinned to the fixed helper
+    # path, and a helper that is the page-cache helper (no experimental
+    # cross-process / workingset protocol marker).
+    grep -Fq '<action id="io.github.milchstrasse_endless10.memreduct.zamak.pagecache">' "$policy" || {
+        echo 'Production-release policy does not define the page-cache action.' >&2
+        return 1
+    }
+    grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/memreduct-zamak-helper</annotate>' "$policy" || {
+        echo 'Production-release policy does not pin the page-cache helper path.' >&2
+        return 1
+    }
+    if grep -aqE 'MR_XPROC_PROTOCOL_ABI|MR_WORKINGSET_PROTOCOL_ABI' "$helper"; then
+        echo 'Production-release helper carries an experimental protocol marker; refusing.' >&2
+        return 1
+    fi
+    release_gui_sha="$(sha256sum "$gui" | awk '{print $1}')"
+    release_helper_sha="$(sha256sum "$helper" | awk '{print $1}')"
+    release_policy_sha="$(sha256sum "$policy" | awk '{print $1}')"
+    grep -Fqx "$release_gui_sha  memreduct-zamak-production-release" "$manifest" || {
+        echo 'Production-release GUI SHA-256 does not match the accepted manifest.' >&2
+        return 1
+    }
+    grep -Fqx "$release_helper_sha  memreduct-zamak-helper" "$manifest" || {
+        echo 'Production-release helper SHA-256 does not match the accepted manifest.' >&2
+        return 1
+    }
+    grep -Fqx "$release_policy_sha  io.github.milchstrasse_endless10.memreduct.zamak.policy" "$manifest" || {
+        echo 'Production-release policy SHA-256 does not match the accepted manifest.' >&2
+        return 1
+    }
+    printf 'Production-release preflight passed: profile=production-release pagecache_gate=enabled crossproc_gate=disabled advise_gate=disabled workingset_gate=disabled no_test_hooks=true gui_sha256=%s helper_sha256=%s policy_sha256=%s install=not_run\n' \
+        "$release_gui_sha" "$release_helper_sha" "$release_policy_sha"
+    return 0
+}
+if ((release_mode)); then
+    production_release_preflight "$candidate_gui" || exit 1
+    bin="$candidate_gui"
 fi
 
 expected_xproc_protocol=''
@@ -308,7 +434,7 @@ if ((preflight_only == 0 && manifest_only == 0)); then
     done
 fi
 
-if ((candidate_mode == 0)) && ((!manifest_only)); then
+if ((candidate_mode == 0 && release_mode == 0)) && ((!manifest_only)); then
     mapfile -t candidates < <(find build -maxdepth 1 -type f -name 'memreduct_zamak-[0-9a-f]*' -perm /111 | sort)
     ((${#candidates[@]})) || { echo 'Zamak GUI binary not found in build/' >&2; exit 1; }
     if ((${#candidates[@]} > 1)); then
@@ -318,6 +444,10 @@ if ((candidate_mode == 0)) && ((!manifest_only)); then
     bin="${candidates[0]}"
 fi
 if ((preflight_only)); then
+    if ((release_mode)); then
+        # production_release_preflight already printed the summary line.
+        exit 0
+    fi
     printf 'Candidate preflight passed: profile=m0+m1-candidate pagecache_gate=enabled crossproc_gate=enabled helper_protocol=%s no_test_hooks=true install=not_run\n' \
         "$expected_xproc_protocol"
     exit 0
@@ -546,6 +676,34 @@ if [[ -n "$prefix" && "$test_fail_verify" == pkaction ]]; then
     fail=1
 fi
 
+if ((release_mode)); then
+    # R11: the installed bytes must equal the accepted production-release
+    # artifact, helper and policy recorded in its SHA-256 manifest.
+    installed_gui_sha="$(sha256sum "$(tpath /usr/bin/memreduct-zamak)" | awk '{print $1}')"
+    [[ "$installed_gui_sha" == "$release_gui_sha" ]] || {
+        echo 'FAIL installed GUI SHA-256 differs from the accepted production-release artifact.' >&2
+        fail=1
+    }
+    installed_helper_sha="$(sha256sum "$(tpath /usr/libexec/memreduct-zamak-helper)" | awk '{print $1}')"
+    [[ "$installed_helper_sha" == "$release_helper_sha" ]] || {
+        echo 'FAIL installed helper SHA-256 differs from the accepted production-release manifest.' >&2
+        fail=1
+    }
+    installed_policy_sha="$(sha256sum "$(tpath /usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy)" | awk '{print $1}')"
+    [[ "$installed_policy_sha" == "$release_policy_sha" ]] || {
+        echo 'FAIL installed policy SHA-256 differs from the accepted production-release manifest.' >&2
+        fail=1
+    }
+    if command -v pkaction >/dev/null 2>&1; then
+        if ! pkaction --action-id io.github.milchstrasse_endless10.memreduct.zamak.pagecache >/dev/null 2>&1; then
+            echo 'FAIL Polkit does not report the page-cache action io.github.milchstrasse_endless10.memreduct.zamak.pagecache' >&2
+            fail=1
+        fi
+    else
+        echo 'WARN pkaction unavailable; installed policy was verified byte-wise only.' >&2
+    fi
+fi
+
 if ((have_xproc)); then
     ws_t="$(tpath "$ws_policy_target")"
     xproc_t="$(tpath "$xproc_policy_target")"
@@ -578,7 +736,11 @@ if ((have_xproc)); then
         echo 'WARN pkaction unavailable; installed policies were verified byte-wise only.' >&2
     fi
 else
-    echo 'WARN cross-process helper not built; cross-process reclaim will report "not installed"' >&2
+    if ((release_mode)); then
+        printf '%s\n' 'Production-release profile: experimental cross-process / workingset helpers are not installed (by design).'
+    else
+        echo 'WARN cross-process helper not built; cross-process reclaim will report "not installed"' >&2
+    fi
 fi
 if command -v pkexec >/dev/null 2>&1; then
     pkexec --version >/dev/null 2>&1 || { echo 'FAIL pkexec is present but not runnable' >&2; fail=1; }
@@ -594,5 +756,10 @@ fi
 # EXIT trap now keeps the backup instead of restoring it.
 transaction_committed=1
 
-printf '%s\n' 'Installed. Run memreduct-zamak as a normal user (never sudo).'
-printf '%s\n' 'Clean memory asks for authorization through Polkit for each request.'
+if ((release_mode)); then
+    printf '%s\n' 'Installed production-release. Run memreduct-zamak as a normal user (never sudo).'
+    printf '%s\n' 'Clean page cache (entire machine) asks for authorization through Polkit for each request.'
+else
+    printf '%s\n' 'Installed. Run memreduct-zamak as a normal user (never sudo).'
+    printf '%s\n' 'Clean memory asks for authorization through Polkit for each request.'
+fi

@@ -79,16 +79,16 @@ def ratio(orig, compr):
 def expected_tokens(measure):
     """Tokens the row must contain, keyed by what they mean.
 
-    The two MiB values that also appear elsewhere on screen are kept
-    because they are the ones a wrong reader would get wrong first.
+    R11: the main window keeps ONE ZRAM summary line (device, used/size,
+    compression ratio, algorithm). The physical-memory detail, the swap
+    detail and the read-only note moved to the composition page, which the
+    p3d composition lane checks through its own CI_COMPOSITION marker.
     """
     return {
         "used": measure["used"],
         "size": measure["size"],
         "ratio": measure["ratio"],
         "algorithm": measure["algorithm"],
-        "mem_used": measure["mem_used"],
-        "orig": measure["orig"],
     }
 
 
@@ -108,7 +108,7 @@ def ocr_strip(capture, artifact_dir):
     strip = os.path.join(artifact_dir, "zram-row.png")
     big = os.path.join(artifact_dir, "zram-row-4x.png")
     y = int(row_roi_y()) - 3
-    height = 14 * 3 + 6
+    height = 14 + 6
     subprocess.run(["convert", capture, "-crop", f"{int(CANVAS_W)}x{height}+0+{y}",
                     "+repage", strip], check=True)
     # 7pt text is below tesseract's comfortable size; 4x with a light
@@ -200,10 +200,8 @@ def main():
     if algorithm and algorithm not in text and algorithm[:2] not in text:
         missing.append(f"algorithm={measure['algorithm']!r}")
 
-    # The read-only sentence is a standing claim, not decoration: if the row
-    # is cut short it is the tail that vanishes, so the head is required.
-    if "read-only" not in text and "只读" not in text:
-        missing.append("readonly_note=absent")
+    # The read-only sentence moved to the composition page in R11; the main
+    # window row is a single summary line and must not carry it.
 
     if missing:
         print("missing_tokens=" + ",".join(missing))

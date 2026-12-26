@@ -13,7 +13,10 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-GUI_NAME = "memreduct_zamak-deadbeefcafe"
+# R11: the formal install path is --production-release, which installs the
+# production-release GUI, the page-cache helper and its Polkit action only.
+# The experimental cross-process / workingset privileged components are not
+# part of the release profile and are never installed by it.
 TARGETS = [
     ("/usr/bin/memreduct-zamak", "755"),
     ("/usr/libexec/memreduct-zamak-helper", "755"),
@@ -21,11 +24,31 @@ TARGETS = [
     ("/usr/share/licenses/memreduct-zamak/LICENSE", "644"),
     ("/usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md", "644"),
     ("/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy", "644"),
-    ("/usr/libexec/memreduct-zamak-crossproc-helper", "755"),
-    ("/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.crossproc.policy", "644"),
-    ("/usr/libexec/memreduct-zamak-workingset-helper", "755"),
-    ("/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy", "644"),
 ]
+POLICY_NAME = "io.github.milchstrasse_endless10.memreduct.zamak.policy"
+RELEASE_GUI_NAME = "memreduct-zamak-production-release"
+FAKE_GUI_C = r"""
+#include <stdint.h>
+int64_t mr_production_clean_enabled(void) { return 1; }
+int64_t mr_xproc_capability_enabled(void) { return 0; }
+int64_t mr_crossproc_advise_enabled(void) { return 0; }
+int64_t mr_workingset_gui_enabled(void) { return 0; }
+void mr_start_reclaim(void) {}
+void mr_reclaim_preflight(void) {}
+void mr_self_reclaim(void) {}
+void mr_bal_bridge_policy_plan(void) {}
+void mr_bal_bridge_policy_run_batch(void) {}
+void mr_bal_bridge_policy_finish(void) {}
+void mr_tray_start_default(void) {}
+void mr_tray_poll(void) {}
+void mr_auto_gui_round(void) {}
+void mr_auto_gui_last_decision(void) {}
+void mr_preferences_auto_enabled(void) {}
+void mr_preferences_set_auto_hysteresis(void) {}
+void mr_zram_gui_refresh(void) {}
+void mr_gui_show_main_window(void) {}
+int main(void) { return 0; }
+"""
 DIRECTORIES = [
     "/usr", "/usr/libexec", "/usr/local/bin", "/usr/share",
     "/usr/share/polkit-1", "/usr/share/polkit-1/actions",
@@ -61,10 +84,13 @@ class InstallSandbox(unittest.TestCase):
         (repo / "packaging/polkit-1/actions").mkdir(parents=True)
         (repo / "scripts").mkdir()
         (repo / "scripts/lib").mkdir()
+        (repo / "scripts/ci").mkdir(parents=True)
         for name in ("install-arch.sh", "rollback-arch.sh", "uninstall-arch.sh"):
             shutil.copy2(ROOT / "scripts" / name, repo / "scripts" / name)
         shutil.copy2(ROOT / "scripts/lib/install_transaction.sh",
                      repo / "scripts/lib/install_transaction.sh")
+        shutil.copy2(ROOT / "scripts/ci/verify-gate-disassembly.sh",
+                     repo / "scripts/ci/verify-gate-disassembly.sh")
         for name in ("crossproc_helper.h", "workingset_helper.h"):
             shutil.copy2(ROOT / "native" / name, repo / "native" / name)
         for name in ("io.github.milchstrasse_endless10.memreduct.zamak.policy",
@@ -76,10 +102,26 @@ class InstallSandbox(unittest.TestCase):
         shutil.copy2(ROOT / "THIRD-PARTY-NOTICES.md", repo / "THIRD-PARTY-NOTICES.md")
         shutil.copy2(ROOT / "packaging/memreduct-zamak.desktop",
                      repo / "packaging/memreduct-zamak.desktop")
-        # Fake GUI binary: any executable file matching the build/ name pattern.
-        gui = repo / "build" / GUI_NAME
-        gui.write_text("#!/bin/sh\nexit 0\n")
-        gui.chmod(0o755)
+        # R11 production-release artifact directory: a compiled fake ELF with
+        # the exact gate bodies and required feature symbols, the page-cache
+        # helper, the real Polkit policy and the accepted SHA-256 manifest.
+        release = repo / "release"
+        release.mkdir()
+        fake_c = self.tmp / "fake_gui.c"
+        fake_c.write_text(FAKE_GUI_C)
+        gui = release / RELEASE_GUI_NAME
+        subprocess.run(["cc", "-O2", "-o", str(gui), str(fake_c)], check=True)
+        helper = release / "memreduct-zamak-helper"
+        helper.write_text("#!/bin/sh\nexit 0\n")
+        helper.chmod(0o755)
+        shutil.copy2(ROOT / "packaging/polkit-1/actions" / POLICY_NAME,
+                     release / POLICY_NAME)
+        manifest = release / "production-release-sha256.txt"
+        manifest.write_text(
+            f"{sha256(gui)}  {RELEASE_GUI_NAME}\n"
+            f"{sha256(helper)}  memreduct-zamak-helper\n"
+            f"{sha256(release / POLICY_NAME)}  {POLICY_NAME}\n")
+        self.release_gui = gui
         # Helper fixtures: text files carrying the exact protocol markers the
         # installer scans for; the versions come from the real headers.
         xproc_version = self._header_define(repo / "native/crossproc_helper.h",
@@ -135,9 +177,11 @@ class InstallSandbox(unittest.TestCase):
         return state
 
     def run_install(self):
-        return subprocess.run(["bash", "scripts/install-arch.sh"],
-                              cwd=self.repo, env=self.env,
-                              capture_output=True, text=True, timeout=300)
+        return subprocess.run(
+            ["bash", "scripts/install-arch.sh", "--production-release",
+             str(self.release_gui)],
+            cwd=self.repo, env=self.env,
+            capture_output=True, text=True, timeout=300)
 
     def run_rollback(self, backup):
         return subprocess.run(["bash", "scripts/rollback-arch.sh", str(backup)],
@@ -320,7 +364,7 @@ class R4FailureMatrix(InstallSandbox):
         err = result.stderr if err is None else err
         self.assertNotEqual(result.returncode, 0)
         # No false success banner anywhere.
-        self.assertNotIn("Installed. Run memreduct-zamak", out)
+        self.assertNotIn("Run memreduct-zamak as a normal user", out)
         self.assertNotIn("Backup of the previous state", out)
         for target, _mode in TARGETS:
             path = self.prefix / target.lstrip("/")
@@ -352,7 +396,7 @@ class R4FailureMatrix(InstallSandbox):
     def test_r4_03_helper_sha_verification_failure_restores(self):
         self.setup_full(
             MEMREDUCT_ZAMAK_TEST_TAMPER_AFTER_INSTALL=str(
-                self.prefix / "usr/libexec/memreduct-zamak-workingset-helper"))
+                self.prefix / "usr/libexec/memreduct-zamak-helper"))
         self.assertIn("differs from the staged copy", self.result.stderr)
         self.assert_restored(self.result)
 
@@ -372,13 +416,12 @@ class R4FailureMatrix(InstallSandbox):
 
     # -- R4-06: Polkit binding verification failure ----------------------------
     def test_r4_06_policy_binding_failure_restores(self):
-        # Tamper the INSTALLED workingset policy: the byte-compare against
-        # the verified source fails, so the binding check can never pass.
+        # Tamper the INSTALLED page-cache policy: the byte-compare against
+        # the staged copy fails, so the transaction can never commit.
         self.setup_full(
             MEMREDUCT_ZAMAK_TEST_TAMPER_AFTER_INSTALL=str(
-                self.prefix / "usr/share/polkit-1/actions/"
-                              "io.github.milchstrasse_endless10.memreduct.zamak.workingset.policy"))
-        self.assertIn("installed workingset policy differs", self.result.stderr)
+                self.prefix / ("usr/share/polkit-1/actions/" + POLICY_NAME)))
+        self.assertIn("differs from the staged copy", self.result.stderr)
         self.assert_restored(self.result)
 
     # -- R4-07: pkaction query failure -----------------------------------------
@@ -386,7 +429,7 @@ class R4FailureMatrix(InstallSandbox):
         (self.tmp / "mock-bin/pkaction").write_text("#!/bin/sh\nexit 1\n")
         (self.tmp / "mock-bin/pkaction").chmod(0o755)
         self.setup_full()
-        self.assertIn("does not report the dedicated action", self.result.stderr)
+        self.assertIn("does not report the page-cache action", self.result.stderr)
         self.assert_restored(self.result)
 
     # -- R4-08: TERM mid-install ------------------------------------------------
@@ -398,7 +441,8 @@ class R4FailureMatrix(InstallSandbox):
         self.env["MEMREDUCT_ZAMAK_TEST_PAUSE_AFTER_TARGET"] = str(
             self.prefix / "usr/bin/memreduct-zamak")
         proc = subprocess.Popen(
-            ["bash", "scripts/install-arch.sh"], cwd=self.repo, env=self.env,
+            ["bash", "scripts/install-arch.sh", "--production-release",
+             str(self.release_gui)], cwd=self.repo, env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         import time
         first = self.prefix / "usr/bin/memreduct-zamak"
@@ -446,7 +490,7 @@ class R4FailureMatrix(InstallSandbox):
         self.successful_install(
             **{"/usr/libexec/memreduct-zamak-helper": ("#!/bin/sh\nold\n", "755")})
         self.assertEqual(self.result.returncode, 0)
-        self.assertIn("Installed. Run memreduct-zamak", self.result.stdout)
+        self.assertIn("Installed production-release. Run memreduct-zamak", self.result.stdout)
         self.assertIn("Backup of the previous state", self.result.stdout)
         self.assertNotEqual(
             sha256(self.prefix / "usr/libexec/memreduct-zamak-helper"),
@@ -462,12 +506,14 @@ class R4FailureMatrix(InstallSandbox):
         self.env["MEMREDUCT_ZAMAK_TEST_PAUSE_AFTER_TARGET"] = str(
             self.prefix / "usr/bin/memreduct-zamak")
         first = subprocess.Popen(
-            ["bash", "scripts/install-arch.sh"], cwd=self.repo, env=self.env,
+            ["bash", "scripts/install-arch.sh", "--production-release",
+             str(self.release_gui)], cwd=self.repo, env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         import time
         time.sleep(1.5)  # first transaction now holds the lock (paused mid-install)
         second = subprocess.run(
-            ["bash", "scripts/install-arch.sh"], cwd=self.repo, env=self.env,
+            ["bash", "scripts/install-arch.sh", "--production-release",
+             str(self.release_gui)], cwd=self.repo, env=self.env,
             capture_output=True, text=True, timeout=120)
         rollback = subprocess.run(
             ["bash", "scripts/rollback-arch.sh", str(self.backups()[0])],

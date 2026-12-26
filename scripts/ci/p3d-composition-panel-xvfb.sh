@@ -169,7 +169,11 @@ composition_line="$(grep -F 'CI_COMPOSITION rows=' "$artifact_dir/p3d-client.log
 printf '%s\n' "$composition_line" | tee "$artifact_dir/p3d-composition-marker.txt"
 for field in rows=10 avail_bytes= anon_bytes= cached_bytes= inactive_file_bytes= \
              slab_reclaimable_bytes= zram_used_bytes= swap_disk_bytes= \
-             pgrefault= psi_some_centi= psi_full_centi=; do
+             pgrefault= psi_some_centi= psi_full_centi= \
+             zram_orig_bytes= zram_compr_bytes= zram_mem_limit_bytes= \
+             zram_mem_used_max_bytes= zram_disksize_bytes= zram_algorithm= \
+             zram_swap_total_bytes= zram_swap_used_bytes= swap_total_bytes= \
+             swap_free_bytes= detail_lines=4; do
   grep -q -- " $field" <<<"$composition_line" || {
     printf 'CI_COMPOSITION is missing field %s\n' "$field" >&2
     exit 1
