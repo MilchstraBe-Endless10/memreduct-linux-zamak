@@ -685,7 +685,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                     auto_cooldown_min = MR_AUTO_COOLDOWN_MIN_DEFAULT;
                 }
             }
-        } else if (key_length == 16 && memcmp(field, "auto_hysteresis", 16) == 0) {
+        } else if (key_length == 15 && memcmp(field, "auto_hysteresis", 15) == 0) {
             if (seen_auto_hysteresis) {
                 invalid_known_fields = 1;
             } else {
@@ -720,7 +720,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                     auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
                 }
             }
-        } else if (key_length == 21 && memcmp(field, "auto_psi_guard_centi", 21) == 0) {
+        } else if (key_length == 20 && memcmp(field, "auto_psi_guard_centi", 20) == 0) {
             if (seen_auto_psi_guard_centi) {
                 invalid_known_fields = 1;
             } else {
@@ -733,7 +733,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                     auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
                 }
             }
-        } else if (key_length == 20 && memcmp(field, "auto_mechanism_mask", 20) == 0) {
+        } else if (key_length == 19 && memcmp(field, "auto_mechanism_mask", 19) == 0) {
             if (seen_auto_mechanism_mask) {
                 invalid_known_fields = 1;
             } else {
