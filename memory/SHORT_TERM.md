@@ -493,3 +493,13 @@
   移出生产禁列并说明理由；或②生产 wrapper 禁恢复功能 → 改 tray 恢复路径。两条都动安全边界，
   本轮未动任何一侧。
 - 文档：docs/R10-AUTO-RULES.md §9 顶部补 t6 收口说明（第 1 条 settings UI 暴露仍开放）。
+
+## 2026-12-26 R10-F t10-t16 收口：settings UI 自动回收控件接线 + 两条红线基线全绿（feat/r10-f-integration，b2200d7）
+
+- 分支：`feat/r10-f-integration`，HEAD `b2200d7`（提交 f988421→8f37d3e→4ce5283→f1ac252→2b75169→e6d84be→b2200d7，共 7 笔 t10-t16）。
+- 改动摘要：① settings_resources.zm 新增 5 个 auto 偏好控件（items 160-164，advanced 列，groupbox 107 扩高）；② settings_ui.zm 状态位 + set_preferences 7 参 + 双击 action 16-20 + view 往返持久化；③ main.zm 5 个 setter extern + 5 个 persist_auto_* + 分发接线；④ scripts/ci/p3a-preferences-abi.sh 补 5 setter + 5 getter 验收；⑤ docs/R10-F-INTEGRATION.md 文档；⑥ tests/test_r10f_auto_settings.py 6 用例；⑦ prod 符号基线修复。
+- 两条红线：**byte-identical 红线未触碰**（116/120/153/154 现有行零改动；160-164 为新增行）；**prod wrapper 符号基线 t15 修复**——t14 后全套 1204 测试唯一 FAIL 是 gtk_window_deiconify 出现在 prod wrapper 符号表（R10-C 842be11 的 tray show-window 显式 deiconify 所致），已删该调用（gtk_window_present 自带恢复图标化语义），单测 + 全套复绿。
+- 真凶记录：t14 修复 parse_config 三个扩展 key 的 key_length 常量写错（auto_hysteresis 15 / auto_psi_guard_centi 20 / auto_mechanism_mask 19，原写 16/21/20），schema=2 文件读回时静默回落默认值导致「写盘成功但第二次 set 重读丢行」。
+- 验证矩阵（本机全部实测）：`python3 -m unittest discover -s tests` → **1204 项 OK（skipped=6/expected failures=1，0 失败）**；`tests.test_native` 30/30；`tests.test_r10f_auto_settings` 6/6；`zam check .` OK；`zam test .` 191/191；`zam build .` LINK OK（0982d345 新对象）；`bash -n scripts/ci/p3a-preferences-abi.sh` OK；p3a 实跑 = 缺生产二进制预期 NOT RUN（exit 0 干净提示）。工作树干净。
+- 已知风险：**zam 0.2.0 对象缓存按 wrapper（prod.c）自身文本键控，不追踪 #include 的 gui_window.c 变化**——t15 改了 gui_window.c 未动 prod.c 文本，zam 生产构建可能链旧对象致 deiconify 残留（测试走 cc 直编已证干净）；若生产构建符号表仍含 deiconify，需在 prod.c 加一行注释强制重建对象。p3a 中 gdb 实跑需生产二进制（CI 环境预期 NOT RUN）。
+- 下一步：p3a ABI 脚本在生产二进制就绪后补 gdb 实跑验收；分支未推送，集成/合并由 coordinator 统一处理（沿用 R10-B/C 交接约定）。
