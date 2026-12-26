@@ -363,13 +363,19 @@ extern fn mr_self_reclaim_auto_note(ran: i64) -> i64
 extern fn mr_self_reclaim_auto_runs() -> i64
 extern fn mr_self_reclaim_auto_refusals() -> i64
 # R10-D schema 2 wave 2 auto rule fields (R10-AUTO-RULES.md §9.2). The five
-# setters stay unwired until the settings UI exposes them (§9.1); the getters
-# feed the auto tick's rule assembly below.
+# getters feed the auto tick's rule assembly below; the five setters are wired
+# to the settings UI's auto-page checkboxes (§9.1) through the persist_auto_*
+# handlers dispatched from settings_mouse_up and settings_key.
 extern fn mr_preferences_auto_hysteresis() -> i64
 extern fn mr_preferences_auto_interval_enable() -> i64
 extern fn mr_preferences_auto_interval_min() -> i64
 extern fn mr_preferences_auto_psi_guard_centi() -> i64
 extern fn mr_preferences_auto_mechanism_mask() -> i64
+extern fn mr_preferences_set_auto_hysteresis(points: i64) -> i64
+extern fn mr_preferences_set_auto_interval_enable(enabled: i64) -> i64
+extern fn mr_preferences_set_auto_interval_min(minutes: i64) -> i64
+extern fn mr_preferences_set_auto_psi_guard_centi(centi: i64) -> i64
+extern fn mr_preferences_set_auto_mechanism_mask(mask: i64) -> i64
 # R10-F t6: flat-FFI bridge, the only place the GUI's auto tick meets the
 # rule engine (auto_rules) and the verified scheduler round. Decision-only
 # rounds return 0..7 (mr_auto_decision); a scheduler round returns
@@ -812,6 +818,41 @@ fn persist_confirm_clear(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
     let result = mr_preferences_set_confirm_clear(value)
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=confirm_clear value={value} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+# R10-F B3: the auto-page checkboxes persist through the same transactional
+# store as every other preference. Toggling a rule on writes its legal
+# default value (setting the rule active); toggling it off leaves the stored
+# value untouched — except auto_interval_enable, whose 0/1 flag is itself the
+# state, so off writes 0.
+fn persist_auto_hysteresis(s: &mut MainWindow, on: bool):
+    if not on: return
+    let result = mr_preferences_set_auto_hysteresis(10)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_hysteresis value=10 status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+fn persist_auto_interval_enable(s: &mut MainWindow, on: bool):
+    let value = if on: 1 else: 0
+    let result = mr_preferences_set_auto_interval_enable(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_interval_enable value={value} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+fn persist_auto_interval_min(s: &mut MainWindow, on: bool):
+    if not on: return
+    let result = mr_preferences_set_auto_interval_min(30)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_interval_min value=30 status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+fn persist_auto_psi_guard_centi(s: &mut MainWindow, on: bool):
+    if not on: return
+    let result = mr_preferences_set_auto_psi_guard_centi(4000)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_psi_guard_centi value=4000 status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+fn persist_auto_mechanism_mask(s: &mut MainWindow, on: bool):
+    if not on: return
+    let result = mr_preferences_set_auto_mechanism_mask(1)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=auto_mechanism_mask value=1 status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
 
@@ -5160,6 +5201,11 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
             elif action == 13: persist_always_on_top(s, s.settings.always_on_top)
             elif action == 14: persist_confirm_clear(s, s.settings.confirm_clear)
             elif action == 15: recover_preferences(s)
+            elif action == 16: persist_auto_hysteresis(s, s.settings.auto_hysteresis)
+            elif action == 17: persist_auto_interval_enable(s, s.settings.auto_interval_enable)
+            elif action == 18: persist_auto_interval_min(s, s.settings.auto_interval_min)
+            elif action == 19: persist_auto_psi_guard_centi(s, s.settings.auto_psi_guard_centi)
+            elif action == 20: persist_auto_mechanism_mask(s, s.settings.auto_mechanism_mask)
             if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target} action={action}")
         s.settings_canvas.redraw()
         s.canvas.redraw()
@@ -5194,6 +5240,16 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         persist_confirm_clear(s, s.settings.confirm_clear)
     elif action == 15:
         recover_preferences(s)
+    elif action == 16:
+        persist_auto_hysteresis(s, s.settings.auto_hysteresis)
+    elif action == 17:
+        persist_auto_interval_enable(s, s.settings.auto_interval_enable)
+    elif action == 18:
+        persist_auto_interval_min(s, s.settings.auto_interval_min)
+    elif action == 19:
+        persist_auto_psi_guard_centi(s, s.settings.auto_psi_guard_centi)
+    elif action == 20:
+        persist_auto_mechanism_mask(s, s.settings.auto_mechanism_mask)
     s.settings_canvas.redraw()
     s.canvas.redraw()
 
