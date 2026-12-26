@@ -3,7 +3,7 @@
 - 日期：2026-12-26
 - 统一发布分支：`feat/r10-release`（自 `feat/r10-f-integration` @ `c92e80a` 切出）
 - 目标：`main`（`0ae2100`）；merge-base(main, HEAD) = `0ae2100`
-- 统一 Draft PR：**PENDING-PR**（面向 main，Draft，不自动合并）
+- 统一 Draft PR：**#55**（https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/55，面向 main，Draft，不自动合并）
 - 代码 HEAD：`c92e80a28b08ac14471801ddb8b33b58151e3b58`（文档提交在其后）
 - 纪律：未合并、未删除分支、未向上游提交、未执行真实 PAGEOUT/slab/drop_caches/
   Swap/ZRAM/Polkit/PAM 操作、未杀用户应用、未覆盖系统安装文件。
@@ -98,7 +98,7 @@ GTK 3.24.52 下完成；未安装、未执行任何特权操作。
 | `p2e-return-key-focus-xvfb.sh` | **PASS** |
 | `p3a-recovery-gui-xvfb.sh` | **PASS** |
 | `input-integrity-xvfb.sh` | **PASS**（36/36 到达，0 丢失） |
-| `p3b` / `p3c` / `p3d` | **FAILED / 过时或已知限制**（见 `docs/R10-FINAL-ACCEPTANCE.md` §3） |
+| `p3b` / `p3c` / `p3d` | **FAILED / 过时或已知限制**（见 `docs/R10-FINAL-ACCEPTANCE.md` §4） |
 | `p2c-settings-xvfb.sh` | **NOT RUN（本机缺 wmctrl）** |
 | 统一 Draft PR CI | **PENDING-CI** |
 

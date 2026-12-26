@@ -3,6 +3,7 @@
 - 日期：2026-12-26
 - 验收对象：R10 统一发布候选（`feat/r10-release`；代码 HEAD `c92e80a`，文档提交在其后）
 - 基线：R9.2 / PR #54 head `d194dfe`；main `0ae2100`
+- 统一 Draft PR：**#55**（https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/55）
 - 环境：12 核 / 15 GiB RAM；Zamak 0.2.0；GCC 16.2.1；GTK 3.24.52；Xvfb + Openbox +
   xdotool + ImageMagick；`libayatana-appindicator3`；非 root（uid 1000）；无 sudo；
   本机未安装 `wmctrl`；短 TMPDIR `/dev/shm/r10t`（0700）。
