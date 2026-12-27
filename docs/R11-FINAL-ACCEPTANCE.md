@@ -263,3 +263,14 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
 | 全局 `drop_caches=3` | `echo 3 > /proc/sys/vm/drop_caches`（page cache + slab），EXIT=0 | `Cached` −1,661,940（≈−1.58 GiB）、`Inactive(file)` −1,649,808、`Active(file)` −17,900、`MemFree` +1,687,180（≈+1.61 GiB）、`MemAvailable` +16,744、`Slab` −8,468、`SReclaimable` −5,460、`SUnreclaim` −3,008、dentry −14,757、inode −15,345 | **VERIFIED（受控实验）**：页缓存与少量 slab 被回收；`MemAvailable` 仅小幅观测变化，不宣称整机净释放；产品默认不执行全局 drop_caches |
 
 - 说明：M0 实验经 `sudo` 直接调用已安装 helper（与 Polkit 路径调用同一二进制；Polkit 授权路径已在 R11 真机验收中验证）。全局 `drop_caches=2/3` 仅作为受控实验记录，不改变产品默认行为（默认均衡清理仍为 file-first、仅已纳入应用、仅文件页）。
+
+### 8.6 最终提交与 CI
+
+- 代码提交：`a2922a0`（`test: wait for openbox to manage the window before Alt+F4 in the X11 production lane`），
+  PR #56 head `capy/r11-final-production-release`。
+- CI（`a2922a0`）：15/15 checks 全绿（`linux` 全量 unittest 1248 tests OK；P2C/P2B/P2A-R4/input-integrity/
+  R8-R1/m1-opt-in-candidate/zam-cache-regression 等 10 个 workflow runs 全部 success）。
+- 说明：`6691521` 的 CI 仅 `Production UI window under X11 (Xvfb)` 因 openbox 刚启动尚未接管窗口时
+  发送 Alt+F4 的测试竞态失败（同一 HEAD 的另一次运行通过）；`a2922a0` 在 `scripts/ci/p2b-production-xvfb.sh`
+  中等待 `WM_STATE Normal` 并重试关闭请求后修复。
+- 本记录提交为 docs-only，代码与 `a2922a0` 相同。
