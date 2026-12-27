@@ -1,7 +1,7 @@
 # R15 独立实验环境资源确认与启动方案
 
 日期：2026-12-27（UTC）
-状态：**BLOCKED（未获授权、无可用独立 Linux 实验环境；未启动 VM、未安装环境、未下载大型镜像、未修改宿主配置）**
+状态：**BLOCKED（Owner 已批准宿主 root 变更；root 终端命令等待 sudo 密码/超时；未修改宿主 Swap/ZRAM；已做小规模非 root MADV_PAGEOUT 观测）**
 
 ## 1. 基线核对
 
@@ -80,3 +80,12 @@
 - **当前状态：BLOCKED**。等待 Owner 批准独立实验环境资源与第一阶段实验；在批准前不启动 VM、不安装环境、不下载镜像、不执行真实实验。
 - 本轮交付：本文件、`docs/R15-SWAP-CAUSAL-VALIDATION.md`、`docs/R15-TECHNICAL-DECISION.md`、`docs/evidence/r15/environment-preflight.json`、必要代码修正与测试。
 - `R15-EFFECT-RESULTS.json` **未生成**：仅在真实实验完成后生成；当前真实实验 NOT RUN / BLOCKED。
+
+
+## 7. Owner 批准与 root 执行状态（2026-12-27 后续更新）
+
+- Owner 于 2026-12-27T15:49:55Z 回复“批准”；随后于 2026-12-27T16:20:53Z 明确选择“批准宿主 root 变更”（修改本机 Swap/ZRAM/分配器；需要 root，风险高）。
+- 已尝试通过终端运行只读 per-CPU swap cache 诊断和可逆的 zram1 变更脚本；终端等待 sudo 密码超时，**未修改宿主 Swap/ZRAM/内核配置**。
+- 在等待 root 期间执行了小规模非 root `MADV_PAGEOUT` 观测（16/32 MiB CPU 0；8 MiB × CPU 0–11）：`VmSwap` 确认页面已换出，`zram0` `orig_data_size` 增量均为 0，磁盘 Swap 净增量为正；详见 `docs/evidence/r15/host-madv-pageout-preliminary.json`。
+- 该观测是初步现象，不是完整 A–E 因果验证或第二阶段回收实验；per-CPU swap cache 与 `swap_avail_head` 尚未读取；宿主 PSI some avg10 在会话中约 2.9%–17.1% 波动。
+- 下一步：Owner 在终端输入 sudo 密码运行 `r15_root_change_zram1.sh`（先只读保存 per-CPU cache，再新增 zram1 1 GiB/priority 200/mem_limit 256 MiB），或提供独立环境；在 root 执行前不宣称已修改宿主配置。

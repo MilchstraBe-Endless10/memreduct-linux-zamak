@@ -1,7 +1,7 @@
 # R15 Swap 后端因果验证与小容量真实回收方案
 
 日期：2026-12-27（UTC）
-状态：**NOT RUN / BLOCKED**（无已获授权、资源充足的独立 Linux 实验环境；未启动 VM、未执行真实匿名页换出；`R15-EFFECT-RESULTS.json` 未生成）
+状态：**PARTIAL PRELIMINARY OBSERVATION / BLOCKED（完整 A–E 与第二阶段 NOT RUN；Owner 已批准宿主 root 变更但 root 终端命令等待 sudo 密码；`R15-EFFECT-RESULTS.json` 未生成）**
 
 ## 1. 目标与边界
 
@@ -100,3 +100,12 @@
 - `R15-EFFECT-RESULTS.json` **未生成**：仅在真实实验完成后生成；当前没有实测收益数据，不得写成“实测收益为 0”。
 - 现有脚本：`scripts/r14_isolated_experiment.py`（隔离计划/预检/dry-run）、`scripts/r13_effect_experiment.py`（三策略随机平衡块、阶段预算、指标、完整性/延迟汇总、批准门槛）；R15 仅做必要修正（物理成本 `orig/used`、边际压缩率、字段语义），不增加无实际回收价值的新模块。
 - 下一步：等待 Owner 批准独立实验环境资源与第一阶段实验；在批准前不继续无效研发、不启动 VM、不修改宿主配置。
+
+
+## 6. 2026-12-27 后续更新：Owner 批准与初步观测
+
+- Owner 于 2026-12-27T15:49:55Z 批准 R15 方案，并于 2026-12-27T16:20:53Z 明确批准宿主 root 变更（Swap/ZRAM/分配器）。
+- 已尝试通过终端运行只读 per-CPU swap cache 诊断和可逆 zram1 变更脚本；终端等待 sudo 密码超时，未修改宿主 Swap/ZRAM/内核配置。
+- 小规模非 root `MADV_PAGEOUT` 观测（16/32 MiB CPU 0；8 MiB × CPU 0–11）：`VmSwap` 确认页面已换出，`zram0` `orig_data_size` 增量均为 0，磁盘 Swap 净增量为正；详见 `docs/evidence/r15/host-madv-pageout-preliminary.json`。
+- 该观测不是完整 A–E 因果验证，也不是第二阶段 64 MiB anon / 32 MiB file / 32 MiB budget / 16 MiB batch 的随机平衡块实验；per-CPU swap cache 与 `swap_avail_head` 尚未读取；宿主 PSI some avg10 在会话中约 2.9%–17.1% 波动。
+- 下一步：Owner 在终端输入 sudo 密码运行 `r15_root_change_zram1.sh`，或提供独立环境；在 root 执行前不宣称已修改宿主配置。

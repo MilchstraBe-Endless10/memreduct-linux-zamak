@@ -1,7 +1,7 @@
 # R15 核心回收技术路线最终判定
 
 日期：2026-12-27（UTC）
-状态：**BLOCKED（独立实验环境未获授权/不可用；真实实验 NOT RUN；不能形成 GO / CONDITIONAL GO / NO-GO 的实验结论）**
+状态：**BLOCKED（Owner 已批准宿主 root 变更；root 终端命令等待 sudo 密码/超时；完整 A–E 与第二阶段 NOT RUN；已做小规模非 root 观测；不能形成 GO / CONDITIONAL GO / NO-GO 的实验结论）**
 
 ## 1. 最终判定
 
@@ -9,6 +9,7 @@
 
 - 当前没有已获授权、资源充足的独立 Linux 实验环境：无 qemu/libvirt/可访问容器运行时/其他独立内核 VM 运行时/已有 VM 镜像；宿主 `MemAvailable` 基线约 2.02 GiB、fresh preflight 约 2.78–3.06 GiB，低于 8 GiB 门槛；仅当前主设备可用，无 cloud/dock 实验机器。
 - 因此第一阶段 Swap 后端因果验证与第二阶段小容量真实回收验证均 **NOT RUN**；`R15-EFFECT-RESULTS.json` **未生成**。
+- 2026-12-27 后续：Owner 批准宿主 root 变更；root 终端命令等待 sudo 密码超时，未修改宿主 Swap/ZRAM。小规模非 root `MADV_PAGEOUT` 观测（16/32 MiB CPU 0；8 MiB × CPU 0–11）显示 `VmSwap` 已换出、`zram0` 增量 0、磁盘 Swap 净增量为正；这是初步现象，不是完整 A–E/第二阶段实验。
 - 没有真实实验数据时，**不得伪造 GO 或 NO-GO 的实验结论**；只能标记 BLOCKED，等待 Owner 批准独立环境资源。
 - 当前宿主、当前权限、当前工作负载下的无特权 ZRAM-only 路线在 R14 已判定为 **NO-GO（限定范围）**；但**当前路线不可行不等于所有 Linux 技术路线均不可行**。独立 VM、不同 Swap 配置、内核补丁、不同工作负载等路线尚未验证。
 
@@ -77,3 +78,12 @@
 - 未生成 `R15-EFFECT-RESULTS.json`（真实实验 NOT RUN / BLOCKED）。
 - 发布状态：继续暂停；不转 Ready、不合并、不 tag、不 Release、不关闭旧 PR、不删除分支；已安装 production-release 哈希不变。
 - 构建产物：`build/memreduct_zamak-6ca641d986373f8145f8dd4fdb28db8a806df08794d3c93bb1b82bcbd06f8f3e`；SHA-256：`f2f9e9147ec93f88556ac87606eea0d613329e693018456c2c0dfa43aa9eed8f`；大小 2,481,592 B；native fingerprint `8826dc3b4bc213cb`；`verify_project.py` PASS；定向测试 217 tests OK（skipped=2）；全量测试 1395 tests OK（skipped=6, expected failures=1，574.635s）；详见 `docs/evidence/r15/build-sha256.json`。
+
+
+## 7. 2026-12-27 后续更新：Owner 批准与 root 执行状态
+
+- Owner 于 2026-12-27T15:49:55Z 批准 R15 方案，并于 2026-12-27T16:20:53Z 明确批准宿主 root 变更（Swap/ZRAM/分配器）。
+- 已尝试通过终端运行只读 per-CPU swap cache 诊断和可逆 zram1 变更脚本；终端等待 sudo 密码超时，未修改宿主 Swap/ZRAM/内核配置。
+- 小规模非 root `MADV_PAGEOUT` 观测（16/32 MiB CPU 0；8 MiB × CPU 0–11）：`VmSwap` 确认页面已换出，`zram0` `orig_data_size` 增量均为 0，磁盘 Swap 净增量为正；详见 `docs/evidence/r15/host-madv-pageout-preliminary.json`。
+- 该观测不是完整 A–E 因果验证或第二阶段回收实验；per-CPU swap cache 与 `swap_avail_head` 尚未读取；宿主 PSI some avg10 在会话中约 2.9%–17.1% 波动。
+- 下一步：Owner 在终端输入 sudo 密码运行 `r15_root_change_zram1.sh`，或提供独立环境；在 root 执行前不宣称已修改宿主配置。
