@@ -61,6 +61,16 @@ with open(path, "rb") as f:
 # Fixture setup only: mark the private file mapping cold so the file-first
 # arm has inactive_file to work with. This is not a reclaim action.
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
+if os.environ.get("R15_COLD_ANON") == "1":
+    # Fixture setup only: mark the private anonymous buffer cold so the anon
+    # arm has inactive_anon to work with. This is not a reclaim action.
+    abuf = (ctypes.c_char * len(buf)).from_buffer(buf)
+    aaddr = ctypes.addressof(abuf)
+    aaligned = (aaddr + 4095) & ~4095
+    alen = (len(buf) - (aaligned - aaddr)) & ~4095
+    if alen > 0:
+        libc.madvise(ctypes.c_void_p(aaligned), ctypes.c_size_t(alen),
+                     ctypes.c_int(20))
 fd = os.open(path, os.O_RDONLY)
 mm = mmap.mmap(fd, file_mib * MIB, access=mmap.ACCESS_COPY)
 _ = mm[0]

@@ -615,6 +615,7 @@ def run_experiment(args, cfg):
             "owner_approved": True,
             "stage": args.stage,
             "previous_stage_passed": bool(args.previous_stage_passed),
+            "cold_anon": os.environ.get("R15_COLD_ANON") == "1",
             "plan": plan,
         },
         "records": [],

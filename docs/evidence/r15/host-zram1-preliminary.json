@@ -17,7 +17,7 @@
   "preliminary observation only; not the full R15 A-E causal validation or phase 2 reclaim experiment",
   "per-CPU swap cache and swap_avail_head were not read: runtime-address gdb read of per-CPU vmalloc memory failed",
   "disk swap net delta is noisy because other host swap-in/out activity occurs concurrently",
-  "zram1 mem_limit is 256 MiB; host memory pressure can fill it"
+  "the 12-CPU test ran with zram1 mem_limit 256 MiB; mem_limit was later raised to 512 MiB (current state)"
  ],
  "results": [
   {
@@ -111,5 +111,18 @@
   "VmSwap confirmed 8192 KiB swapped out per test",
   "Adding a new zram device with priority 200 changed new swap-outs from disk to zram1 across all tested CPUs; this suggests zram0 was not being selected by the slow path and requires re-evaluation of the per-CPU cache hypothesis",
   "This does not by itself prove the exact kernel path; tracing or per-CPU cache inspection is still needed"
+ ],
+ "current_mem_limit_bytes": 536870912,
+ "mem_limit_history": [
+  {
+   "utc": "2026-12-27T16:43:51Z",
+   "mem_limit_bytes": 268435456,
+   "note": "initial zram1 creation; the 12-CPU test in this file ran at this limit"
+  },
+  {
+   "utc": "2026-12-27T16:52:00Z",
+   "mem_limit_bytes": 536870912,
+   "note": "raised to 512 MiB before phase 2 preliminary runs; current state"
+  }
  ]
 }

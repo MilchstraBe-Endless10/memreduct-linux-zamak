@@ -1,14 +1,14 @@
 # R15 Swap 后端因果验证与小容量真实回收方案
 
 日期：2026-12-27（UTC）
-状态：**PARTIAL PRELIMINARY OBSERVATION / BLOCKED（完整 A–E 与第二阶段 NOT RUN；Owner 已批准宿主 root 变更但 root 终端命令等待 sudo 密码；`R15-EFFECT-RESULTS.json` 未生成）**
+状态：**PARTIAL PRELIMINARY OBSERVATION / CONDITIONAL GO（初步，限定范围；宿主 root 变更已完成；完整 A–E 与 3-block/300s 未完成；`R15-EFFECT-RESULTS.json` 未生成）**
 
 ## 1. 目标与边界
 
 - 第一阶段目标：在独立 Linux VM 中验证或否定 R13/R14 的 **per-CPU swap cluster 假设**，并观察实际 Swap 后端分配路径；不得仅凭全局占用变化认定具体函数调用路径。
 - 第二阶段目标：在第一阶段安全通过后，按独立批准的预算执行小容量真实匿名页回收验证（64 MiB anon / 32 MiB file / 32 MiB budget / 16 MiB batch），作为初步机制验证，不将小样本视为最终产品效果证明。
 - 第三阶段目标：仅在第二阶段满足条件且 Owner 再次批准后，使用独立 16 GiB 级环境和代表性应用工作负载扩大容量验证；不得自动扩大规模。
-- 所有配置变更仅允许发生在获批准的独立实验 VM 内；宿主 Swap/ZRAM/内核配置不变；不使用 sudo；不执行 swapoff；不杀/冻结/注入应用；不修改已安装 production-release。
+- 初始计划要求所有配置变更仅发生在获批准的独立实验 VM 内；Owner 2026-12-27 明确批准宿主 root 变更后，已在本机新增 zram1（见第 7 节）；其余红线仍适用：不执行 swapoff、不杀/冻结/注入应用、不修改已安装 production-release。
 
 ## 2. 第一阶段：Swap 后端根因验证
 
@@ -96,25 +96,33 @@
 
 ## 5. 当前状态与交付
 
-- **当前状态：NOT RUN / BLOCKED**。没有已获授权、资源充足的独立 Linux 实验环境；未启动 VM、未安装环境、未执行真实匿名页换出。
-- `R15-EFFECT-RESULTS.json` **未生成**：仅在真实实验完成后生成；当前没有实测收益数据，不得写成“实测收益为 0”。
+- **初始状态：NOT RUN / BLOCKED**；后续 Owner 批准宿主 root 变更并完成初步实验（见第 6–8 节）；当前为 PARTIAL PRELIMINARY / CONDITIONAL GO（初步）。
+- `R15-EFFECT-RESULTS.json` **未生成**：完整 3-block/300s 第二阶段未完成；已有初步真实实验（见第 7–8 节），不得写成“实测收益为 0”。
 - 现有脚本：`scripts/r14_isolated_experiment.py`（隔离计划/预检/dry-run）、`scripts/r13_effect_experiment.py`（三策略随机平衡块、阶段预算、指标、完整性/延迟汇总、批准门槛）；R15 仅做必要修正（物理成本 `orig/used`、边际压缩率、字段语义），不增加无实际回收价值的新模块。
-- 下一步：等待 Owner 批准独立实验环境资源与第一阶段实验；在批准前不继续无效研发、不启动 VM、不修改宿主配置。
+- 下一步：Owner 决策是否接受 CONDITIONAL GO 条件并批准完整第二阶段/A–E；当前宿主 zram1 保持启用（见第 7–8 节）。
 
 
 ## 6. 2026-12-27 后续更新：Owner 批准与初步观测
 
 - Owner 于 2026-12-27T15:49:55Z 批准 R15 方案，并于 2026-12-27T16:20:53Z 明确批准宿主 root 变更（Swap/ZRAM/分配器）。
-- 已尝试通过终端运行只读 per-CPU swap cache 诊断和可逆 zram1 变更脚本；终端等待 sudo 密码超时，未修改宿主 Swap/ZRAM/内核配置。
+- 已尝试通过终端运行只读 per-CPU swap cache 诊断和可逆 zram1 变更脚本；终端等待 sudo 密码超时，当时未修改宿主 Swap/ZRAM/内核配置；后续改用 pkexec 完成 root 变更（见第 7 节）。
 - 小规模非 root `MADV_PAGEOUT` 观测（16/32 MiB CPU 0；8 MiB × CPU 0–11）：`VmSwap` 确认页面已换出，`zram0` `orig_data_size` 增量均为 0，磁盘 Swap 净增量为正；详见 `docs/evidence/r15/host-madv-pageout-preliminary.json`。
 - 该观测不是完整 A–E 因果验证，也不是第二阶段 64 MiB anon / 32 MiB file / 32 MiB budget / 16 MiB batch 的随机平衡块实验；per-CPU swap cache 与 `swap_avail_head` 尚未读取；宿主 PSI some avg10 在会话中约 2.9%–17.1% 波动。
-- 下一步：Owner 在终端输入 sudo 密码运行 `r15_root_change_zram1.sh`，或提供独立环境；在 root 执行前不宣称已修改宿主配置。
+- 后续：通过 pkexec polkit 认证执行 root 脚本，新增 zram1（见第 7 节）；不再依赖 sudo 密码。
 
 
 ## 7. 2026-12-27 后续：zram1 验证与 swap_avail_head 顺序异常
 
-- 已通过 Owner 授权的 root 变更新增 `/dev/zram1`（1 GiB、zstd、priority 200、mem_limit 256 MiB），未修改现有 zram0/磁盘 Swap。
+- 已通过 Owner 授权的 root 变更新增 `/dev/zram1`（1 GiB、zstd、priority 200、mem_limit 初始 256 MiB，后调为 512 MiB），未修改现有 zram0/磁盘 Swap。
 - 12 个 CPU 的 8 MiB `MADV_PAGEOUT` 测试全部进入 zram1（zram1 `orig_data_size` 增量约 7.8–9.3 MB/CPU；zram0 增量 0；磁盘 Swap 净增量约 0 或略负）；详见 `docs/evidence/r15/host-zram1-preliminary.json`。
 - root gdb 读取 `swap_avail_head` 顺序为 zram1(-200) → swapfile2(0) → zram0(-100) → swapfile(0)，而 `swap_active_head` 为 zram1(-200) → zram0(-100) → swapfile(0) → swapfile2(0)；`swap_avail_head` 未按 `avail_list.prio` 排序，zram0 排在 swapfile2 之后；详见 `docs/evidence/r15/host-swap-avail-head.json`。
 - 该观察提示 slow path 的 `swap_avail_head` 顺序是关键因素，R14 的 per-CPU cache 假设需要修正/补充；per-CPU cache 内存未能通过 `/proc/kcore` 读取（vmalloc 地址不可访问），需要 tracing 或进一步验证。
-- 完整 A–E 因果验证与第二阶段随机平衡块实验仍未完成；`R15-EFFECT-RESULTS.json` 仍未生成。
+- 完整 A–E 因果验证与第二阶段 3-block/300s 随机平衡块实验仍未完成；`R15-EFFECT-RESULTS.json` 仍未生成。
+
+
+## 8. 2026-12-28 更新：第二阶段初步结果
+
+- 非冷匿名页 fixture：1 block、30s、stage 1；control/file/anon 三臂 valid；anon 臂 requested/accepted 16,777,216 B，`anon_drop=0`、`file_drop=16,777,216 B`；外部 probe 生成器污染 zram 指标；详见 `docs/evidence/r15/phase2-preliminary.json`。
+- 冷匿名页 fixture（`R15_COLD_ANON=1`）：第一次 run control/file invalid、anon valid（`anon_drop=26,578,944 B`、`file_drop=7,127,040 B`）；第二次 run control valid、anon valid、file invalid（`pswpout_rate_ok`），anon 臂 requested/accepted 33,554,432 B，`anon_drop=24,809,472 B`、`file_drop=8,781,824 B`、`zram_orig_delta=25,718,784 B`、`zram_used_delta=192,512 B`、`disk_swap_used_delta=0`、verify ok；详见 `docs/evidence/r15/phase2-cold-anon-preliminary1.json` 与 `phase2-cold-anon-preliminary2.json`。
+- 结论：冷匿名页 + root 级高优先级 zram1 下 anon 臂显示初步回收能力；非冷 anon fixture 下回收 file 而非 anon。完整 3-block/300s、代表性压缩率数据、16 GiB 级代表性工作负载、A–E 与 per-CPU tracing 未完成；`R15-EFFECT-RESULTS.json` 未生成。
+- 当前判定：**CONDITIONAL GO（初步，限定范围）**；条件见 `docs/R15-TECHNICAL-DECISION.md` 第 3 节。
