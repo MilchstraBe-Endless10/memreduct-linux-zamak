@@ -23,9 +23,9 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 |---|---|
 | main 基线 | `6448a355c747792a49c4c57d75f81cfa44db83e3`（PR #55 合并提交） |
 | 工作分支 | `feat/r11-release`（自 `origin/main` 创建） |
-| 最终 HEAD | d245537（代码与测试修复提交；PR 链接与 CI 结果记录提交在其后） |
+| 最终 HEAD | 8ba09e5（代码、测试与文档提交；本记录提交在其后） |
 | 统一 Draft PR | https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/56 |
-| CI | PASS（PR #56，head d245537，15/15 checks 全绿；该 head 的 6 个 workflow run 全部 success） |
+| CI | PASS（PR #56，head 8ba09e5，15/15 checks 全绿；该 head 的 6 个 workflow run 全部 success；`linux` 1248 tests OK） |
 
 ## 3. 验收矩阵
 
@@ -43,7 +43,7 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 | R11 安装器 release 测试 | `tests/test_r11_install_release.py` | 11 tests OK | **VERIFIED** |
 | R11 p3a 车道竞态回归 | `tests/test_r11_hyprland_lane.py` | 4 tests OK | **VERIFIED** |
 | R11 自动清理受控验收 | `tests/test_r11_auto_acceptance.py` | 12 tests OK | **VERIFIED** |
-| CI 全量 unittest（head `d245537`） | `linux` job | 1244 tests OK（skipped=33，expected failures=1，324.248 s） | **VERIFIED** |
+| CI 全量 unittest（head `8ba09e5`） | `linux` job | 1248 tests OK（skipped=33，expected failures=1，318.044 s） | **VERIFIED** |
 
 - CI 首轮（head `a996cb6`）`linux` 失败于既有 flake：`tests/test_crossproc_candidates.py`
   的固定夹具 PID（5000..5039）与 runner 测试进程自身 PID（5018）冲突，扫描器按设计跳过
@@ -51,9 +51,10 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
   已在 `d245537` 修复（`add_process` 夹具 PID 避开测试进程自身 PID，直接写夹具改用
   `add_process` 返回目录），本地 26 tests OK + 自身 PID 碰撞模拟通过；`d245537` 的
   `linux` 全量 1244 tests OK。
-- 统一 Draft PR CI（head `d245537`）：15/15 checks 全绿；该 head 的 6 个 workflow run
+- 统一 Draft PR CI（head `8ba09e5`）：15/15 checks 全绿；该 head 的 6 个 workflow run
   （`build-and-test` pull_request + push、`input-integrity`、`P2A-R4 isolated GUI probes`、
   `P2B production main window`、`R8-R1 opt-in candidate gate evidence`）全部 success。
+- 首轮 CI（head `d245537`）同样 15/15 checks 全绿（1244 tests OK）。
 
 ### 3.2 正式 production-release 产物
 
@@ -157,10 +158,13 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
    （`bar.layout.right` 加入 `omarchy.tray` 并 pin `memreduct-linux`），顶栏已显示
    曲线图标；备份与恢复方法见 §6。
 3. **真实应用协作释放（app_coop）**：BLOCKED（无带官方接口的应用）。
-4. **真实 PAGEOUT / scope-slab / 全局 drop_caches=2/3**：默认关闭；受控真机实验见
-   §8（如已执行）。
-5. **真实系统安装/回滚/重装**：见 §8（Owner 批准后执行）。
-6. **真实全局 M0 页缓存回收再次执行**：需单独申请批准。
+4. **真实 PAGEOUT / scope-slab / 全局 drop_caches=2/3**：默认关闭；scope-slab 真机
+   复测见 §8；PAGEOUT 需临时安装实验性 workingset helper 并经 Polkit 授权（R8-R7 已
+   做过真实 PAGEOUT 并判定收益 FAILED）；全局 drop_caches=2/3 需 root，等待 Owner
+   在终端输入 sudo 密码后执行。
+5. **真实系统安装/回滚/重装**：Owner 已批准，但 sudo 终端提示两次各 5 分钟未输入
+   密码而超时；等待 Owner 在终端输入密码后按 `docs/R11-INSTALL-PLAN.md` §8 执行。
+6. **真实全局 M0 页缓存回收再次执行**：需 root/Polkit，等待 Owner 在终端输入密码。
 
 ## 6. Omarchy 托盘显示说明
 
@@ -180,9 +184,53 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
   后执行 `omarchy-restart-shell`；或删除 `bar.layout.right` 中的 `omarchy.tray` 条目。
 - 结论：不把该桌面配置限制误判为应用缺陷；应用侧注册、菜单与动作已在真实桌面验证。
 
-## 7. 等待 Owner 批准
+## 7. Owner 批准与执行状态
 
-1. 批准后执行 `docs/R11-INSTALL-PLAN.md` §5–§8 的真实安装、10 项验收、回滚与重装。
-2. 如需再次执行真实全局 M0 页缓存回收，单独申请批准。
+1. Owner 已批准继续剩余项并批准 sudo（2026-12-27）。真实安装/回滚/重装驱动脚本
+   `artifacts/r11-real/install-acceptance/terminal-run.sh` 已就绪，但终端 sudo 密码
+   提示两次各 5 分钟未输入而超时（`sudo: timed out reading password`），尚未执行；
+   等待 Owner 在终端输入密码后按 `docs/R11-INSTALL-PLAN.md` §8 执行 10 项验收。
+2. 真实全局 M0 页缓存回收再次执行、全局 drop_caches=2/3 同样等待 sudo 密码。
 3. 不默认执行 PAGEOUT / 全局 Slab / 其他实验性回收；不合并 main、不删除历史分支、
-   不修改系统配置、不发布正式 Release。
+   不发布正式 Release。
+
+## 8. R11 后续：托盘曲线、栏布局与真机实验
+
+### 8.1 托盘历史曲线（sparkline）— VERIFIED
+
+- 实现：`native/tray_bridge.c` 在每次 `mr_tray_update` 把样本推入 60 槽镜像 ring，
+  生成 32×32 RGBA PNG 曲线（tier 同色：绿 <70% / 橙 70–89.99% / 红 ≥90%），写入
+  `$XDG_RUNTIME_DIR/memreduct-zamak-tray/memreduct-spark-t<tier>-<seq>.png`，通过
+  `app_indicator_set_icon_theme_path` + 唯一图标名交给 SNI 宿主；库或目录不可用时
+  回退 tier 图标名（`utilities-system-monitor` / `dialog-warning` / `dialog-error`）。
+- 测试：`tests/test_tray_bridge.py` 19 tests OK（PNG 签名/CRC/32×32/tier 颜色/透明背景、
+  ring 回绕、回退路径）；全量 unittest 1248 tests OK（构建内）。
+- 真机验证：真实 Hyprland + quickshell 桌面，SNI `IconName=memreduct-spark-t1-*`、
+  `IconThemePath=/run/user/<uid>/memreduct-zamak-tray`，顶栏显示曲线图标
+  （`artifacts/r11-real/tray-sparkline/`）。
+
+### 8.2 Omarchy 栏布局 — VERIFIED
+
+- 备份 `~/.config/omarchy/shell.json` → `artifacts/r11-real/tray/shell.json.before-r11`；
+  在 `bar.layout.right` 首位加入 `{ "id": "omarchy.tray", "pinned": ["memreduct-linux"] }`；
+  `omarchy-restart-shell` 生效；顶栏显示曲线图标。恢复方法见 §6。
+
+### 8.3 scope-slab 真机复测 — FAILED（EAGAIN 部分回收）
+
+- 命令：`python3 scripts/r9_1_slab_verify.py --out artifacts/r11-real/experiments/r11-scope-slab.json`
+- 结果：请求 58,671,296 B（inactive_file 47,083,520 + slab_reclaimable/2 11,587,776），
+  `write()` 返回 -1 / errno 11（EAGAIN，部分回收）；立即快照：scope memory.current
+  Δ 55,603,200 B、slab Δ 8,334,704 B、file Δ 47,079,424 B；重读后 slab Δ 15,204,296 B；
+  20000 文件 SHA-256 前后一致（`5ecf5910…`），无数据损坏；重读重建 0.235 s。
+- 判定：**FAILED**（EAGAIN，slab 实际回收 8.3 MB 低于 slab 份额 11.6 MB）；产品默认
+  `slab_enabled=0` 不变。
+
+### 8.4 真实安装/回滚/重装（10 项验收）— 等待 sudo 密码
+
+- 预检查（不需要 root）已在最终产物上通过：
+  `gui_sha256=eb4b9587e61df7119cf52b7c57c83f043252c471ec174ca00b8a1b957103f8f0`。
+- 安装前状态已记录：`artifacts/r11-real/install-acceptance/01-pre-install-state.txt`
+  （旧 GUI `950c69b7…`、旧 helper `b0652c8a…`、policy `1f4eced3…` 等 6 目标）。
+- 沙箱 install→rollback→reinstall 已在最终产物上通过（6 目标、SHA-256 匹配、回滚恢复
+  安装前状态、重装 SHA-256 匹配）。
+- 真实安装/回滚/重装：**NOT RUN**（sudo 终端提示两次超时，等待 Owner 输入密码）。
