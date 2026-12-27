@@ -617,6 +617,76 @@ class BudgetLogicTest(unittest.TestCase):
         self.assertEqual(bud.total_safe_bytes,
                          bud.file_safe_bytes + bud.slab_safe_bytes)
 
+    def test_multi_zram_slots_use_highest_occupancy_not_last_row(self):
+        """R16: zram0 + zram1 coexist.  The slot gate must use the highest
+        occupancy across all zram swap rows, not whichever row happens to be
+        last in /proc/swaps.  Here zram0 is nearly full and zram1 is mostly
+        empty; the old last-row-wins loop would report zram1's low occupancy
+        and let the anon budget through."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        led.inactive_anon = 1 * GIB
+        # zram0: 99.999% full (sample row), zram1: 10% used, listed after zram0
+        z = led.swap[2]
+        z.name = b"/dev/zram1"
+        z.size = 1 * GIB // KIB
+        z.used = z.size // 10
+        z.priority = 200
+        z.is_zram = 1
+        led.swap_devices = 3
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_ALLOW)
+        self.assertEqual(bud.zram_slots_used_centi, 9999)
+        self.assertNotEqual(bud.bottleneck_bits & BN_ZRAM_SLOTS, 0)
+        self.assertGreater(bud.anon_cold_bytes, 0)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes)
+
+    def test_multi_zram_slots_use_highest_occupancy_when_zram1_first(self):
+        """R16: same gate with zram1 listed before zram0.  zram1 is nearly
+        full, zram0 is mostly empty; the old last-row-wins loop would report
+        zram0's low occupancy and let the anon budget through."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        led.inactive_anon = 1 * GIB
+        # zram0 mostly empty
+        led.swap[1].used = led.swap[1].size // 10
+        # zram1 nearly full, listed before zram0
+        z = led.swap[2]
+        z.name = b"/dev/zram1"
+        z.size = 1 * GIB // KIB
+        z.used = z.size * 999 // 1000
+        z.priority = 200
+        z.is_zram = 1
+        led.swap[1], led.swap[2] = led.swap[2], led.swap[1]
+        led.swap_devices = 3
+        bud = self._query(led)
+        self.assertEqual(bud.cls, CLS_ALLOW)
+        self.assertEqual(bud.zram_slots_used_centi, 9989)
+        self.assertNotEqual(bud.bottleneck_bits & BN_ZRAM_SLOTS, 0)
+        self.assertGreater(bud.anon_cold_bytes, 0)
+        self.assertEqual(bud.total_safe_bytes,
+                         bud.file_safe_bytes + bud.slab_safe_bytes)
+
+    def test_zram_room_bytes_stays_zram0_physical_room_not_sum(self):
+        """R16: zram_room_bytes is zram0 physical room from mm_stat; it must
+        not become a sum of logical free space across zram0 and zram1."""
+        led = make_sample_ledger()
+        led.psi_some_avg10_centi = 100
+        led.available = 4 * GIB
+        z = led.swap[2]
+        z.name = b"/dev/zram1"
+        z.size = 1 * GIB // KIB
+        z.used = z.size // 10
+        z.priority = 200
+        z.is_zram = 1
+        led.swap_devices = 3
+        bud = self._query(led)
+        self.assertEqual(bud.zram_room_bytes,
+                         SAMPLE_ZRAM_DISKSIZE - SAMPLE_ZRAM_MEM_USED)
+
     def test_zram_high_water_refuses_anon(self):
         """R8 (B4): mm_stat mem_used_max ≥ 90% of disksize — the pool has
         already proven it can grow back to capacity, so the anonymous
