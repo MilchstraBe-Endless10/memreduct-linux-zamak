@@ -1,5 +1,7 @@
 # Mem Reduct Linux — Zamak Native (unofficial)
 
+> **v0.3.0-beta.1 release preparation:** the first public beta candidate is the accepted `production-release` build. See [docs/RELEASE-READY.md](docs/RELEASE-READY.md) for the release checklist and approval state, and the bilingual release notes in [docs/release-notes/](docs/release-notes/). The status paragraph below is the historical 2026-11-06 record.
+
 > **Status (2026-11-06):** The owner has reported a successful M0 page-cache operation and one controlled M1.2 `MADV_PAGEOUT` against a project-created 1 MiB child mapping (256/256 resident pages observed before and 0/256 after; the child survived with intact data). These observations do **not** measure net RAM freed or verify a daily application. A previous M1.3 attempt operated a PID different from the one authorized and is a failed target-integrity result. The local r5 candidate offers per-operation 256 MiB, 512 MiB, or 1 GiB ceilings for either one-process `MADV_PAGEOUT` or an exact user application cgroup v2 `memory.reclaim` request. It derives limits from live RSS or cgroup anon+file charges, refuses unsupported/mismatched scopes, and records before/after observations without calling them bytes freed. The matching protocol-v3 GUI and Crossproc helper are installed on one Arch host, but no real large-app reclaim has been run; fixture tests and isolated GUI simulation do not establish that a real application will release the requested amount. Full-page Windows 3.5.2 pixel identity remains **NOT PASS**. This is **not** an official Henry++ release.
 
 A free open-source, native desktop Linux memory utility inspired by [Mem Reduct](https://github.com/henrypp/memreduct). The project aims to offer a genuine one-click reclaim action and later controlled RAM compression features on **Arch Linux / Omarchy + Hyprland (Wayland)**, without Docker, a web panel, or a Python UI runtime.
@@ -18,7 +20,7 @@ A free open-source, native desktop Linux memory utility inspired by [Mem Reduct]
 
 | Included | Not included / unverified |
 |---|---|
-| Zamak 0.2.0 GTK3 production GUI, built by the pinned CI and local build script | Release packaging and installation validation |
+| Zamak 0.2.0 GTK3 production GUI, built by the pinned CI and local build script | Release packaging and installation validation (v0.3.0-beta.1: release bundle, `packaging/PKGBUILD.release`, real install/rollback/reinstall verified — see `docs/RELEASE-READY.md`) |
 | `/proc/meminfo` sampling; stale values are cleared when sampling fails | Full-page Windows 3.5.2 pixel identity; this remains NOT PASS |
 | English/Simplified Chinese menus, five settings pages, and saved language/theme preferences | Tray service, automatic cleaning, ZRAM management |
 | Xvfb/XTEST production interaction and private Weston client lifecycle checks | Real Wayland keyboard/mouse input is not covered by Weston CI |

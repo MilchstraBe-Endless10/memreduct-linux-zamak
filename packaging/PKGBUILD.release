@@ -1,0 +1,42 @@
+# Maintainer: Mem Reduct Linux contributors <https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak>
+#
+# Release PKGBUILD for the first public beta (v0.3.0-beta.1).
+#
+# Unlike packaging/PKGBUILD (the DRAFT source-build recipe), this package
+# installs the accepted production-release artifacts from the release tarball
+# published on the GitHub Release page. It compiles nothing and does not need
+# the Zamak toolchain. The tarball is the one produced by
+# scripts/package-release.sh; its SHA-256 is pinned below. When a new release
+# is cut, update pkgver, the source URL and sha256sums together.
+#
+# options=('!strip') keeps the installed bytes identical to the accepted
+# artifacts, so production-release-sha256.txt still matches after pacman
+# installs the package.
+pkgname=memreduct-zamak
+pkgver=0.3.0beta1
+pkgrel=1
+pkgdesc='Linux memory manager with a native GTK3 GUI (Zamak rewrite, Mem Reduct 3.5.2 layout)'
+arch=('x86_64')
+url='https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak'
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'polkit')
+optdepends=('libayatana-appindicator: StatusNotifierItem tray icon')
+options=('!strip' '!debug')
+source=("memreduct-zamak-0.3.0-beta.1-x86_64.tar.gz::https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/releases/download/v0.3.0-beta.1/memreduct-zamak-0.3.0-beta.1-x86_64.tar.gz")
+sha256sums=('5b8acef4a51948299415e3e69edfabe37cf95212676617a70c7d2c1054267b95')
+
+package() {
+  local bundle="$srcdir/memreduct-zamak-0.3.0-beta.1-x86_64"
+  install -Dm0755 "$bundle/memreduct-zamak-production-release" \
+    "$pkgdir/usr/bin/memreduct-zamak"
+  install -Dm0755 "$bundle/memreduct-zamak-helper" \
+    "$pkgdir/usr/libexec/memreduct-zamak-helper"
+  install -Dm0644 "$bundle/io.github.milchstrasse_endless10.memreduct.zamak.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy"
+  install -Dm0644 "$bundle/memreduct-zamak.desktop" \
+    "$pkgdir/usr/share/applications/memreduct-zamak.desktop"
+  install -Dm0644 "$bundle/LICENSE" \
+    "$pkgdir/usr/share/licenses/memreduct-zamak/LICENSE"
+  install -Dm0644 "$bundle/THIRD-PARTY-NOTICES.md" \
+    "$pkgdir/usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md"
+}
