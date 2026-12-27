@@ -2,7 +2,7 @@
 
 - 分支 `feat/r8-reclaim-calibration`，worktree `/tmp/mrl-r8-calib`
 - 交付 HEAD：见 `git log -1`（本文提交后为最新 SHA）
-- 执行日期：2026-12-15 晚间（18:49–20:13 本机时钟），真机 Starwhisper（Arch/Omarchy，16 GiB RAM，file swap + zram 双 swap）
+- 执行日期：2026-12-15 晚间（18:49–20:13 本机时钟），真机 `<host>`（Arch/Omarchy，16 GiB RAM，file swap + zram 双 swap）
 - 全部臂位均走 **native 真实执行器**（`tests/d2_strategy_runner.c` 策略 b，同一执行器语义）；无任何 python 模拟与 native 直接比较
 - 全部 cgroup 为本脚本自建 `user@<uid>.service/app.slice/d8-smoke-calib-*`，只装入本脚本派生的 d2_loadgen / d2_latprobe；无 root；未触碰 `/proc/sys/vm/drop_caches`、Swap/ZRAM 配置、任何桌面应用 cgroup
 - 平静窗口门（A 线纪律）：相位入口全局 PSI some avg10 < 8% 才开相位；轮级门超时则**跳过该轮（不发起回收写）**，等待如实记录
