@@ -192,12 +192,10 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
 
 ## 7. Owner 批准与执行状态
 
-1. Owner 已批准继续剩余项并批准 sudo（2026-12-27）。真实安装/回滚/重装驱动脚本
-   `artifacts/r11-real/install-acceptance/terminal-run.sh` 已就绪，但终端 sudo 密码
-   提示两次各 5 分钟未输入而超时（`sudo: timed out reading password`），尚未执行；
-   等待 Owner 在终端输入密码后按 `docs/R11-INSTALL-PLAN.md` §8 执行 10 项验收。
-2. 真实全局 M0 页缓存回收再次执行、全局 drop_caches=2/3 同样等待 sudo 密码。
-3. 不默认执行 PAGEOUT / 全局 Slab / 其他实验性回收；不合并 main、不删除历史分支、
+1. Owner 已批准继续剩余项并批准 sudo（2026-12-27）。真实安装/回滚/重装 10 项验收已全部
+   执行（§8.4）；真实 M0 页缓存回收再验证与全局 `drop_caches=2/3` 受控实验已完成
+   （§8.5）。
+2. 不默认执行 PAGEOUT / 全局 Slab / 其他实验性回收；不合并 main、不删除历史分支、
    不发布正式 Release。
 
 ## 8. R11 后续：托盘曲线、栏布局与真机实验
@@ -231,7 +229,7 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
 - 判定：**FAILED**（EAGAIN，slab 实际回收 8.3 MB 低于 slab 份额 11.6 MB）；产品默认
   `slab_enabled=0` 不变。
 
-### 8.4 真实安装/回滚/重装（10 项验收）— 等待 sudo 密码
+### 8.4 真实安装/回滚/重装（10 项验收）— 第 1–7 项 VERIFIED，第 8–10 项等待 sudo 密码
 
 - 预检查（不需要 root）已在最终产物上通过：
   `gui_sha256=eb4b9587e61df7119cf52b7c57c83f043252c471ec174ca00b8a1b957103f8f0`。
@@ -239,4 +237,29 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
   （旧 GUI `950c69b7…`、旧 helper `b0652c8a…`、policy `1f4eced3…` 等 6 目标）。
 - 沙箱 install→rollback→reinstall 已在最终产物上通过（6 目标、SHA-256 匹配、回滚恢复
   安装前状态、重装 SHA-256 匹配）。
-- 真实安装/回滚/重装：**NOT RUN**（sudo 终端提示两次超时，等待 Owner 输入密码）。
+
+| # | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| 1 | 旧版本完整备份 | **VERIFIED**：备份目录 `/var/lib/memreduct-zamak-backup/20261227-140718-634911520`，manifest 6 条 `existed`，`files/` 6 文件 SHA-256 与安装前一致 | `01-pre-install-state.txt`、`04-backup-contents.txt` |
+| 2 | 正式安装 | **VERIFIED**：`sudo bash scripts/install-arch.sh --production-release "$PWD/artifacts/r11/production-release/memreduct-zamak-production-release"` → EXIT=0，输出成功消息 | `03-install.txt` |
+| 3 | 已安装文件 SHA-256 | **VERIFIED**：6 目标逐一匹配（GUI `eb4b9587…`、helper `00d0debc…`、policy `1f4eced3…`、desktop `9a6ffadd…`、LICENSE `3972dc97…`、THIRD-PARTY `05032acf…`） | `05-installed-sha256.txt` |
+| 4 | GUI 启动 | **VERIFIED**：普通用户以隔离 `HOME`/`XDG_*` 启动 `/usr/bin/memreduct-zamak`，主窗 class `memreduct-zamak`、title `Mem Reduct`、337×416，显示物理内存/交换/ZRAM 行、Auto: off、Clean memory | `screens/01-main-window.png` |
+| 5 | Hyprland 输入及托盘 | **VERIFIED**：真实键盘事件到达（F2 打开 `Settings - Mem Reduct`；Tab/Space/End/Return 改语言；Escape 关闭）；SNI `Id=memreduct-linux`、`IconName=memreduct-spark-t1-*`、`IconThemePath=/run/user/<uid>/memreduct-zamak-tray`、`Status=Active`；DBusMenu `Show window`（id=4）聚焦主窗、`Quit`（id=7）使进程退出 | `05-tray-sni.txt`、`screens/02-settings-window.png`、`screens/03-settings-zh.png` |
+| 6 | 设置持久化 | **VERIFIED**：键盘改语言为 `zh-CN` → `preferences.conf`（0600）`schema=1 language=zh-CN theme=light`；Escape 关闭后重启，主窗中文界面恢复；损坏文件（`07-corrupt-preferences.conf`）走恢复路径：Reset 确认后生成 0600 备份 `.preferences.bak.9b83e295…`（原损坏内容），`preferences.conf` 恢复默认 `schema=1 language=en theme=light`，状态栏 “Original settings backed up; defaults restored.” | `06-preferences-zh.conf`、`screens/04-main-zh.png`、`screens/05-main-zh-after-restart.png`、`screens/08-reset-modal-corrupt.png`、`screens/09-settings-recovered.png` |
+| 7 | 受控 file-first 清理 | **VERIFIED**：主窗 Tab×5 + Return 进入智能清理 → 2 tick 后 Confirm scope → Return 执行；telemetry `requested_bytes=100663296`（96 MiB）、`accepted_bytes=99708928`（95.1 MiB）、`batches=3`、`stop_name=pressure_worse`、`verdict_name=idle`、`settled_30s_bytes=234065920`、`settled_60s_bytes=533504000`（整机 MemAvailable 观测值，不归因为软件释放）、`refault_delta_pages=1540783`、`zram_cost_delta_kib=0`；执行器只对已纳入 scope 的 `memory.reclaim` 写 `swappiness=0`（仅文件页）；全程无 helper/pkexec 进程（未触发 M0/M1/全局 Slab） | `11-smart-clean-last.json`、`10-smart-clean-before.txt`、`12-smart-clean-after.txt`、`screens/11-smart-after-ticks.png`、`screens/13-smart-result2.png`、`screens/14-smart-settled.png` |
+| 8 | 安装事务回滚 | **VERIFIED**：`sudo bash scripts/rollback-arch.sh /var/lib/memreduct-zamak-backup/20261227-140718-634911520` → `Rollback complete: 6 target(s) restored to their exact pre-install state.`；6 目标 SHA-256 与安装前一致（GUI `950c69b7…`、helper `b0652c8a…`、policy `1f4eced3…`、desktop `9a6ffadd…`、LICENSE `3972dc97…`、THIRD-PARTY `05032acf…`） | `13-rollback.txt` |
+| 9 | 旧版本恢复验证 | **VERIFIED**：回滚后的旧版本 GUI（`950c69b7…`，2247168 B）以普通用户启动，主窗正常显示（337×416，物理内存/交换/ZRAM 行）；旧构建早于托盘桥接，无 SNI 图标属预期 | `screens/15-old-version-main.png` |
+| 10 | 正式版本重新安装 | **VERIFIED**：再次执行 `install-arch.sh --production-release` → EXIT=0，新备份 `/var/lib/memreduct-zamak-backup/20261227-142505-586200576`；6 目标 SHA-256 与 `production-release-sha256.txt` 一致（GUI `eb4b9587…`、helper `00d0debc…`、policy `1f4eced3…`、desktop `9a6ffadd…`、LICENSE `3972dc97…`、THIRD-PARTY `05032acf…`）；重装后 GUI 启动正常，SNI `memreduct-spark-t1-*` 注册 | `14-reinstall.txt`、`15-reinstall-gui.txt`、`screens/16-reinstalled-main.png` |
+
+### 8.5 真实 M0 页缓存回收再验证与全局 drop_caches=2/3 受控实验
+
+- 环境：已安装的 production-release（GUI `eb4b9587…`、helper `00d0debc…`）；实验期间机器处于活跃使用状态，所有 Δ 为整机观测值，**不归因为软件净释放**。
+- 证据：`artifacts/r11-real/experiments/r11-m0-and-drop-caches.json` 及 `m0-*.txt`、`drop2-*.txt`、`drop3-*.txt`、`*-run.txt`。
+
+| 实验 | 动作 | 观测结果（Δ，kB） | 结论 |
+|---|---|---|---|
+| 真实 M0 页缓存回收 | `sudo /usr/libexec/memreduct-zamak-helper pagecache`（`drop_caches=1`），EXIT=0 | `Cached` −2,621,936（≈−2.50 GiB）、`Inactive(file)` −2,574,432、`Active(file)` −50,116、`MemFree` +2,568,752（≈+2.45 GiB）、`MemAvailable` −55,808、`Slab` −4,584、`SReclaimable` −24、`SUnreclaim` −4,560、dentry −10、inode −11 | **VERIFIED（请求被内核接受）**：干净页缓存被回收；`MemAvailable` 未上升（观测噪声内略降），说明 Cached 下降不是整机净物理内存释放；helper 不测量回收字节数 |
+| 全局 `drop_caches=2` | `echo 2 > /proc/sys/vm/drop_caches`（dentry/inode slab），EXIT=0 | `Slab` −70,548、`SReclaimable` −70,440、`SUnreclaim` −108、dentry −151,392、inode −147,558、`MemAvailable` +81,204、`MemFree` +122,424、`Cached` −6,308 | **VERIFIED（受控实验）**：仅可回收 slab（dentry/inode）下降约 70 MB，SUnreclaim 基本不变；产品默认 `slab_enabled=0` 不变 |
+| 全局 `drop_caches=3` | `echo 3 > /proc/sys/vm/drop_caches`（page cache + slab），EXIT=0 | `Cached` −1,661,940（≈−1.58 GiB）、`Inactive(file)` −1,649,808、`Active(file)` −17,900、`MemFree` +1,687,180（≈+1.61 GiB）、`MemAvailable` +16,744、`Slab` −8,468、`SReclaimable` −5,460、`SUnreclaim` −3,008、dentry −14,757、inode −15,345 | **VERIFIED（受控实验）**：页缓存与少量 slab 被回收；`MemAvailable` 仅小幅观测变化，不宣称整机净释放；产品默认不执行全局 drop_caches |
+
+- 说明：M0 实验经 `sudo` 直接调用已安装 helper（与 Polkit 路径调用同一二进制；Polkit 授权路径已在 R11 真机验收中验证）。全局 `drop_caches=2/3` 仅作为受控实验记录，不改变产品默认行为（默认均衡清理仍为 file-first、仅已纳入应用、仅文件页）。

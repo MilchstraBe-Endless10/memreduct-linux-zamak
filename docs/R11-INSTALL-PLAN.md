@@ -4,8 +4,9 @@
 - 适用产物：`artifacts/r11/production-release/`（`scripts/ci/build-production-release-gui.sh` 生成）
 - 安装器：`scripts/install-arch.sh`（`--production-release` / `--check-production-release`）
 - 回滚器：`scripts/rollback-arch.sh <backup-directory>`
-- 状态：**安装器接线与沙箱往返已验证；真实系统安装/回滚/重装等待 Owner 明确批准后执行。**
-  本计划中的真实安装命令需要 sudo，未经批准不得执行。
+- 状态：**真实安装/回滚/重装 10 项验收已全部执行（VERIFIED，见 §8）；真实 M0 与全局
+  drop_caches=2/3 受控实验见 `docs/R11-FINAL-ACCEPTANCE.md` §8.5。** 本计划中的真实
+  安装命令需要 sudo，未经批准不得执行。
 
 ## 1. 产物目录（自包含）
 
@@ -159,19 +160,26 @@ sudo bash scripts/install-arch.sh --production-release \
 1. 旧版本完整备份：安装前记录 `/usr/bin/memreduct-zamak`、`/usr/libexec/memreduct-zamak-helper`、
    `/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy`
    的 SHA-256/owner/mode，并确认安装器生成的备份目录内容与之一致。
+   **VERIFIED**：备份 `/var/lib/memreduct-zamak-backup/20261227-140718-634911520`，manifest 6 条 `existed`，`files/` 6 文件 SHA-256 与安装前一致（`artifacts/r11-real/install-acceptance/01-pre-install-state.txt`、`04-backup-contents.txt`）。
 2. 正式安装：执行 §5.2，退出码 0，输出成功消息。
+   **VERIFIED**：EXIT=0，输出成功消息（`03-install.txt`）。
 3. 已安装文件 SHA-256 核对：6 个目标逐一 `sha256sum`，与
    `production-release-sha256.txt` / 构建产物一致。
+   **VERIFIED**：GUI `eb4b9587…`、helper `00d0debc…`、policy `1f4eced3…`、desktop `9a6ffadd…`、LICENSE `3972dc97…`、THIRD-PARTY `05032acf…`（`05-installed-sha256.txt`）。
 4. GUI 启动：以普通用户（非 sudo）启动 `memreduct-zamak`，主窗正常显示。
+   **VERIFIED**：隔离 `HOME`/`XDG_*` 下启动，主窗 337×416 正常显示（`screens/01-main-window.png`）。
 5. Hyprland 输入及托盘验证：真实键盘事件到达；StatusNotifierItem 注册到 quickshell
    watcher，DBusMenu `Show window` / `Quit` 可用（顶栏图标可见性取决于栏布局，见
    `docs/R11-FINAL-ACCEPTANCE.md` §6）。
+   **VERIFIED**：F2/Tab/Space/End/Return/Escape 到达；SNI `memreduct-linux` + sparkline 图标；`Show window` 聚焦主窗、`Quit` 退出进程（`05-tray-sni.txt`）。
 6. 设置持久化验证：修改设置 → 关闭 → 重启 → 值恢复；损坏文件走恢复路径。
+   **VERIFIED**：键盘改 `zh-CN` 落盘 0600 `preferences.conf`，重启后中文界面恢复；损坏文件备份为 0600 `.preferences.bak.*` 并恢复默认（`06-preferences-zh.conf`、`screens/05-main-zh-after-restart.png`、`screens/09-settings-recovered.png`）。
 7. 受控 file-first 清理验证：均衡清理只对已纳入应用、仅文件页；不触发 M0/M1/全局 Slab。
+   **VERIFIED**：telemetry 请求 96 MiB / 接受 95.1 MiB / 3 批 / `pressure_worse` / `idle`；仅对已纳入 scope 写 `memory.reclaim` `swappiness=0`；无 helper/pkexec 进程（`11-smart-clean-last.json`、`screens/14-smart-settled.png`）。
 8. 安装事务回滚：`sudo bash scripts/rollback-arch.sh <backup>` 恢复旧版本，SHA-256 与
-   安装前一致。
-9. 旧版本恢复验证：回滚后旧版本 GUI 可启动、组件完整。
-10. 正式版本重新安装：再次执行 §5.2，SHA-256 与验收产物一致，GUI 可启动。
+   安装前一致。**VERIFIED**：`Rollback complete: 6 target(s) restored to their exact pre-install state.`；6 目标 SHA-256 与安装前一致（`13-rollback.txt`）。
+9. 旧版本恢复验证：回滚后旧版本 GUI 可启动、组件完整。**VERIFIED**：旧版本 GUI（`950c69b7…`）启动并显示主窗；旧构建早于托盘桥接，无 SNI 图标属预期（`screens/15-old-version-main.png`）。
+10. 正式版本重新安装：再次执行 §5.2，SHA-256 与验收产物一致，GUI 可启动。**VERIFIED**：EXIT=0，新备份 `/var/lib/memreduct-zamak-backup/20261227-142505-586200576`；6 目标 SHA-256 与 `production-release-sha256.txt` 一致；重装后 GUI 启动正常并注册 sparkline SNI（`14-reinstall.txt`、`15-reinstall-gui.txt`、`screens/16-reinstalled-main.png`）。
 
 真实全局 M0 页缓存回收如需再次执行，单独申请批准；不默认执行 PAGEOUT / 全局 Slab /
 其他实验性回收。
