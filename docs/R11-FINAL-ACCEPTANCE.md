@@ -23,9 +23,9 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 |---|---|
 | main 基线 | `6448a355c747792a49c4c57d75f81cfa44db83e3`（PR #55 合并提交） |
 | 工作分支 | `feat/r11-release`（自 `origin/main` 创建） |
-| 最终 HEAD | 8ba09e5（代码、测试与文档提交；本记录提交在其后） |
+| 最终 HEAD | 08f1dc1（代码、测试与文档提交；本记录提交在其后） |
 | 统一 Draft PR | https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/56 |
-| CI | PASS（PR #56，head 8ba09e5，15/15 checks 全绿；该 head 的 6 个 workflow run 全部 success；`linux` 1248 tests OK） |
+| CI | PASS（PR #56，head 08f1dc1，15/15 checks 全绿；该 head 的 6 个 workflow run 全部 success；`linux` 1248 tests OK） |
 
 ## 3. 验收矩阵
 
@@ -43,7 +43,7 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 | R11 安装器 release 测试 | `tests/test_r11_install_release.py` | 11 tests OK | **VERIFIED** |
 | R11 p3a 车道竞态回归 | `tests/test_r11_hyprland_lane.py` | 4 tests OK | **VERIFIED** |
 | R11 自动清理受控验收 | `tests/test_r11_auto_acceptance.py` | 12 tests OK | **VERIFIED** |
-| CI 全量 unittest（head `8ba09e5`） | `linux` job | 1248 tests OK（skipped=33，expected failures=1，318.044 s） | **VERIFIED** |
+| CI 全量 unittest（head `08f1dc1`） | `linux` job | 1248 tests OK（skipped=33，expected failures=1，325.798 s） | **VERIFIED** |
 
 - CI 首轮（head `a996cb6`）`linux` 失败于既有 flake：`tests/test_crossproc_candidates.py`
   的固定夹具 PID（5000..5039）与 runner 测试进程自身 PID（5018）冲突，扫描器按设计跳过
@@ -51,10 +51,16 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
   已在 `d245537` 修复（`add_process` 夹具 PID 避开测试进程自身 PID，直接写夹具改用
   `add_process` 返回目录），本地 26 tests OK + 自身 PID 碰撞模拟通过；`d245537` 的
   `linux` 全量 1244 tests OK。
-- 统一 Draft PR CI（head `8ba09e5`）：15/15 checks 全绿；该 head 的 6 个 workflow run
+- 统一 Draft PR CI（head `08f1dc1`）：15/15 checks 全绿；该 head 的 6 个 workflow run
   （`build-and-test` pull_request + push、`input-integrity`、`P2A-R4 isolated GUI probes`、
   `P2B production main window`、`R8-R1 opt-in candidate gate evidence`）全部 success。
-- 首轮 CI（head `d245537`）同样 15/15 checks 全绿（1244 tests OK）。
+- 前序 head `d245537`（1244 tests OK）与 `8ba09e5`（1248 tests OK）同样 15/15 checks 全绿。
+- CI 第二轮（head `30012e7`）`R8-R1` 失败于另一处既有 PID 冲突 flake：
+  `test_crossproc_helper.FixtureTreeTest.test_app_scope_accepts_multiple_verified_members_in_the_same_scope`
+  的夹具目标 PID 4242 恰好被 helper 子进程自身拿到，helper 按设计拒绝 `target_is_self`。
+  已在 `08f1dc1` 修复（`run_helper` 遇到 `target_is_self` 时换新子进程 PID 重试；
+  真正的 self-refusal 回归仍会在重试后失败），本地 `FixtureTreeTest` 48 tests OK，
+  `08f1dc1` 的 `R8-R1` 与 `linux`（1248 tests OK）均通过。
 
 ### 3.2 正式 production-release 产物
 
