@@ -343,6 +343,10 @@ class ColdAnonTest(unittest.TestCase):
     def test_real_cgroup_read_only(self):
         cg = "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service" % (
             os.geteuid(), os.geteuid())
+        if not os.path.isdir(cg):
+            self.skipTest("no user cgroup on this host")
+        if not os.path.exists("/proc/pressure/memory"):
+            self.skipTest("no memory PSI on this host")
         r = self.run_bin("read", cg, "/proc/pressure/memory")
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["valid"], 1)

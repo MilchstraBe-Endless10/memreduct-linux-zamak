@@ -474,6 +474,14 @@ class SwapBackendTest(unittest.TestCase):
     def test_real_read_only_snapshot(self):
         cg = "/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service" % (
             os.geteuid(), os.geteuid())
+        if not os.path.exists("/sys/block/zram0/mm_stat"):
+            self.skipTest("no zram0 on this host")
+        if not os.path.exists("/proc/swaps"):
+            self.skipTest("no /proc/swaps on this host")
+        if not os.path.exists("/proc/pressure/memory"):
+            self.skipTest("no memory PSI on this host")
+        if not os.path.isdir(cg):
+            self.skipTest("no user cgroup on this host")
         r = self.run_bin("read", "/proc", "/sys", cg)
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["fail_closed"], 0)
