@@ -393,13 +393,13 @@ def analyze(records, cfg=None):
     }
 
 
-def preflight(cfg=None, window_ms=200, cgroup=None):
+def preflight(cfg=None, window_ms=200, cgroup=None, zram_path="/sys/block/zram0"):
     cfg = merge_cfg(cfg)
     cg = cgroup or ("/sys/fs/cgroup/user.slice/user-%d.slice/"
                     "user@%d.service" % (os.geteuid(), os.geteuid()))
-    before = r12.snapshot(cg)
+    before = r12.snapshot(cg, zram_path=zram_path)
     time.sleep(max(0.05, window_ms / 1000.0))
-    after = r12.snapshot(cg)
+    after = r12.snapshot(cg, zram_path=zram_path)
     comp = check_comparability(before, after, cfg)
     scope = after.get("scope", {})
     anon = scope.get("anon", 0)
@@ -521,9 +521,9 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
               "samples": {}, "marginal": {}, "verify": None}
     try:
         time.sleep(args.age)
-        pre = r12.snapshot(fx["cgroup"])
+        pre = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         time.sleep(1.0)
-        t0 = r12.snapshot(fx["cgroup"])
+        t0 = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         record["samples"]["t0"] = t0
         comp = check_comparability(pre, t0, cfg)
         record["comparability"] = comp
@@ -565,7 +565,9 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
                          str(args.batch_mib * MIB),
                          str(max(1, budget // (args.batch_mib * MIB))),
                          "200", "1200", "800", "120", str(32 * MIB),
-                         "20000", str(16 * MIB), "50", "/proc/swaps"],
+                         "20000", str(16 * MIB), "50", "/proc/swaps",
+                         os.path.join(args.zram_path, "mm_stat"),
+                         os.path.join(args.zram_path, "disksize")],
                         capture_output=True, text=True, timeout=120)
                     record["action"] = {
                         "kind": "anon", "budget": budget,
@@ -574,14 +576,14 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
                 else:
                     record["action"] = {"kind": "anon",
                                         "skipped": "no resident anon"}
-        record["samples"]["immediate"] = r12.snapshot(fx["cgroup"])
+        record["samples"]["immediate"] = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         for label, secs in (("30", 30), ("60", 60), ("300", 300)):
             if secs > args.settle:
                 continue
             target = t0["t"] + secs
             while time.time() < target:
                 time.sleep(min(5.0, max(0.2, target - time.time())))
-            record["samples"][label] = r12.snapshot(fx["cgroup"])
+            record["samples"][label] = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         if "t0" in record["samples"]:
             base = record["samples"]["t0"]
             for label in ("immediate", "30", "60", "300"):
@@ -653,6 +655,7 @@ def main():
     ap.add_argument("--window-ms", type=int, default=200)
     ap.add_argument("--workroot", default=os.path.expanduser(
         "~/.capy/work/r13-fixture"))
+    ap.add_argument("--zram-path", default="/sys/block/zram0")
     ap.add_argument("--out", default=str(ROOT / "artifacts" / "r13" /
                                          "r13-effect-experiment.json"))
     args = ap.parse_args()
@@ -675,7 +678,7 @@ def main():
                                    stage=args.stage), indent=1))
         return 0
     if args.preflight:
-        print(json.dumps(preflight(cfg, args.window_ms), indent=1))
+        print(json.dumps(preflight(cfg, args.window_ms, zram_path=args.zram_path), indent=1))
         return 0
     if args.analyze:
         with open(args.analyze, encoding="utf-8") as f:
@@ -704,7 +707,7 @@ def main():
         "dry_run": True,
         "read_only": True,
         "plan": plan,
-        "preflight": preflight(cfg, args.window_ms),
+        "preflight": preflight(cfg, args.window_ms, zram_path=args.zram_path),
         "would_run": False,
         "note": "no fixture started, no cgroup written; real execution "
                 "requires an approved plan and --run --owner-approved",

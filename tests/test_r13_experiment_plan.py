@@ -17,6 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import r13_effect_experiment as exp  # noqa: E402
+import r12_anon_experiment as r12  # noqa: E402
 
 MIB = 1024 * 1024
 GIB = 1024 * MIB
@@ -233,6 +234,17 @@ class ExperimentPlanTest(unittest.TestCase):
             self.assertEqual(a["n_records"], 2)
             self.assertEqual(a["aggregate"]["anon"]["immediate"]
                              ["scope_anon_delta"]["n"], 1)
+
+    def test_read_zram_accepts_custom_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "mm_stat"), "w") as f:
+                f.write("100 50 60 0 70 0 0 0 0\n")
+            with open(os.path.join(td, "disksize"), "w") as f:
+                f.write("1000\n")
+            z = r12.read_zram(td)
+            self.assertEqual(z["orig"], 100)
+            self.assertEqual(z["used"], 60)
+            self.assertEqual(z["disksize"], 1000)
 
     def test_r12_script_requires_owner_approval(self):
         r = subprocess.run(

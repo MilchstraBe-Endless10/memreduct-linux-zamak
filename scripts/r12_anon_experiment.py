@@ -139,10 +139,10 @@ def read_vmstat():
     return out
 
 
-def read_zram():
+def read_zram(zram_path="/sys/block/zram0"):
     out = {}
     try:
-        with open("/sys/block/zram0/mm_stat", encoding="ascii") as f:
+        with open(os.path.join(zram_path, "mm_stat"), encoding="ascii") as f:
             vals = [int(x) for x in f.read().split()]
         names = ("orig", "compr", "used", "limit", "max_used", "same_pages",
                  "pages_compacted", "huge_pages", "huge_pages_since")
@@ -150,7 +150,7 @@ def read_zram():
     except (OSError, ValueError):
         pass
     try:
-        with open("/sys/block/zram0/disksize", encoding="ascii") as f:
+        with open(os.path.join(zram_path, "disksize"), encoding="ascii") as f:
             out["disksize"] = int(f.read().strip())
     except (OSError, ValueError):
         pass
@@ -198,13 +198,13 @@ def read_scope(cg):
     return out
 
 
-def snapshot(cg):
+def snapshot(cg, zram_path="/sys/block/zram0"):
     return {
         "t": time.time(),
         "meminfo": read_meminfo(),
         "psi": read_psi(),
         "vmstat": read_vmstat(),
-        "zram": read_zram(),
+        "zram": read_zram(zram_path),
         "swaps": read_swaps(),
         "scope": read_scope(cg),
     }
