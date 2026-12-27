@@ -87,3 +87,12 @@
 - 小规模非 root `MADV_PAGEOUT` 观测（16/32 MiB CPU 0；8 MiB × CPU 0–11）：`VmSwap` 确认页面已换出，`zram0` `orig_data_size` 增量均为 0，磁盘 Swap 净增量为正；详见 `docs/evidence/r15/host-madv-pageout-preliminary.json`。
 - 该观测不是完整 A–E 因果验证或第二阶段回收实验；per-CPU swap cache 与 `swap_avail_head` 尚未读取；宿主 PSI some avg10 在会话中约 2.9%–17.1% 波动。
 - 下一步：Owner 在终端输入 sudo 密码运行 `r15_root_change_zram1.sh`，或提供独立环境；在 root 执行前不宣称已修改宿主配置。
+
+
+## 8. 2026-12-27 后续：zram1 验证与 swap_avail_head 顺序异常
+
+- 已通过 Owner 授权的 root 变更新增 `/dev/zram1`（1 GiB、zstd、priority 200、mem_limit 256 MiB），未修改现有 zram0/磁盘 Swap。
+- 12 个 CPU 的 8 MiB `MADV_PAGEOUT` 测试全部进入 zram1（zram1 `orig_data_size` 增量约 7.8–9.3 MB/CPU；zram0 增量 0；磁盘 Swap 净增量约 0 或略负）；详见 `docs/evidence/r15/host-zram1-preliminary.json`。
+- root gdb 读取 `swap_avail_head` 顺序为 zram1(-200) → swapfile2(0) → zram0(-100) → swapfile(0)，而 `swap_active_head` 为 zram1(-200) → zram0(-100) → swapfile(0) → swapfile2(0)；`swap_avail_head` 未按 `avail_list.prio` 排序，zram0 排在 swapfile2 之后；详见 `docs/evidence/r15/host-swap-avail-head.json`。
+- 该观察提示 slow path 的 `swap_avail_head` 顺序是关键因素，R14 的 per-CPU cache 假设需要修正/补充；per-CPU cache 内存未能通过 `/proc/kcore` 读取（vmalloc 地址不可访问），需要 tracing 或进一步验证。
+- 当前 R15 判定仍为 **BLOCKED**（完整 A–E 因果验证与第二阶段随机平衡块实验未完成；`R15-EFFECT-RESULTS.json` 未生成）；但已获得可复现的初步证据：新增高优先级 zram1 可接收新增 swap-out，且 `swap_avail_head` 顺序异常。
