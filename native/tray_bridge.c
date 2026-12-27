@@ -51,10 +51,15 @@
  *   changed since the previous call (the tray outlives a settings language
  *   switch, so the labels must follow). */
 #include <dlfcn.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 /* Structurally declared GTK3/GLib ABI, same idiom as gui_window.c. */
 typedef struct _GtkWidget GtkWidget;
@@ -89,6 +94,9 @@ typedef void (*MrAppIndicatorSetIconFull)(void *indicator, const char *icon_name
                                           const char *icon_desc);
 /* Deprecated two-argument alias kept for very old layouts. */
 typedef void (*MrAppIndicatorSetIcon)(void *indicator, const char *icon_name);
+/* Optional: adds a directory to the host's icon lookup path. The sparkline
+ * icon is written there as a PNG and referenced by name. */
+typedef void (*MrAppIndicatorSetIconThemePath)(void *indicator, const char *icon_theme_path);
 
 /* Values mirror libappindicator's public enums (AppIndicatorCategory,
  * AppIndicatorStatus); the library is dlopened so the enums are not includeable. */
@@ -124,6 +132,7 @@ static MrAppIndicatorSetMenu fn_app_indicator_set_menu;
 static MrAppIndicatorSetTitle fn_app_indicator_set_title;   /* optional */
 static MrAppIndicatorSetIconFull fn_app_indicator_set_icon_full;
 static MrAppIndicatorSetIcon fn_app_indicator_set_icon;     /* optional alias */
+static MrAppIndicatorSetIconThemePath fn_app_indicator_set_icon_theme_path; /* optional */
 
 /* Live indicator handle and current tier for change detection. The icon
  * starts at the neutral tier-0 name; the first update sample corrects it. */
@@ -148,6 +157,272 @@ static const char *const tier_icon_names[] = {
 };
 
 static char tray_status_label[160];
+
+/* R11: tray history sparkline. The Zamak ring (src/tray.zm) is the tested
+ * data source; this mirror is fed by the same mr_tray_update call so the
+ * drawn curve and the ring length can never disagree. The icon is a 32x32
+ * RGBA PNG written into a private runtime directory and referenced through
+ * app_indicator_set_icon_theme_path; when the library or directory is not
+ * available the tier icon names stay in use. */
+#define MR_TRAY_HISTORY_CAPACITY 60
+#define MR_TRAY_SPARK_SIZE 32
+#define MR_TRAY_SPARK_MARGIN 2
+
+static int tray_history[MR_TRAY_HISTORY_CAPACITY];
+static int tray_history_len;
+static int tray_history_head;
+static char tray_icon_dir[512];
+static int tray_icon_dir_ready;
+static int tray_icon_seq;
+static char tray_icon_last_path[640];
+
+static void tray_history_push(int value)
+{
+    if (tray_history_len < MR_TRAY_HISTORY_CAPACITY) {
+        tray_history[tray_history_len++] = value;
+    } else {
+        tray_history[tray_history_head] = value;
+    }
+    tray_history_head = (tray_history_head + 1) % MR_TRAY_HISTORY_CAPACITY;
+}
+
+static int tray_history_at(int index)
+{
+    return tray_history[(tray_history_head + index) % tray_history_len];
+}
+
+static uint32_t png_crc_update(uint32_t crc, const unsigned char *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+        }
+    }
+    return crc;
+}
+
+static uint32_t png_adler32(const unsigned char *data, size_t len)
+{
+    uint32_t a = 1;
+    uint32_t b = 0;
+    for (size_t i = 0; i < len; i++) {
+        a = (a + data[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+static int png_write_chunk(FILE *out, const char type[4], const unsigned char *data, uint32_t len)
+{
+    unsigned char header[8];
+    header[0] = (unsigned char)(len >> 24);
+    header[1] = (unsigned char)(len >> 16);
+    header[2] = (unsigned char)(len >> 8);
+    header[3] = (unsigned char)len;
+    memcpy(header + 4, type, 4);
+    if (fwrite(header, 1, 8, out) != 8) {
+        return -1;
+    }
+    if (len > 0 && fwrite(data, 1, len, out) != len) {
+        return -1;
+    }
+    uint32_t crc = png_crc_update(0xFFFFFFFFu, (const unsigned char *)type, 4);
+    if (len > 0) {
+        crc = png_crc_update(crc, data, len);
+    }
+    crc ^= 0xFFFFFFFFu;
+    unsigned char trailer[4] = {
+        (unsigned char)(crc >> 24), (unsigned char)(crc >> 16),
+        (unsigned char)(crc >> 8), (unsigned char)crc,
+    };
+    return fwrite(trailer, 1, 4, out) == 4 ? 0 : -1;
+}
+
+/* Minimal PNG writer: 8-bit RGBA, filter 0, one stored deflate block. The
+ * image is 32x32, so the raw scanlines fit one block and no zlib link is
+ * needed (the bridge keeps its no-extra-link-dependency shape). */
+static int tray_write_sparkline_png(const char *path, const unsigned char *rgba)
+{
+    FILE *out = fopen(path, "wb");
+    if (out == NULL) {
+        return -1;
+    }
+    static const unsigned char signature[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
+    int ok = fwrite(signature, 1, 8, out) == 8 ? 0 : -1;
+    unsigned char ihdr[13] = {
+        0, 0, 0, MR_TRAY_SPARK_SIZE,
+        0, 0, 0, MR_TRAY_SPARK_SIZE,
+        8, 6, 0, 0, 0,
+    };
+    if (ok == 0) {
+        ok = png_write_chunk(out, "IHDR", ihdr, 13);
+    }
+    unsigned char raw[MR_TRAY_SPARK_SIZE * (1 + MR_TRAY_SPARK_SIZE * 4)];
+    size_t raw_len = 0;
+    for (int y = 0; y < MR_TRAY_SPARK_SIZE; y++) {
+        raw[raw_len++] = 0;
+        memcpy(raw + raw_len, rgba + (size_t)y * MR_TRAY_SPARK_SIZE * 4u,
+               MR_TRAY_SPARK_SIZE * 4u);
+        raw_len += MR_TRAY_SPARK_SIZE * 4u;
+    }
+    unsigned char idat[2 + 5 + sizeof(raw) + 4];
+    size_t idat_len = 0;
+    idat[idat_len++] = 0x78;
+    idat[idat_len++] = 0x01;
+    idat[idat_len++] = 0x01; /* BFINAL=1, BTYPE=00 (stored) */
+    idat[idat_len++] = (unsigned char)(raw_len & 0xffu);
+    idat[idat_len++] = (unsigned char)((raw_len >> 8) & 0xffu);
+    idat[idat_len++] = (unsigned char)(~raw_len & 0xffu);
+    idat[idat_len++] = (unsigned char)((~raw_len >> 8) & 0xffu);
+    memcpy(idat + idat_len, raw, raw_len);
+    idat_len += raw_len;
+    uint32_t adler = png_adler32(raw, raw_len);
+    idat[idat_len++] = (unsigned char)(adler >> 24);
+    idat[idat_len++] = (unsigned char)(adler >> 16);
+    idat[idat_len++] = (unsigned char)(adler >> 8);
+    idat[idat_len++] = (unsigned char)adler;
+    if (ok == 0) {
+        ok = png_write_chunk(out, "IDAT", idat, (uint32_t)idat_len);
+    }
+    if (ok == 0) {
+        ok = png_write_chunk(out, "IEND", NULL, 0);
+    }
+    if (fclose(out) != 0) {
+        ok = -1;
+    }
+    if (ok != 0) {
+        remove(path);
+    }
+    return ok;
+}
+
+static void spark_plot(unsigned char *rgba, int x, int y, const unsigned char color[4])
+{
+    if (x < 0 || x >= MR_TRAY_SPARK_SIZE || y < 0 || y >= MR_TRAY_SPARK_SIZE) {
+        return;
+    }
+    unsigned char *pixel = rgba + ((size_t)y * MR_TRAY_SPARK_SIZE + (size_t)x) * 4u;
+    pixel[0] = color[0];
+    pixel[1] = color[1];
+    pixel[2] = color[2];
+    pixel[3] = color[3];
+}
+
+static void spark_line(unsigned char *rgba, int x0, int y0, int x1, int y1,
+                       const unsigned char color[4])
+{
+    if (x1 < x0) {
+        int swap = x0;
+        x0 = x1;
+        x1 = swap;
+        swap = y0;
+        y0 = y1;
+        y1 = swap;
+    }
+    int dx = x1 - x0;
+    if (dx == 0) {
+        int lo = y0 < y1 ? y0 : y1;
+        int hi = y0 < y1 ? y1 : y0;
+        for (int y = lo; y <= hi; y++) {
+            spark_plot(rgba, x0, y, color);
+            spark_plot(rgba, x0, y + 1, color);
+        }
+        return;
+    }
+    for (int x = x0; x <= x1; x++) {
+        int y = y0 + ((y1 - y0) * (x - x0)) / dx;
+        spark_plot(rgba, x, y, color);
+        spark_plot(rgba, x, y + 1, color);
+    }
+}
+
+/* Draws the 60-slot history across the icon width: sample 0 (oldest) at the
+ * left, the newest sample at its fixed slot, so the curve grows left to right
+ * until the three-minute window is full. The line uses the same tier colour
+ * as the icon tier (green < 70 %, orange 70-89.99 %, red >= 90 %). */
+static void tray_build_sparkline(unsigned char *rgba, const int *samples, int count, int tier)
+{
+    memset(rgba, 0, MR_TRAY_SPARK_SIZE * MR_TRAY_SPARK_SIZE * 4u);
+    static const unsigned char tier_colors[3][4] = {
+        { 0x3f, 0xb9, 0x50, 0xff },
+        { 0xff, 0x98, 0x00, 0xff },
+        { 0xf4, 0x43, 0x36, 0xff },
+    };
+    const unsigned char *color = tier_colors[tier < 0 ? 0 : tier > 2 ? 2 : tier];
+    if (count <= 0) {
+        return;
+    }
+    const int plot_left = MR_TRAY_SPARK_MARGIN;
+    const int plot_right = MR_TRAY_SPARK_SIZE - 1 - MR_TRAY_SPARK_MARGIN;
+    const int plot_top = MR_TRAY_SPARK_MARGIN;
+    const int plot_bottom = MR_TRAY_SPARK_SIZE - 1 - MR_TRAY_SPARK_MARGIN;
+    const int plot_width = plot_right - plot_left;
+    const int plot_height = plot_bottom - plot_top;
+    int prev_x = plot_left;
+    int prev_y = plot_bottom;
+    for (int i = 0; i < count; i++) {
+        int value = samples[i];
+        if (value < 0) {
+            value = 0;
+        }
+        if (value > 10000) {
+            value = 10000;
+        }
+        int x = plot_left + (i * plot_width) / (MR_TRAY_HISTORY_CAPACITY - 1);
+        int y = plot_bottom - (value * plot_height) / 10000;
+        if (i > 0) {
+            spark_line(rgba, prev_x, prev_y, x, y, color);
+        }
+        prev_x = x;
+        prev_y = y;
+    }
+    spark_plot(rgba, prev_x, prev_y, color);
+    spark_plot(rgba, prev_x + 1, prev_y, color);
+    spark_plot(rgba, prev_x, prev_y + 1, color);
+    spark_plot(rgba, prev_x + 1, prev_y + 1, color);
+}
+
+static void tray_prepare_icon_dir(void)
+{
+    if (tray_icon_dir_ready) {
+        return;
+    }
+    tray_icon_dir_ready = 1;
+    tray_icon_dir[0] = '\0';
+    if (fn_app_indicator_set_icon_theme_path == NULL || tray_indicator == NULL) {
+        return;
+    }
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    int written;
+    if (runtime != NULL && runtime[0] != '\0') {
+        written = snprintf(tray_icon_dir, sizeof(tray_icon_dir),
+                           "%s/memreduct-zamak-tray", runtime);
+    } else {
+        written = snprintf(tray_icon_dir, sizeof(tray_icon_dir),
+                           "/tmp/memreduct-zamak-tray-%u", (unsigned int)getuid());
+    }
+    if (written <= 0 || (size_t)written >= sizeof(tray_icon_dir)) {
+        tray_icon_dir[0] = '\0';
+        return;
+    }
+    if (mkdir(tray_icon_dir, 0700) != 0 && errno != EEXIST) {
+        tray_icon_dir[0] = '\0';
+        return;
+    }
+    struct stat info;
+    if (stat(tray_icon_dir, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        tray_icon_dir[0] = '\0';
+        return;
+    }
+    fn_app_indicator_set_icon_theme_path(tray_indicator, tray_icon_dir);
+}
+
+static int tray_sparkline_available(void)
+{
+    return tray_icon_dir[0] != '\0' && fn_app_indicator_set_icon_theme_path != NULL &&
+           tray_indicator != NULL;
+}
 
 static void tray_show_activate(void)
 {
@@ -183,6 +458,7 @@ static int tray_load(void)
         fn_app_indicator_set_title = NULL;
         fn_app_indicator_set_icon_full = NULL;
         fn_app_indicator_set_icon = NULL;
+        fn_app_indicator_set_icon_theme_path = NULL;
         /* ISO C forbids object-pointer-to-function-pointer conversion, so
          * every dlsym result goes through a union. */
         union {
@@ -193,6 +469,7 @@ static int tray_load(void)
             MrAppIndicatorSetTitle title_fn;
             MrAppIndicatorSetIconFull icon_full_fn;
             MrAppIndicatorSetIcon icon_fn;
+            MrAppIndicatorSetIconThemePath icon_theme_path_fn;
         } resolved;
         resolved.obj = dlsym(handle, "app_indicator_new");
         fn_app_indicator_new = resolved.new_fn;
@@ -204,6 +481,8 @@ static int tray_load(void)
         fn_app_indicator_set_title = resolved.title_fn;
         resolved.obj = dlsym(handle, "app_indicator_set_icon_full");
         fn_app_indicator_set_icon_full = resolved.icon_full_fn;
+        resolved.obj = dlsym(handle, "app_indicator_set_icon_theme_path");
+        fn_app_indicator_set_icon_theme_path = resolved.icon_theme_path_fn;
         if (fn_app_indicator_set_icon_full == NULL) {
             /* set_icon_full is the documented setter; very old layouts export
              * only the deprecated set_icon alias. Tier coloring needs one of
@@ -344,6 +623,7 @@ int64_t mr_tray_start(const char *title, const char *icon_name, int64_t zh)
     if (fn_app_indicator_set_title != NULL) {
         fn_app_indicator_set_title(tray_indicator, title != NULL ? title : "Mem Reduct Linux");
     }
+    tray_prepare_icon_dir();
     tray_current_tier = 0;
     tray_set_tier_icon(0);
     tray_start_result = 1;
@@ -377,7 +657,38 @@ int64_t mr_tray_update(int64_t percent_hundredths, int64_t tier, int64_t psi_cen
         gtk_menu_item_set_label((GtkMenuItem *)tray_status_item, tray_status_label);
     }
     int clamped_tier = tier < 0 ? 0 : tier > 2 ? 2 : (int)tier;
-    if (clamped_tier != tray_current_tier) {
+    int clamped_percent = percent_hundredths < 0 ? 0
+                        : percent_hundredths > 10000 ? 10000 : (int)percent_hundredths;
+    tray_history_push(clamped_percent);
+    int sparkline_drawn = 0;
+    if (tray_sparkline_available()) {
+        int ordered[MR_TRAY_HISTORY_CAPACITY];
+        for (int i = 0; i < tray_history_len; i++) {
+            ordered[i] = tray_history_at(i);
+        }
+        unsigned char rgba[MR_TRAY_SPARK_SIZE * MR_TRAY_SPARK_SIZE * 4];
+        tray_build_sparkline(rgba, ordered, tray_history_len, clamped_tier);
+        tray_icon_seq++;
+        char name[96];
+        snprintf(name, sizeof(name), "memreduct-spark-t%d-%d", clamped_tier, tray_icon_seq);
+        char path[640];
+        int written = snprintf(path, sizeof(path), "%s/%s.png", tray_icon_dir, name);
+        if (written > 0 && (size_t)written < sizeof(path) &&
+            tray_write_sparkline_png(path, rgba) == 0) {
+            if (fn_app_indicator_set_icon_full != NULL) {
+                fn_app_indicator_set_icon_full(tray_indicator, name, "Memory usage");
+            } else {
+                fn_app_indicator_set_icon(tray_indicator, name);
+            }
+            if (tray_icon_last_path[0] != '\0') {
+                remove(tray_icon_last_path);
+            }
+            snprintf(tray_icon_last_path, sizeof(tray_icon_last_path), "%s", path);
+            tray_current_tier = clamped_tier;
+            sparkline_drawn = 1;
+        }
+    }
+    if (!sparkline_drawn && clamped_tier != tray_current_tier) {
         tray_current_tier = clamped_tier;
         tray_set_tier_icon(clamped_tier);
     }
@@ -429,6 +740,19 @@ const char *mr_tray_test_status_text(void)
     return tray_status_label;
 }
 
+int64_t mr_tray_test_history_len(void)
+{
+    return tray_history_len;
+}
+
+int64_t mr_tray_test_history_at(int64_t index)
+{
+    if (index < 0 || index >= tray_history_len) {
+        return -1;
+    }
+    return tray_history_at((int)index);
+}
+
 /* Full lifecycle reset between test cases: closes the stub handle, clears
  * every cached result, flag and menu pointer so the next probe/start runs
  * from the same state a fresh process would have. */
@@ -453,9 +777,16 @@ void mr_tray_test_reset(void)
     fn_app_indicator_set_title = NULL;
     fn_app_indicator_set_icon_full = NULL;
     fn_app_indicator_set_icon = NULL;
+    fn_app_indicator_set_icon_theme_path = NULL;
     tray_status_item = NULL;
     tray_show_item = NULL;
     tray_clean_item = NULL;
     tray_quit_item = NULL;
+    tray_history_len = 0;
+    tray_history_head = 0;
+    tray_icon_dir[0] = '\0';
+    tray_icon_dir_ready = 0;
+    tray_icon_seq = 0;
+    tray_icon_last_path[0] = '\0';
 }
 #endif

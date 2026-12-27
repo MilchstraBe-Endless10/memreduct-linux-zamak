@@ -77,7 +77,9 @@
 - 说明：本机 Omarchy 栏布局 `bar.layout.tray = []`（未放置 tray 控件），因此图标
   已注册到 watcher 但不会画在顶栏；托盘菜单本身通过 watcher/DBusMenu 正常工作。
   这是桌面栏配置限制，不是应用缺陷；最小配置建议与恢复方法见
-  `docs/R11-FINAL-ACCEPTANCE.md` §6。
+  `docs/R11-FINAL-ACCEPTANCE.md` §6。R11 后续已按 Owner 批准在
+  `bar.layout.right` 加入 `omarchy.tray` 并 pin `memreduct-linux`，顶栏已显示
+  历史曲线图标（见 `docs/R11-FINAL-ACCEPTANCE.md` §3.5/§6）。
 - 证据：`artifacts/r11-real/tray/`（`watcher-items.txt`、`item-properties.txt`、
   `menu-layout.txt`、`show-window.txt`、`desktop-with-tray.png`、`bar-top.png`）。
 
@@ -119,5 +121,5 @@
    执行了 `drop_caches=1`（页缓存）。如需再次执行真实全局 M0 回收，单独申请批准。
 5. **顶栏托盘图标可见性**：本机栏布局未放 tray 控件（`tray: []`），图标注册与菜单
    已验证，但未画在顶栏；把 tray 控件加入栏布局后才会显示（未经批准不改栏布局）。
-6. **托盘历史曲线绘制**：未实现（只有 60 槽 ring 历史数据、tier 图标与状态行文字）；
-   见 `docs/R11-FINAL-ACCEPTANCE.md` §5。
+6. **托盘历史曲线绘制**：R11 后续已实现（`native/tray_bridge.c` 60 槽镜像 ring +
+   32×32 PNG 图标，tier 同色；真实桌面顶栏已显示）；见 `docs/R11-FINAL-ACCEPTANCE.md` §3.5。

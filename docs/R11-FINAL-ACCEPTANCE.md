@@ -37,7 +37,7 @@ CI-hook 构建，新增 `--production-release` / `--check-production-release`）
 | Shell 语法 | `for f in scripts/*.sh scripts/ci/*.sh; do bash -n "$f"; done` | PASS | **VERIFIED** |
 | Zamak 静态检查 | `zam check .` | CHECK OK | **VERIFIED** |
 | Zamak 单元测试 | `zam test .` | 196 passed, 0 failed | **VERIFIED** |
-| 全量 unittest（构建内，`TMPDIR=/tmp`） | `python3 -m unittest discover -s tests` | **1244 tests OK**（skipped=6，expected failures=1，532.125 s） | **VERIFIED** |
+| 全量 unittest（构建内，`TMPDIR=/tmp`） | `python3 -m unittest discover -s tests` | **1248 tests OK**（skipped=6，expected failures=1，483.360 s） | **VERIFIED** |
 | 发布卫生 | `tests/test_publication_hygiene.py` | 3/3 OK | **VERIFIED** |
 | 安装/回滚 | `tests/test_install_rollback.py` + `tests/test_install_uninstall_package.py` | 29 tests OK | **VERIFIED** |
 | R11 安装器 release 测试 | `tests/test_r11_install_release.py` | 11 tests OK | **VERIFIED** |
@@ -66,7 +66,7 @@ ARTIFACT_DIR="$PWD/artifacts/r11/production-release" \
 
 | 产物 | SHA-256 |
 |---|---|
-| `memreduct-zamak-production-release` | 20e945de835e25f180ba9273d0ee2767608e3c1a4fa0d566b2ed2b99f6b9a666 |
+| `memreduct-zamak-production-release` | eb4b9587e61df7119cf52b7c57c83f043252c471ec174ca00b8a1b957103f8f0 |
 | `memreduct-zamak-helper` | 00d0debcdd8204eeeedabdbbca2a7d0236da3acdf7e8d182c130bc2574f34e68 |
 | `io.github.milchstrasse_endless10.memreduct.zamak.policy` | 1f4eced31a2c8da2fb9f67f7af3c5c8e518d95f8138ad7441f43396a5394b029 |
 
@@ -106,7 +106,7 @@ ARTIFACT_DIR="$PWD/artifacts/r11/production-release" \
 
 | 项 | 核对结果 | 判定 |
 |---|---|---|
-| 托盘历史曲线（sparkline） | **未实现**：只有 60 槽 ring 历史数据（每 3 s 一个样本，`CI_TRAY_UPDATE ring_len=` 暴露）、tier 图标与状态行文字；R10 文档已如实标注，本轮未新增绘制 | **NOT VERIFIED / 未实现**（如实记录，不写成完成） |
+| 托盘历史曲线（sparkline） | **已实现（R11 后续补全）**：`native/tray_bridge.c` 维护与 `src/tray.zm` 同节奏的 60 槽镜像 ring，每次 `mr_tray_update` 生成 32×32 RGBA PNG 曲线（tier 同色：绿 <70% / 橙 70–89.99% / 红 ≥90%），写入 `$XDG_RUNTIME_DIR/memreduct-zamak-tray/` 并经 `app_indicator_set_icon_theme_path` + 唯一图标名 `memreduct-spark-t<tier>-<seq>` 交给 SNI 宿主；库/目录不可用时回退 tier 图标名。`tests/test_tray_bridge.py` 19 tests OK（PNG 校验、tier 颜色、ring 回绕、回退）；真实 Hyprland + quickshell 桌面验证：SNI `IconName=memreduct-spark-t1-*`、`IconThemePath=/run/user/<uid>/memreduct-zamak-tray`，顶栏显示曲线图标 | **VERIFIED** |
 | 自动清理规则编辑器 | 已实现：设置页控件 160–164（滞回 5–20、定时开关、间隔 5–1440、PSI 守卫 1–10000、机制掩码 1–15），鼠标/键盘循环与持久化由 `tests/test_r10f_auto_settings.py` 与 p3a 车道覆盖 | **VERIFIED** |
 | 设置保存及重启恢复 | 已实现：`preferences_store.c` 事务写、schema 2 稀疏序列化、损坏/未来 schema 备份恢复；`tests/test_r10f_auto_settings.py`、`tests/test_r11_auto_acceptance.py`（隔离配置根）覆盖 | **VERIFIED** |
 
@@ -151,13 +151,15 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
 
 ## 5. 已知限制与未完成项
 
-1. **托盘历史曲线绘制未实现**：只有 60 槽 ring 数据、tier 图标与状态行文字；
-   如需曲线，后续单独实现（数据面已就绪）。
-2. **顶栏托盘图标可见性**：本机 Omarchy 栏布局 `bar.layout.tray = []` 且 `right`
-   未放 `omarchy.tray`，图标注册到 watcher 但不会画在顶栏；见 §6。
+1. **托盘历史曲线（sparkline）**：R11 后续已实现（见 §3.5）；曲线按 60 槽固定 x 轴
+   从左向右生长，满 3 分钟后铺满图标宽度。
+2. **顶栏托盘图标可见性**：R11 后续已按 Owner 批准修改本机 Omarchy 栏布局
+   （`bar.layout.right` 加入 `omarchy.tray` 并 pin `memreduct-linux`），顶栏已显示
+   曲线图标；备份与恢复方法见 §6。
 3. **真实应用协作释放（app_coop）**：BLOCKED（无带官方接口的应用）。
-4. **真实 PAGEOUT / scope-slab / 全局 drop_caches=2/3**：未执行，默认关闭。
-5. **真实系统安装/回滚/重装**：未执行，等待 Owner 批准。
+4. **真实 PAGEOUT / scope-slab / 全局 drop_caches=2/3**：默认关闭；受控真机实验见
+   §8（如已执行）。
+5. **真实系统安装/回滚/重装**：见 §8（Owner 批准后执行）。
 6. **真实全局 M0 页缓存回收再次执行**：需单独申请批准。
 
 ## 6. Omarchy 托盘显示说明
@@ -167,12 +169,15 @@ fake cgroup / fake `/proc` 树；不触碰真实 cgroup、不制造整机高内�
   工作正常，但顶栏不显示图标。
 - 原因：本机 `~/.config/omarchy/shell.json` 的 `bar.layout.tray = []`，且
   `bar.layout.right` 中没有 `omarchy.tray` 控件；这是桌面栏布局配置，不是应用缺陷。
-- 最小配置建议（**未经 Owner 批准不修改**）：在 `bar.layout.right` 中加入
-  `{ "id": "omarchy.tray" }`（与 `/usr/share/omarchy/config/omarchy/shell.json`
-  默认布局一致），保存后 `omarchy-shell` 重新加载配置即可显示托盘图标。
-- 恢复方法：把 `bar.layout.right` 恢复为默认布局（参考
-  `/usr/share/omarchy/config/omarchy/shell.json`），或删除自定义 `shell.json` 中
-  对应覆盖项后重启 shell。
+- **已按 Owner 批准修改（R11 后续）**：备份 `~/.config/omarchy/shell.json` 到
+  `artifacts/r11-real/tray/shell.json.before-r11`，在 `bar.layout.right` 首位加入
+  `{ "id": "omarchy.tray", "pinned": ["memreduct-linux"] }`（`omarchy.tray` 与
+  `/usr/share/omarchy/config/omarchy/shell.json` 默认布局一致；`pinned` 让图标直接
+  显示在顶栏而不是折叠在托盘抽屉里），执行 `omarchy-restart-shell` 生效。
+- 验证：真实 Hyprland + quickshell 桌面顶栏显示曲线图标（`artifacts/r11-real/tray-sparkline/`
+  截图），SNI `IconName=memreduct-spark-t1-*`、`IconThemePath=/run/user/<uid>/memreduct-zamak-tray`。
+- 恢复方法：`cp artifacts/r11-real/tray/shell.json.before-r11 ~/.config/omarchy/shell.json`
+  后执行 `omarchy-restart-shell`；或删除 `bar.layout.right` 中的 `omarchy.tray` 条目。
 - 结论：不把该桌面配置限制误判为应用缺陷；应用侧注册、菜单与动作已在真实桌面验证。
 
 ## 7. 等待 Owner 批准

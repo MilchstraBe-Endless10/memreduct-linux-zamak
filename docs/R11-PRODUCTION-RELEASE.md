@@ -31,7 +31,7 @@ advise / workingset gate 关闭），运行时使用 `gui_runtime_prod.c`、
 | 默认 file-first 均衡清理 | 主窗 Clean 按钮 → 均衡清理（默认）面板；`native/balance_*`、`native/scheduler.c`（`MR_SCHED_SCOPE_FILE_FIRST`，仅已纳入应用、仅文件页） | 已包含 |
 | 独立手动 M0 全局页缓存清理 | 清理菜单第 2 行 `Manual: clean page cache — ENTIRE MACHINE, all users (needs authorization)`；`mr_start_reclaim` → `pkexec /usr/libexec/memreduct-zamak-helper pagecache` | 已包含（`mr_production_clean_enabled=1`） |
 | M0 确认及 Polkit 授权 | 确认框（标题 `Clean page cache — entire machine`，正文说明代价、不承诺释放量）；Polkit action `io.github.milchstrasse_endless10.memreduct.zamak.pagecache`（`exec.path` 固定 helper） | 已包含 |
-| 系统托盘 | `native/tray_bridge.c`（StatusNotifierItem + DBusMenu：状态行、Show window、Clean now、Quit）；`mr_tray_start_default` / `mr_tray_poll` | 已包含（历史曲线绘制未实现，见 §5） |
+| 系统托盘 | `native/tray_bridge.c`（StatusNotifierItem + DBusMenu：状态行、Show window、Clean now、Quit；60 槽历史曲线 PNG 图标，tier 同色）；`mr_tray_start_default` / `mr_tray_poll` | 已包含 |
 | 实时内存诊断 | 主窗三组指标 + ZRAM 摘要行；设置页内存构成（10 行 + ZRAM/Swap 详情 4 行，只读快照） | 已包含 |
 | 自动清理规则编辑器 | 设置页控件 160–164（滞回、定时开关、间隔、PSI 守卫、机制掩码），`native/auto_rules.c` | 已包含（默认关闭） |
 | 设置持久化及恢复 | `native/preferences_store.c`（事务写、schema 2、损坏/未来 schema 备份恢复） | 已包含 |
@@ -77,7 +77,7 @@ ARTIFACT_DIR="$PWD/artifacts/r11/production-release" \
 
 | 产物 | SHA-256 |
 |---|---|
-| `memreduct-zamak-production-release` | 20e945de835e25f180ba9273d0ee2767608e3c1a4fa0d566b2ed2b99f6b9a666 |
+| `memreduct-zamak-production-release` | eb4b9587e61df7119cf52b7c57c83f043252c471ec174ca00b8a1b957103f8f0 |
 | `memreduct-zamak-helper` | 00d0debcdd8204eeeedabdbbca2a7d0236da3acdf7e8d182c130bc2574f34e68 |
 | `io.github.milchstrasse_endless10.memreduct.zamak.policy` | 1f4eced31a2c8da2fb9f67f7af3c5c8e518d95f8138ad7441f43396a5394b029 |
 
@@ -88,7 +88,7 @@ ARTIFACT_DIR="$PWD/artifacts/r11/production-release" \
   `pagecache_gate=enabled`、`crossproc_gate=disabled`、`advise_gate=disabled`、
   `workingset_gate=disabled`、`runtime=production-no-test-hooks`。
 - `production-symbols.txt`：无测试钩子/禁用 gate 符号，4 个 gate 符号均为 `T`。
-- 构建内全量 unittest：1244 tests OK（skipped=6，expected failures=1）；`zam test .`：
+- 构建内全量 unittest：1248 tests OK（skipped=6，expected failures=1）；`zam test .`：
   196 passed；`zam check .`：CHECK OK。
 - 说明：P3A ABI 步骤通过 python3 `subprocess(close_fds=True)` 启动，避免长会话继承
   超过 `FD_SETSIZE` 的 fd 导致 gdb 自身 abort（`bit out of range 0 - FD_SETSIZE on
@@ -113,7 +113,10 @@ ARTIFACT_DIR="$PWD/artifacts/r11/production-release" \
 
 ## 8. 已知限制
 
-- 托盘历史曲线绘制未实现（数据面 60 槽 ring + tier 图标 + 状态行文字已有）。
-- 顶栏托盘图标可见性取决于 Omarchy 栏布局（本机 `bar.layout.tray = []`）。
+- 托盘历史曲线已实现（`native/tray_bridge.c` 60 槽镜像 ring + 32×32 PNG 图标，
+  经 `app_indicator_set_icon_theme_path` 交给 SNI 宿主；库/目录不可用时回退 tier 图标名）。
+- 顶栏托盘图标可见性取决于 Omarchy 栏布局（R11 后续已按 Owner 批准在
+  `bar.layout.right` 加入 `omarchy.tray` 并 pin `memreduct-linux`，见
+  `docs/R11-FINAL-ACCEPTANCE.md` §6）。
 - 真实应用协作释放（app_coop）仍 BLOCKED（无带官方接口的应用）。
 - 真实 PAGEOUT / scope-slab / 全局 drop_caches=2/3 未执行，默认关闭。
