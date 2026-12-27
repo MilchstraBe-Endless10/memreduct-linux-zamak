@@ -1,7 +1,7 @@
 # R15 Swap 后端因果验证与小容量真实回收方案
 
 日期：2026-12-27（UTC）
-状态：**PARTIAL PRELIMINARY OBSERVATION / CONDITIONAL GO（初步，限定范围；宿主 root 变更已完成；完整 A–E 与 3-block/300s 未完成；`R15-EFFECT-RESULTS.json` 未生成）**
+状态：**PARTIAL PRELIMINARY OBSERVATION / CONDITIONAL GO（初步，限定范围；宿主 root 变更已完成；代表性 fixture 已实现；正式第二阶段因 preflight 失败未执行；完整 A–E 与 3-block/300s 未完成；`R15-EFFECT-RESULTS.json` 未生成）**
 
 ## 1. 目标与边界
 
@@ -126,3 +126,11 @@
 - 冷匿名页 fixture（`R15_COLD_ANON=1`）：第一次 run control/file invalid、anon valid（`anon_drop=26,578,944 B`、`file_drop=7,127,040 B`）；第二次 run control valid、anon valid、file invalid（`pswpout_rate_ok`），anon 臂 requested/accepted 33,554,432 B，`anon_drop=24,809,472 B`、`file_drop=8,781,824 B`、`zram_orig_delta=25,718,784 B`、`zram_used_delta=192,512 B`、`disk_swap_used_delta=0`、verify ok；详见 `docs/evidence/r15/phase2-cold-anon-preliminary1.json` 与 `phase2-cold-anon-preliminary2.json`。
 - 结论：冷匿名页 + root 级高优先级 zram1 下 anon 臂显示初步回收能力；非冷 anon fixture 下回收 file 而非 anon。完整 3-block/300s、代表性压缩率数据、16 GiB 级代表性工作负载、A–E 与 per-CPU tracing 未完成；`R15-EFFECT-RESULTS.json` 未生成。
 - 当前判定：**CONDITIONAL GO（初步，限定范围）**；条件见 `docs/R15-TECHNICAL-DECISION.md` 第 3 节。
+
+
+## 9. 2026-12-28 R15-FINAL 收尾：代表性 fixture、预检失败与根因状态
+
+- 代表性 fixture 已实现：`high/medium/low/mixed` 数据分布、`none/madv-cold/natural-age` 冷页模式、`active_fraction` 活跃/冷混合工作集、`fixture_seed`；人工 `MADV_COLD` 与自然老化在 `READY`/meta 中区分；`VERIFY` 保留完整性校验；`--max-attempts` 默认 1，不自动重试。
+- 正式第二阶段未执行：只读 preflight 失败（`pswpout_rate_ok`、`cold_evidence_none`、`zram_full`），详见 `docs/evidence/r15/preflight-formal-phase2.json`；未放宽安全门，未运行真实回收实验，`R15-EFFECT-RESULTS.json` 未生成。
+- 根因状态：`ROOT CAUSE UNCONFIRMED`；`docs/R15-ROOT-CAUSE-AUDIT.md` 记录 `swap_avail_head` 读取方法、`pahole` 结构偏移核对、未持锁与 per-CPU vmalloc 读取失败；本轮未执行新的 root 操作。
+- 当前 zram1 生命周期与恢复方案见 `docs/R15-ZRAM1-LIFECYCLE.md`；产品化仅设计，不启用，见 `docs/R15-PRODUCTIZATION-FEASIBILITY.md`。

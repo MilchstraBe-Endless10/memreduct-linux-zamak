@@ -1,7 +1,7 @@
 # R15 核心回收技术路线最终判定
 
 日期：2026-12-27（UTC）；2026-12-28 更新
-状态：**CONDITIONAL GO（初步，限定范围；需 root 级高优先级 zram + 冷匿名页；完整 3-block/300s 与代表性工作负载未完成；`R15-EFFECT-RESULTS.json` 未生成）**
+状态：**CONDITIONAL GO（初步，限定范围；代表性 fixture 已实现；正式第二阶段因 preflight 失败未执行；完整 3-block/300s 与代表性工作负载未完成；`R15-EFFECT-RESULTS.json` 未生成）**
 
 ## 1. 最终判定
 
@@ -84,12 +84,12 @@
 
 ## 6. 本轮交付与验证
 
-- 文档：`docs/R15-EXPERIMENT-ENVIRONMENT.md`、`docs/R15-SWAP-CAUSAL-VALIDATION.md`、`docs/R15-TECHNICAL-DECISION.md`；修正 `docs/R14-COLD-CAPACITY.md`、`docs/R14-FEASIBILITY-DECISION.md`、`docs/R14-SWAP-ROOT-CAUSE.md`、`docs/R14-ISOLATED-EXPERIMENT.md`。
-- 证据：`docs/evidence/r15/environment-preflight.json`、`cold-capacity-recheck.json`、`swap-backend-recheck.json`、`host-madv-pageout-preliminary.json`、`host-zram1-preliminary.json`、`host-swap-avail-head.json`、`phase2-preliminary.json`、`phase2-cold-anon-preliminary1.json`、`phase2-cold-anon-preliminary2.json`；`docs/evidence/r14/*` 保留 R14 历史快照。
-- 代码修正：`native/cold_anon.h/.c`（`active_anon_max_bytes`、`zram_ratio_orig_to_used`、策略候选/实际冷容量语义）、`native/swap_backend.h/.c`（边际压缩率字段）、`scripts/r14_cold_capacity.py`（`orig/used` 物理成本比）、`scripts/r13_swap_diagnosis.py`（边际压缩率输出）、`scripts/r13_effect_experiment.py`（边际压缩率记录、`--zram-path`、`cold_anon` meta）、`scripts/r12_anon_experiment.py`（可选 zram 路径、`R15_COLD_ANON` fixture 冷匿名页）、`tests/r12_anon_harness.c`（可选 zram 路径、`R15_PREFLIGHT_WINDOW_MS`）、相关测试。
-- 未生成 `R15-EFFECT-RESULTS.json`（完整第二阶段未完成）。
+- 文档：`docs/R15-EXPERIMENT-ENVIRONMENT.md`、`docs/R15-SWAP-CAUSAL-VALIDATION.md`、`docs/R15-TECHNICAL-DECISION.md`、`docs/R15-ZRAM1-LIFECYCLE.md`、`docs/R15-PRODUCTIZATION-FEASIBILITY.md`、`docs/R15-ROOT-CAUSE-AUDIT.md`；修正 `docs/R14-COLD-CAPACITY.md`、`docs/R14-FEASIBILITY-DECISION.md`、`docs/R14-SWAP-ROOT-CAUSE.md`、`docs/R14-ISOLATED-EXPERIMENT.md`。
+- 证据：`docs/evidence/r15/environment-preflight.json`、`cold-capacity-recheck.json`、`swap-backend-recheck.json`、`host-madv-pageout-preliminary.json`、`host-zram1-preliminary.json`、`host-swap-avail-head.json`、`phase2-preliminary.json`、`phase2-cold-anon-preliminary1.json`、`phase2-cold-anon-preliminary2.json`、`fixture-distribution-analysis.json`、`preflight-formal-phase2.json`；`docs/evidence/r14/*` 保留 R14 历史快照。
+- 代码修正：`native/cold_anon.h/.c`（`active_anon_max_bytes`、`zram_ratio_orig_to_used`、策略候选/实际冷容量语义）、`native/swap_backend.h/.c`（边际压缩率字段）、`scripts/r14_cold_capacity.py`（`orig/used` 物理成本比）、`scripts/r13_swap_diagnosis.py`（边际压缩率输出）、`scripts/r13_effect_experiment.py`（边际压缩率记录、`--zram-path`、代表性 fixture 选项、`--max-attempts`、`cold_anon` meta）、`scripts/r12_anon_experiment.py`（可选 zram 路径、`R15_COLD_ANON` fixture 冷匿名页、代表性数据分布与 active/cold 工作集）、`scripts/r15_fixture_analysis.py`（离线分布分析）、`tests/r12_anon_harness.c`（可选 zram 路径、`R15_PREFLIGHT_WINDOW_MS`）、相关测试。
+- 未生成 `R15-EFFECT-RESULTS.json`（正式第二阶段因 preflight 失败未执行；未绕过门禁）。
 - 发布状态：继续暂停；不转 Ready、不合并、不 tag、不 Release、不关闭旧 PR、不删除分支；已安装 production-release 哈希不变。
-- 构建产物：`build/memreduct_zamak-6ca641d986373f8145f8dd4fdb28db8a806df08794d3c93bb1b82bcbd06f8f3e`；SHA-256：`f2f9e9147ec93f88556ac87606eea0d613329e693018456c2c0dfa43aa9eed8f`；大小 2,481,592 B；native fingerprint `8826dc3b4bc213cb`；`verify_project.py` PASS；定向测试 100 tests OK（harness/文档改动后）；全量测试 1395 tests OK（skipped=6, expected failures=1，574.635s；在 harness 改动前运行）；详见 `docs/evidence/r15/build-sha256.json`。
+- 构建产物：`build/memreduct_zamak-6ca641d986373f8145f8dd4fdb28db8a806df08794d3c93bb1b82bcbd06f8f3e`；SHA-256：`f2f9e9147ec93f88556ac87606eea0d613329e693018456c2c0dfa43aa9eed8f`；大小 2,481,592 B；native fingerprint `8826dc3b4bc213cb`；`verify_project.py` PASS；定向测试 105 tests OK（代表性 fixture/文档改动后）；全量测试 1395 tests OK（skipped=6, expected failures=1，574.635s；在最新 fixture 改动前运行）；详见 `docs/evidence/r15/build-sha256.json`。
 
 ## 7. 2026-12-27 后续更新：Owner 批准与 root 执行状态
 
@@ -114,3 +114,34 @@
 - 外部低速率 probe 生成器（1 MiB/1s `MADV_PAGEOUT`）用于让 preflight 看到 swap 活动；其 zram/disk 增量不是 reclaim 效果，30s 的 zram/disk 指标受污染；scope anon/file 指标是回收效果指标。
 - 判定修订：由 **BLOCKED** 改为 **CONDITIONAL GO（初步，限定范围）**；条件见第 3 节。完整 3-block/300s、代表性压缩率数据、16 GiB 级代表性工作负载、A–E 因果验证与 per-CPU tracing 仍未完成；`R15-EFFECT-RESULTS.json` 未生成。
 - 保留的无效/失败样本：非冷 run 的 probe 污染、冷匿名页第一次 run 的 control/file invalid、第二次 run 的 file invalid；均未静默丢弃。
+
+
+## 10. 2026-12-28 R15-FINAL 收尾：代表性 fixture、预检失败与最终回答
+
+### 10.1 本轮新增与预检结果
+
+- 代表性 fixture 已实现：`scripts/r12_anon_experiment.py` 的 `LOADGEN` 支持 `distribution=high/medium/low/mixed`、`cold_mode=none/madv-cold/natural-age`、`active_fraction`、`fixture_seed`；active 区域由后台线程持续读取，cold 区域可人工 `MADV_COLD` 或自然老化；`READY` 记录 active/cold 字节与 `madv_cold_applied`；`VERIFY` 保留 SHA-256 完整性校验；`DUMP` 仅用于离线分布分析。
+- `scripts/r13_effect_experiment.py` 新增 `--distribution`、`--cold-mode`、`--active-fraction`、`--fixture-seed`、`--max-attempts`；plan/meta/record 记录 fixture 配置；`max_attempts=1`，不自动重试，无效样本保留。
+- 离线分布分析：`scripts/r15_fixture_analysis.py`，证据 `docs/evidence/r15/fixture-distribution-analysis.json`。
+- 正式第二阶段 **未执行**：只读 preflight 失败，`docs/evidence/r15/preflight-formal-phase2.json` 记录 `decision=do_not_run`、`reasons=[pswpout_rate_ok, cold_evidence_none, zram_full]`；zram1 `used=397,582,336 B`、`limit=536,870,912 B`、reserve 256 MiB，`room_after_reserve=-129,146,880 B`；未放宽任何安全门，未运行真实回收实验，`R15-EFFECT-RESULTS.json` 未生成。
+- 根因状态：**ROOT CAUSE UNCONFIRMED**；`docs/R15-ROOT-CAUSE-AUDIT.md` 记录 gdb 读取方法、`pahole` 结构偏移核对、未持 `swap_avail_lock`、per-CPU vmalloc 读取失败；本轮未执行新的 root 操作。
+- zram1 生命周期与恢复：`docs/R15-ZRAM1-LIFECYCLE.md`；当前 zram1 为运行时配置、无开机持久化、接近 `mem_limit`，root 变更脚本存在幂等/失败处理/设备身份验证不足；不得扩大或重跑，恢复需 Owner 单独授权。
+- 产品化设计：`docs/R15-PRODUCTIZATION-FEASIBILITY.md`；仅设计，不启用，不新增常驻 root daemon，不修改生产 GUI，不安装实验组件。
+
+### 10.2 133.6:1 增量压缩比的原因
+
+- 非冷/冷匿名页 fixture 的 anon 数据由 `LOADGEN` 生成：每个 4 KiB 页面只有第 0 字节写入页号低 8 位，其余 4095 字节为 0；zstd 对每个页面压缩到约 21 B。
+- 第二次冷匿名页 run 的 anon 臂：`zram_orig_delta=25,718,784 B`、`zram_compr_delta=132,164 B`（约 194.6:1）、`zram_used_delta=192,512 B`（约 133.6:1）；`same_pages` 增量 0、`huge_pages` 增量 -1、`huge_pages_since` 增量 0、`pages_compacted` 增量 0。因此 133.6:1 **不是** same-page 去重或 huge page 造成，而是高度可压缩合成数据 + `mem_used_total` 的每页元数据/分配开销；并发 probe/宿主 swap 活动也污染了 zram 增量。
+- 该压缩比不能用于推算真实用户应用的回收能力；真实应用数据通常更接近 medium/low 分布。
+- 离线 zstd-3 设计检查（4 MiB，非 zram 实测）：high 约 3711.8:1、medium 约 1.99:1、low 约 1.00:1、mixed 约 1.99:1；这些只是 fixture 设计代理指标，不是 zram 边际压缩比。
+
+### 10.3 最终回答
+
+1. **133.6:1 的原因**：合成 anon 页面几乎全零（每页仅 1 个非零字节），zstd 每页压缩到约 21 B；`same_pages`/`huge_pages`/`pages_compacted` 增量均为 0，不是去重或 huge page；`used` 含每页元数据/分配开销，且并发 probe/宿主 swap 活动污染了增量。不能代表真实应用。
+2. **代表性数据的真实边际压缩比**：正式 zram 测量未执行（preflight 失败，未绕过门禁）；离线 zstd-3 设计检查为 high 约 3711.8:1、medium 约 1.99:1、low 约 1.00:1、mixed 约 1.99:1，仅作 fixture 设计代理；真实 zram 边际压缩比待正式实验。
+3. **对照调整后的即时和 300 秒净收益**：正式 3-block/300s 未执行，无 300s 对照调整结果。初步冷匿名页 1-block 30s：anon 臂 `scope_anon_delta=-24,809,472 B`、`scope_file_delta=-8,781,824 B`、`zram_orig_delta=25,718,784 B`、`zram_used_delta=192,512 B`、`disk_swap_used_delta=0`；局部 anon 下降减 ZRAM 物理增量 = 24,809,472 - 192,512 = 24,616,960 B（约 23.48 MiB），仅为 scope-local 观测，不是整机因果净收益；30s 的 scope anon/file 相同，但 zram/disk 指标受 probe/宿主活动污染；无 300s。非冷 anon fixture 的 anon 臂 `anon_drop=0`、`file_drop=16 MiB`，未回收 anon。
+4. **是否出现磁盘 Swap 增长**：初步冷匿名页 anon 臂 immediate `disk_swap_used_delta=0`；30s 对照调整 `disk_swap_used_delta=-1,032,192 B`（负值，受污染）；初步未观察到可归因的磁盘 Swap 增长。正式 3-block/300s 未执行，不能得出长期无增长结论；宿主本身存在背景磁盘 Swap 活动。
+5. **应用重访问性能代价**：初步 verify（64 MiB anon / 32 MiB file fixture）anon 重读 58.2 ms、file 重读 38.9 ms（第二次冷匿名页 run）；第一次 run 为 56.9/34.4 ms；非冷 run 为 46.0/49.8 ms。仅为 fixture 重读延迟，不是真实应用延迟；正式代表性工作负载未执行。
+6. **zram1 是否具备长期使用条件**：否。当前 zram1 为运行时配置、无开机持久化、接近 `mem_limit`（used 约 404 MB / limit 512 MB，扣除 256 MiB reserve 后 room 为负），root 变更脚本不具备生产级幂等/失败处理/设备身份验证；只能作为冻结的实验配置保留，不得扩大或重跑；恢复需 Owner 单独授权且资源充足，禁止资源不足时直接 swapoff。
+7. **是否值得申请扩大实验规模**：否。正式第二阶段未完成，preflight 失败，代表性数据 zram 边际压缩比未测，无 3-block/300s 对照调整净收益；第三阶段门槛未满足，不得申请或自动扩大。
+8. **距离原始 16 GB→8–9 GB 目标还有多远**：基线 13.42 GiB 已用；目标 8–9 GiB 需净收益 4.42–5.42 GiB（8–9 GB 十进制需 5.04–5.97 GiB）。初步局部观测约 23.48 MiB，仅约为 4.42 GiB 的 0.5%；即使全部 anon 都冷且 ZRAM-only 的理论净上限 3.948 GiB 仍低于目标。原始需求未达标，当前没有证据表明目标可达。

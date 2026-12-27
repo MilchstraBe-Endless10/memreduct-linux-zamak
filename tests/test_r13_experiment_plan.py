@@ -246,6 +246,118 @@ class ExperimentPlanTest(unittest.TestCase):
             self.assertEqual(z["used"], 60)
             self.assertEqual(z["disksize"], 1000)
 
+    def test_plan_records_fixture_distribution_and_attempt_limit(self):
+        p = exp.make_plan(seed=1, blocks=1, distribution="mixed",
+                          cold_mode="natural-age", active_fraction=0.5,
+                          fixture_seed=7, max_attempts=1)
+        self.assertEqual(p["fixture"]["distribution"], "mixed")
+        self.assertEqual(p["fixture"]["cold_mode"], "natural-age")
+        self.assertEqual(p["fixture"]["active_fraction"], 0.5)
+        self.assertEqual(p["fixture"]["fixture_seed"], 7)
+        self.assertEqual(p["max_attempts"], 1)
+        self.assertIn("no automatic retry", p["retry_policy"])
+        with self.assertRaises(ValueError):
+            exp.make_plan(distribution="bogus")
+        with self.assertRaises(ValueError):
+            exp.make_plan(cold_mode="bogus")
+        with self.assertRaises(ValueError):
+            exp.make_plan(active_fraction=1.5)
+        with self.assertRaises(ValueError):
+            exp.make_plan(max_attempts=0)
+
+    def _run_loadgen(self, distribution, cold_mode, active_fraction="0.5",
+                     seed="20261228"):
+        with tempfile.TemporaryDirectory() as td:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", r12.LOADGEN, "1", "1", td,
+                 distribution, cold_mode, active_fraction, seed],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True)
+            ready = proc.stdout.readline().strip()
+            proc.stdin.write("VERIFY\n")
+            proc.stdin.flush()
+            verify = proc.stdout.readline().strip()
+            proc.stdin.write("QUIT\n")
+            proc.stdin.flush()
+            proc.wait(timeout=10)
+            err = proc.stderr.read()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+            return ready, verify, proc.returncode, err
+
+    def test_fixture_distributions_are_deterministic_and_verify(self):
+        checksums = {}
+        for dist in ("high", "medium", "low", "mixed"):
+            r1, v1, rc1, err1 = self._run_loadgen(dist, "none")
+            r2, v2, rc2, err2 = self._run_loadgen(dist, "none")
+            self.assertEqual(rc1, 0, err1)
+            self.assertEqual(rc2, 0, err2)
+            self.assertEqual(r1, r2)
+            parts = r1.split()
+            self.assertEqual(parts[0], "READY")
+            self.assertEqual(parts[4], dist)
+            self.assertEqual(parts[5], "none")
+            self.assertEqual(parts[6], "524288")
+            self.assertEqual(parts[7], "524288")
+            self.assertEqual(parts[8], "0")
+            vparts = v1.split()
+            self.assertEqual(vparts[0], "VERIFY")
+            self.assertEqual(vparts[2], "1")
+            self.assertEqual(vparts[4], "1")
+            checksums[dist] = parts[2]
+        self.assertEqual(len(set(checksums.values())), 4)
+
+    def test_fixture_distinguishes_madv_cold_and_natural_age(self):
+        r, v, rc, err = self._run_loadgen("high", "madv-cold", "0.5")
+        self.assertEqual(rc, 0, err)
+        parts = r.split()
+        self.assertEqual(parts[5], "madv-cold")
+        self.assertEqual(parts[6], "524288")
+        self.assertEqual(parts[7], "524288")
+        self.assertEqual(parts[8], "1")
+        self.assertEqual(v.split()[2], "1")
+        self.assertEqual(v.split()[4], "1")
+        r2, v2, rc2, err2 = self._run_loadgen("high", "natural-age", "0.5")
+        self.assertEqual(rc2, 0, err2)
+        parts2 = r2.split()
+        self.assertEqual(parts2[5], "natural-age")
+        self.assertEqual(parts2[8], "0")
+        self.assertEqual(v2.split()[2], "1")
+        self.assertEqual(v2.split()[4], "1")
+
+    def test_cli_plan_includes_fixture_options(self):
+        r = subprocess.run(
+            [sys.executable, str(SCRIPTS / "r13_effect_experiment.py"),
+             "--plan", "--seed", "7", "--blocks", "1",
+             "--distribution", "low", "--cold-mode", "natural-age",
+             "--active-fraction", "0.5", "--fixture-seed", "9",
+             "--max-attempts", "1"],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        plan = json.loads(r.stdout)
+        self.assertEqual(plan["fixture"]["distribution"], "low")
+        self.assertEqual(plan["fixture"]["cold_mode"], "natural-age")
+        self.assertEqual(plan["fixture"]["active_fraction"], 0.5)
+        self.assertEqual(plan["fixture"]["fixture_seed"], 9)
+        self.assertEqual(plan["max_attempts"], 1)
+
+    def test_fixture_analysis_script_runs(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "analysis.json")
+            r = subprocess.run(
+                [sys.executable, str(SCRIPTS / "r15_fixture_analysis.py"),
+                 "--anon-mib", "1", "--file-mib", "1", "--out", out],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(out, encoding="utf-8") as f:
+                d = json.load(f)
+            self.assertEqual(set(d["distributions"]),
+                             {"high", "medium", "low", "mixed"})
+            for v in d["distributions"].values():
+                self.assertEqual(v["verify"].split()[2], "1")
+                self.assertEqual(v["verify"].split()[4], "1")
+
     def test_r12_script_requires_owner_approval(self):
         r = subprocess.run(
             [sys.executable, str(SCRIPTS / "r12_anon_experiment.py")],

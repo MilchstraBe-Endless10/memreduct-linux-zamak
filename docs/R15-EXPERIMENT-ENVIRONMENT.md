@@ -1,7 +1,7 @@
 # R15 独立实验环境资源确认与启动方案
 
 日期：2026-12-27（UTC）
-状态：**CONDITIONAL GO（初步，限定范围；Owner 已批准宿主 root 变更并已新增 zram1；完整 A–E 与 3-block/300s 未完成；`R15-EFFECT-RESULTS.json` 未生成）**
+状态：**CONDITIONAL GO（初步，限定范围；Owner 已批准宿主 root 变更并已新增 zram1；代表性 fixture 已实现；正式第二阶段因 preflight 失败未执行；完整 A–E 与 3-block/300s 未完成；`R15-EFFECT-RESULTS.json` 未生成）**
 
 ## 1. 基线核对
 
@@ -106,3 +106,12 @@
 - 冷匿名页 fixture（`R15_COLD_ANON=1`）：第一次 run control/file invalid、anon valid（`anon_drop=26,578,944 B`、`file_drop=7,127,040 B`）；第二次 run control valid、anon valid、file invalid（`pswpout_rate_ok`），anon 臂 requested/accepted 33,554,432 B，`anon_drop=24,809,472 B`、`file_drop=8,781,824 B`、`zram_orig_delta=25,718,784 B`、`zram_used_delta=192,512 B`、`disk_swap_used_delta=0`、verify ok；详见 `docs/evidence/r15/phase2-cold-anon-preliminary1.json` 与 `phase2-cold-anon-preliminary2.json`。
 - 当前判定：**CONDITIONAL GO（初步，限定范围）**；条件为 root 级高优先级 zram1 + 冷匿名页；完整 3-block/300s、代表性压缩率数据、16 GiB 级代表性工作负载、A–E 因果验证与 per-CPU tracing 未完成；`R15-EFFECT-RESULTS.json` 未生成。
 - 当前宿主：zram1 启用（1 GiB、zstd、priority 200、mem_limit 512 MiB）；现有 zram0/磁盘 Swap 未修改；宿主 PSI some avg10 约 0.01–2.4%，`MemAvailable` 约 2.35 GiB。
+
+
+## 10. 2026-12-28 R15-FINAL 收尾：代表性 fixture 与正式预检失败
+
+- 代表性 fixture 已实现：`scripts/r12_anon_experiment.py` 支持 `high/medium/low/mixed` 数据分布、`none/madv-cold/natural-age` 冷页模式、`active_fraction` 活跃/冷混合工作集、`fixture_seed`；`VERIFY` 保留完整性校验；`scripts/r13_effect_experiment.py` 新增对应 CLI 与 `--max-attempts`（默认 1，不自动重试）。
+- 离线分布分析：`docs/evidence/r15/fixture-distribution-analysis.json`；high/medium/low/mixed 的离线 zstd-3 比值约 3711.8/1.99/1.00/1.99:1，仅作设计检查，不是 zram 边际压缩比。
+- 正式第二阶段 **未执行**：只读 preflight 失败，`docs/evidence/r15/preflight-formal-phase2.json` 记录 `decision=do_not_run`、`reasons=[pswpout_rate_ok, cold_evidence_none, zram_full]`；zram1 `used=397,582,336 B`、`limit=536,870,912 B`、reserve 256 MiB，`room_after_reserve=-129,146,880 B`；未放宽安全门，未运行真实回收实验，`R15-EFFECT-RESULTS.json` 未生成。
+- 当前 zram1：1 GiB、zstd、priority 200、mem_limit 512 MiB；无开机持久化；接近 `mem_limit`，不得扩大；生命周期与恢复方案见 `docs/R15-ZRAM1-LIFECYCLE.md`。
+- 根因状态：`ROOT CAUSE UNCONFIRMED`；见 `docs/R15-ROOT-CAUSE-AUDIT.md`。产品化仅设计，不启用；见 `docs/R15-PRODUCTIZATION-FEASIBILITY.md`。

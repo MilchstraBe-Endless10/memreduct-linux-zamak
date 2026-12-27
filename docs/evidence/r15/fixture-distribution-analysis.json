@@ -1,0 +1,101 @@
+{
+ "generated_utc": "2026-12-27T18:24:43Z",
+ "read_only": true,
+ "note": "offline zstd ratios are a fixture design check, not a zram marginal compression measurement; no reclaim or swap action",
+ "anon_mib": 4,
+ "file_mib": 1,
+ "seed": 20261228,
+ "zstd_level": 3,
+ "distributions": {
+  "high": {
+   "ready": "READY 4194304 bdec193556716722 1d7368ef6f59e0c7 high none 0 4194304 0",
+   "verify": "VERIFY 2.9 1 2.2 1",
+   "dumped": "DUMPED 4194304",
+   "bytes": 4194304,
+   "sha256": "bdec19355671672248f19ccff1c64aa613df63b748bde474446ebc2ab81da54f",
+   "zero_fraction": 0.9997568130493164,
+   "offline_zstd_ratio": 3711.7734513274336,
+   "offline_zstd_bytes": 1130
+  },
+  "medium": {
+   "ready": "READY 4194304 1c6287be0421caf7 1d7368ef6f59e0c7 medium none 0 4194304 0",
+   "verify": "VERIFY 3.7 1 2.2 1",
+   "dumped": "DUMPED 4194304",
+   "bytes": 4194304,
+   "sha256": "1c6287be0421caf73e9dee04c5f485903da20caaef97336154159fb656156a27",
+   "zero_fraction": 0.5019955635070801,
+   "offline_zstd_ratio": 1.9901996650974934,
+   "offline_zstd_bytes": 2107479
+  },
+  "low": {
+   "ready": "READY 4194304 80fb82d751e7ae45 1d7368ef6f59e0c7 low none 0 4194304 0",
+   "verify": "VERIFY 2.6 1 1.3 1",
+   "dumped": "DUMPED 4194304",
+   "bytes": 4194304,
+   "sha256": "80fb82d751e7ae45f97ee1654f67523080a22bdadb2f879fa530089ed957aeac",
+   "zero_fraction": 0.00393223762512207,
+   "offline_zstd_ratio": 0.9999747282692918,
+   "offline_zstd_bytes": 4194410
+  },
+  "mixed": {
+   "ready": "READY 4194304 175aee47fb680fd5 1d7368ef6f59e0c7 mixed none 0 4194304 0",
+   "verify": "VERIFY 2.7 1 1.3 1",
+   "dumped": "DUMPED 4194304",
+   "bytes": 4194304,
+   "sha256": "175aee47fb680fd5a68a921a6898a7201b1bc751beda7d581356d35fd34e5f8a",
+   "zero_fraction": 0.5024008750915527,
+   "offline_zstd_ratio": 1.9920977301515908,
+   "offline_zstd_bytes": 2105471
+  }
+ },
+ "preliminary_compression_analysis": {
+  "evidence": "docs/evidence/r15/phase2-cold-anon-preliminary2.json",
+  "arms": {
+   "anon": {
+    "t0": {
+     "orig": 216989696,
+     "compr": 47795039,
+     "used": 107352064,
+     "same_pages": 127,
+     "huge_pages": 1690,
+     "huge_pages_since": 14157,
+     "pages_compacted": 35999
+    },
+    "immediate": {
+     "orig": 242708480,
+     "compr": 47927203,
+     "used": 107544576,
+     "same_pages": 127,
+     "huge_pages": 1689,
+     "huge_pages_since": 14157,
+     "pages_compacted": 35999
+    },
+    "deltas": {
+     "orig": 25718784,
+     "compr": 132164,
+     "used": 192512,
+     "same_pages": 0,
+     "huge_pages": -1,
+     "huge_pages_since": 0,
+     "pages_compacted": 0
+    },
+    "orig_to_used": 133.59574468085106,
+    "orig_to_compr": 194.59750007566356,
+    "action": {
+     "requested": 33554432,
+     "accepted": 33554432,
+     "anon_drop": 24809472,
+     "file_drop": 8781824,
+     "zram_orig_delta": 25718784,
+     "zram_compr_delta": 132164,
+     "zram_used_delta": 192512,
+     "disk_swap_used_delta": 0,
+     "preflight_zram_delta": 1019904,
+     "preflight_pswpout": 256,
+     "backend_name": "zram",
+     "risk_name": "low"
+    }
+   }
+  }
+ }
+}
