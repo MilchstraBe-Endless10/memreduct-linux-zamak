@@ -184,23 +184,23 @@
 
 ### 1) 当前软件究竟满足了原始需求中的哪些条款？
 
-- **F-01 中文原生 GUI + 真实内存数据**：满足（R11 真机 Hyprland 输入/托盘/设置恢复 VERIFIED；真实 `/proc/meminfo`、ZRAM、PSI 数据）；但 Windows 3.5.2 像素级截图对照 **NOT RUN/BLOCKED**（无 Windows 环境），12 项译文差异仍 `DECISION_REQUIRED`。
+- **F-01 中文原生 GUI + 真实内存数据**：满足（R11 真机 Hyprland 输入/托盘/设置恢复 VERIFIED；真实 `/proc/meminfo`、ZRAM、PSI 数据）；Windows 3.5.2 视觉对照历史已执行（隔离 GitHub Runner 采集截图并生成比较证据），控件几何 184/184 PASS、最大偏差 1.5 px，但整页 1:1 像素一致性 **NOT PASS**（`docs/RELEASE-READY.md`、`docs/UI_FIDELITY_TEST_PLAN.md`）；12 项译文差异仍 `DECISION_REQUIRED`。
 - **F-02 手动回收**：部分满足。M0 全局页缓存回收（`drop_caches=1`）真机 VERIFIED；per-scope file-first 均衡清理真机 VERIFIED（R8-R8 immediate scope inactive_file −147 MB，CI [−278, −16]）；PAGEOUT（M1）真机执行 VERIFIED 但净收益 **FAILED**（保持 opt-in 默认关）；R12 anon 回收执行器真实执行 VERIFIED（受控 fixture，6/6 批，immediate anon −181.38 MiB），但默认关、opt-in、未接入 GUI 一键入口、未在真实用户应用上执行。
 - **F-03 透明恢复影响说明与错误信息**：满足（取消授权/认证失败/错误身份零副作用；结果三段式 + `causal_attribution=none`；R12 停止原因双语文案）。
 - **F-04 可恢复设置与操作历史**：满足（事务写 schema 2、损坏/未来 schema 备份恢复；R11 真机验证）。
 - **F-05 可选自动执行和冷却保护**：工程满足（默认关、冷却/滞回/PSI 守卫、受控 fixture 12 tests）；真实自动执行 **NOT VERIFIED**。
 - **F-06 ZRAM 只读状态**：满足（只读展示；不 swapoff；不修改 ZRAM 配置）。
-- **F-07 Arch 安装/卸载/发布包**：工程满足（production-release 构建、安装器预检查、沙箱安装→回滚→重装 VERIFIED）；真实系统安装/回滚/重装 **NOT RUN**（需 sudo/Owner 批准）；发布已暂停。
+- **F-07 Arch 安装/卸载/发布包**：工程满足（production-release 构建、安装器预检查、沙箱安装→回滚→重装 VERIFIED）；真实系统安装/回滚/重装 **VERIFIED**（R11 §8 第 1–10 项；`docs/R11-INSTALL-PLAN.md` §8、`docs/R11-FINAL-ACCEPTANCE.md` §7.1/§8.4/§8.5）；发布仍暂停。
 - **非功能/约束**：GPL-3.0-or-later + Henry++ 署名、GUI 禁 root、系统写操作白名单、不主动杀进程、不承诺系统速度完全无影响、drop_caches 非日常优化、256/512 MiB/1 GiB 是请求上限不是承诺、精确 app scope 校验、内存差异是观测值不是因果测量、区分页缓存回收与匿名内存压缩——均已满足；低常驻资源未量化（NOT VERIFIED）。
 
 ### 2) 哪些核心要求仍未达到？
 
 - **核心目标“一键真实降低物理内存（16 GB → 约 8–9 GB）”未达到**：production-release 默认一键只做 file-first（只动文件页）；M0 只动页缓存；PAGEOUT 净收益 FAILED；R12 anon 原型默认关、未接入 GUI 一键入口、只在 384 MiB fixture 上验证，未在真实用户应用上执行；16 → 8–9 GB 未在真实工作负载上实现。
 - 真实用户应用上的匿名页回收未验证（数据完整性/延迟/PSI 影响未知）。
-- 真实系统安装/回滚/重装未执行（R11 遗留）。
+- 真实系统安装/回滚/重装已在 R11 完成并 VERIFIED（R11 §8 第 1–10 项）；R12 未重复执行。
 - 真实自动执行未验证（自动规则默认关）。
 - 真实应用协作释放 BLOCKED（无带官方外部接口的应用；不注入/不强制 GC）。
-- Windows 3.5.2 像素级截图对照 NOT RUN/BLOCKED；12 项译文差异 `DECISION_REQUIRED`。
+- Windows 3.5.2 视觉对照历史已执行，但整页 1:1 像素一致性 NOT PASS（几何 184/184 PASS，最大偏差 1.5 px）；12 项译文差异 `DECISION_REQUIRED`。
 - 低常驻资源未量化。
 - R12 anon 未接入 GUI 一键入口/自动规则（`anon_enabled=0` 默认关）。
 
@@ -234,8 +234,8 @@
 ### 8) 是否具备重新申请产品发布审批的条件？
 
 - **不具备。发布保持 PAUSED**（PR #56 保持 Draft，未转 Ready、未合并、未 tag、未 Release、未关闭旧 PR）。
-- 原因：16 → 8–9 GB 未达到；production-release 默认一键只做 file-first；R12 anon 是默认关闭的 opt-in 原型，未接入 GUI 一键入口，未在真实用户应用上验证；真实系统安装/回滚/重装 NOT RUN；真实自动执行 NOT VERIFIED；真实应用协作 BLOCKED；Windows 3.5.2 像素对照 NOT RUN；低常驻资源未量化。
-- 重新申请前需要：真实用户应用上的 anon 回收验证（数据完整性 + 换入延迟 + PSI/refault）；GUI/授权设计（opt-in 入口、默认关、明确影响说明）；真实安装/回滚/重装；对 16 → 8–9 GB 目标的产品决策（基于 §4 容量模型，可能需要调整目标或明确适用条件）；Owner 批准。
+- 原因：16 → 8–9 GB 未达到；production-release 默认一键只做 file-first；R12 anon 是默认关闭的 opt-in 原型，未接入 GUI 一键入口，未在真实用户应用上验证；真实自动执行 NOT VERIFIED；真实应用协作 BLOCKED；Windows 3.5.2 整页 1:1 像素对照 NOT PASS（历史已执行）；低常驻资源未量化。
+- 重新申请前需要：真实用户应用上的 anon 回收验证（数据完整性 + 换入延迟 + PSI/refault）；GUI/授权设计（opt-in 入口、默认关、明确影响说明）；对 16 → 8–9 GB 目标的产品决策（基于 §4 容量模型，可能需要调整目标或明确适用条件）；Owner 批准。
 
 ## 7. 结论
 

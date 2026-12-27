@@ -21,6 +21,12 @@ read), measures the latency and verifies both SHA-256 checksums.
 Honesty rules: kernel self-reclaim is not attributed to the software; the
 net physical estimate is (scope anon drop - zram used growth) and is an
 observation, not a promise; every sample (including adverse ones) is kept.
+
+R13 note: this script is kept for the historical R12 record.  New real
+anonymous-swap experiments require an approved experiment plan and explicit
+Owner approval; pass --owner-approved only after that approval exists.  The
+R13 method (randomized balanced blocks, comparability checks, control-
+adjusted analysis) lives in scripts/r13_effect_experiment.py.
 """
 import argparse
 import hashlib
@@ -326,7 +332,7 @@ def run_arm(arm, args, anon_bin, file_bin):
                      str(args.batch_mib * MIB),
                      str(max(1, budget // (args.batch_mib * MIB))), "200",
                      "1200", "800", "120", str(32 * MIB), "20000",
-                     str(16 * MIB), "50"],
+                     str(16 * MIB), "50", "/proc/swaps"],
                     capture_output=True, text=True, timeout=120)
                 action = {"kind": "anon", "budget": budget,
                           "rc": r.returncode, "stdout": r.stdout.strip(),
@@ -400,7 +406,14 @@ def main():
         "~/.capy/work/r12-fixture"))
     ap.add_argument("--out", default=str(ROOT / "artifacts" / "r12" /
                                          "r12-anon-experiment.json"))
+    ap.add_argument("--owner-approved", action="store_true",
+                    help="required for any real fixture run (R13 gate)")
     args = ap.parse_args()
+    if not args.owner_approved:
+        print("refusing to run: R13 requires an approved experiment plan and "
+              "--owner-approved before any real anonymous-swap experiment",
+              file=sys.stderr)
+        return 2
     os.makedirs(args.workroot, exist_ok=True)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     build_dir = tempfile.mkdtemp(prefix="r12-build-")
@@ -428,4 +441,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
