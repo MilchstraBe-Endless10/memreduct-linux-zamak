@@ -34,7 +34,7 @@ int mr_reclaim_plan(const struct mr_sched_scope *scope,
     memset(out, 0, sizeof *out);
     out->selected_layer = MR_PLAN_LAYER_NONE;
     out->stop = MR_PLAN_STOP_NONE;
-    out->zram_only_claim = 0;
+    out->zram_only_observed = 0;
     struct mr_plan_config local;
     if (!cfg) {
         mr_plan_config_default(&local);
@@ -132,8 +132,8 @@ int mr_reclaim_plan(const struct mr_sched_scope *scope,
             out->anon.stop = MR_PLAN_STOP_NONE;
             snprintf(out->anon.reason, sizeof out->anon.reason,
                      "cold_evidence_and_backend_ok");
-            out->anon.zram_only_claim =
-                swap->zram_only_claim &&
+            out->anon.zram_only_observed =
+                swap->zram_only_observed &&
                 swap->backend_observed == MR_SWAP_BACKEND_ZRAM &&
                 swap->risk == MR_SWAP_RISK_LOW;
         }
@@ -148,12 +148,12 @@ int mr_reclaim_plan(const struct mr_sched_scope *scope,
         out->anon.stop = MR_PLAN_STOP_FILE_FIRST_PREFERRED;
         snprintf(out->anon.reason, sizeof out->anon.reason,
                  "file_first_preferred");
-        out->anon.zram_only_claim = 0;
+        out->anon.zram_only_observed = 0;
     } else if (out->anon.request_budget_bytes > 0) {
         out->selected_layer = MR_PLAN_LAYER_ANON;
         out->stop = MR_PLAN_STOP_NONE;
         snprintf(out->reason, sizeof out->reason, "anon_selected");
-        out->zram_only_claim = out->anon.zram_only_claim;
+        out->zram_only_observed = out->anon.zram_only_observed;
     } else {
         out->selected_layer = MR_PLAN_LAYER_STOP;
         if (out->anon.stop != MR_PLAN_STOP_NONE) {

@@ -147,22 +147,24 @@ struct mr_sched_result {
      * whole-machine net physical gain; backend is what was actually observed. */
     int anon_backend;            /* enum mr_anon_backend */
     int anon_backend_risk;       /* enum mr_anon_backend_risk */
-    int anon_zram_only_claim;    /* 1 only with observed ZRAM + LOW risk */
+    int anon_zram_only_observed;    /* 1 only with observed ZRAM + LOW risk */
     int64_t anon_scope_anon_drop_bytes;
     int64_t anon_mem_available_delta_bytes;
     int64_t anon_zram_used_delta_bytes;
     int64_t anon_disk_swap_used_delta_bytes;
+    int64_t anon_scope_swap_current_delta_bytes;
 };
 
 struct mr_sched_anon_report {
     int64_t anon_stop;
     int backend_observed;
     int backend_risk;
-    int zram_only_claim;
+    int zram_only_observed;
     int64_t scope_anon_drop_bytes;
     int64_t mem_available_delta_bytes;
     int64_t zram_used_delta_bytes;
     int64_t disk_swap_used_delta_bytes;
+    int64_t scope_swap_current_delta_bytes;
 };
 
 /* Cross-round cooldown state. Each scope touched by a successful round is

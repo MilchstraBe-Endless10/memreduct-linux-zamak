@@ -118,6 +118,7 @@ struct mr_anon_config {
     uint32_t batch_pause_ms;      /* pause between batches */
     uint32_t disk_swap_activity_limit_pages_per_s; /* preflight pswpout ceiling */
     uint32_t preflight_window_ms; /* preflight sampling window (default 200) */
+    uint32_t min_preflight_window_ms; /* reject too-short windows (100) */
     uint32_t medium_risk_budget_percent; /* budget kept on MEDIUM risk (50) */
     const char *zram_mm_stat_path; /* NULL -> /sys/block/zram0/mm_stat */
     const char *zram_disksize_path;/* NULL -> /sys/block/zram0/disksize */
@@ -136,6 +137,7 @@ struct mr_anon_preflight {
     int64_t zram_used_delta_bytes;
     int64_t zram_swap_used_delta_bytes;
     int64_t disk_swap_used_delta_bytes;
+    int64_t scope_swap_current_delta_bytes;
     int64_t psi_some_avg10_centi;
     int zram_healthy;
     int backend_observed; /* enum mr_anon_backend */
@@ -176,6 +178,9 @@ struct mr_anon_result {
     int64_t disk_swap_used_before;   /* /proc/swaps disk devices used */
     int64_t disk_swap_used_after;
     int64_t disk_swap_used_delta_bytes;
+    int64_t scope_swap_current_before; /* scope memory.swap.current */
+    int64_t scope_swap_current_after;
+    int64_t scope_swap_current_delta_bytes;
     int64_t mem_available_before;
     int64_t mem_available_after;
     int64_t mem_available_delta_bytes; /* after - before (observation) */
@@ -193,12 +198,14 @@ struct mr_anon_result {
     int64_t preflight_pswpout_pages_per_s;
     int64_t preflight_disk_swap_delta_bytes;
     int64_t preflight_zram_delta_bytes;
+    int64_t preflight_scope_swap_delta_bytes;
     int64_t preflight_window_ms;
     int backend_observed;         /* enum mr_anon_backend */
     int backend_risk;             /* enum mr_anon_backend_risk */
     int zram_receiving;
     int disk_swap_receiving;
-    int zram_only_claim;          /* 1 only with observed ZRAM backend + LOW risk */
+    int scope_swap_observed;      /* scope memory.swap.current grew */
+    int zram_only_observed;       /* observation only; not a causal guarantee */
 };
 
 void mr_anon_config_default(struct mr_anon_config *cfg);

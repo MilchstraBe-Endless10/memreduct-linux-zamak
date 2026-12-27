@@ -179,7 +179,7 @@ static int parse_psi_line(const char *line, int64_t *avg10, int64_t *avg60,
     p = strstr(line, "avg300=");
     if (p) {
         double v300 = strtod(p + 7, &end);
-        if (end != p + 6 && v300 >= 0.0 && v300 <= 100.0 && avg300)
+        if (end != p + 7 && v300 >= 0.0 && v300 <= 100.0 && avg300)
             *avg300 = (int64_t)(v300 * 100.0 + 0.5);
     }
     return 0;
@@ -287,6 +287,11 @@ static int parse_zram(const char *sys_root, struct mr_zram_info *z)
         z->mem_limit_readable = 1;
         if (z->limit_bytes == 0 && v > 0) z->limit_bytes = v;
     }
+    snprintf(path, sizeof path, "%s/block/zram0/queue/rotational", sys_root);
+    if (parse_u64_file(path, &v) == 0) z->rotational = (int)v;
+    snprintf(path, sizeof path, "%s/block/zram0/queue/discard_max_bytes",
+             sys_root);
+    if (parse_u64_file(path, &v) == 0) z->discard_max_bytes = v;
     z->readable = 1;
     return 0;
 }
@@ -349,6 +354,7 @@ void mr_swap_backend_config_default(struct mr_swap_backend_config *cfg)
 {
     if (!cfg) return;
     memset(cfg, 0, sizeof *cfg);
+    cfg->min_window_ms = 100;
     cfg->min_compression_ratio_centi = 120;
     cfg->disk_swap_activity_limit_pages_per_s = 2000;
     cfg->psi_stop_centi = 1200;
@@ -458,7 +464,7 @@ int mr_swap_backend_assess(const struct mr_swap_backend *before,
     }
     int64_t window = after->t_ms - before->t_ms;
     out->window_ms = window;
-    if (window <= 0) {
+    if (window <= 0 || window < (int64_t)cfg->min_window_ms) {
         snprintf(out->reason, sizeof out->reason, "invalid_window");
         return -1;
     }
@@ -490,6 +496,12 @@ int mr_swap_backend_assess(const struct mr_swap_backend *before,
     out->mem_available_delta_bytes =
         (int64_t)after->mem_available_bytes - (int64_t)before->mem_available_bytes;
     out->psi_some_avg10_centi = after->psi_some_avg10_centi;
+    out->cgroup_observed = before->cgroup_readable && after->cgroup_readable;
+    out->cg_swap_current_delta_bytes =
+        out->cgroup_observed
+            ? (int64_t)after->cg_swap_current_bytes -
+                  (int64_t)before->cg_swap_current_bytes
+            : 0;
     out->zram_receiving = out->zram_orig_delta_bytes > 0 ||
                           out->zram_used_delta_bytes > 0 ||
                           out->zram_swap_used_delta_bytes > 0;
@@ -545,7 +557,11 @@ int mr_swap_backend_assess(const struct mr_swap_backend *before,
         out->risk = MR_SWAP_RISK_LOW;
         snprintf(out->reason, sizeof out->reason, "zram_backend_observed");
     }
-    out->zram_only_claim =
+    /* Observation semantics only: ZRAM received new swap and disk swap did
+     * not grow in this window, with healthy zram and LOW risk.  This is not
+     * a causal guarantee that a particular scope's pages went to ZRAM; the
+     * cgroup swap-current delta is reported separately. */
+    out->zram_only_observed =
         out->backend_observed == MR_SWAP_BACKEND_ZRAM &&
         out->zram_receiving && !out->disk_swap_receiving &&
         out->zram_healthy && out->risk == MR_SWAP_RISK_LOW;

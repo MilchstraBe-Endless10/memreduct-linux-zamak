@@ -79,6 +79,8 @@ struct mr_zram_info {
     uint64_t bd_count;
     uint64_t bd_reads;
     uint64_t bd_writes;
+    int rotational;
+    uint64_t discard_max_bytes;
     char comp_algorithm[32];
     char backing_dev[128];
 };
@@ -151,6 +153,7 @@ struct mr_swap_backend {
 };
 
 struct mr_swap_backend_config {
+    uint32_t min_window_ms; /* 100: reject too-short sampling windows */
     uint32_t min_compression_ratio_centi; /* 120 = 1.20:1 */
     uint32_t disk_swap_activity_limit_pages_per_s; /* 2000 */
     uint32_t psi_stop_centi; /* 1200 = 12% some avg10 */
@@ -177,7 +180,9 @@ struct mr_swap_backend_assessment {
     enum mr_swap_backend_observed backend_observed;
     enum mr_swap_risk risk;
     int zram_healthy;
-    int zram_only_claim;
+    int zram_only_observed; /* observation only; not a causal guarantee */
+    int cgroup_observed;
+    int64_t cg_swap_current_delta_bytes;
     int64_t zram_logical_free_bytes;
     int64_t zram_physical_used_bytes;
     int64_t zram_physical_headroom_bytes;
