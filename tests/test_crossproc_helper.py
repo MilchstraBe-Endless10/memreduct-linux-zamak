@@ -479,13 +479,25 @@ class FixtureTreeTest(BuildMixin, unittest.TestCase):
                 reviewed_bytes, reviewed_regions, reviewed_digest = reviewed_summary
         selected_scope_token = fixture_scope_token(self.proc, pid) if scope_token is None else scope_token
         selected_region_digest = reviewed_digest if region_digest is None else region_digest
-        return subprocess.run(
-            [self.test, "reclaim", mode, str(request_id), str(pid), str(start_time),
-             str(selected_uid), str(token), str(selected_scope_token),
-             str(selected_region_digest), str(reviewed_bytes), str(reviewed_regions),
-             str(max_bytes)],
-            capture_output=True, text=True, timeout=10, env=env,
-        )
+        command = [
+            self.test, "reclaim", mode, str(request_id), str(pid), str(start_time),
+            str(selected_uid), str(token), str(selected_scope_token),
+            str(selected_region_digest), str(reviewed_bytes), str(reviewed_regions),
+            str(max_bytes),
+        ]
+        result = None
+        for _ in range(3):
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=10, env=env,
+            )
+            # The helper refuses a target whose pid equals its own. A runner
+            # can hand the helper subprocess the fixture pid (4242), which
+            # would turn the case under test into a target_is_self refusal;
+            # retry with a fresh subprocess pid instead.
+            fields = self.parse(result.stdout)
+            if fields is None or fields.get("reason") != "target_is_self":
+                break
+        return result
 
     def assert_refused(self, result, reason):
         fields = self.parse(result.stdout)
