@@ -94,17 +94,19 @@ struct mr_cold_anon_evidence {
     int candidate_allowed;
 };
 
-/* R14: multi-window capacity model.  All fields are estimates or bounds, not
- * a per-page coldness oracle.  Accounting is deliberately non-additive:
+/* R14/R15: multi-window capacity model.  All fields are estimates or bounds,
+ * not a per-page coldness oracle.  Accounting is deliberately non-additive:
  *   resident_anon_bytes is the latest cgroup anon counter;
- *   active_anon_lower_bound_bytes is the max active_anon across windows
- *     (an LRU-based lower bound, not an exact working set);
+ *   active_anon_max_bytes is the max active_anon across windows; it is an
+ *     LRU statistic, NOT a strict working-set boundary;
  *   cold_candidate_bytes is the conservative min estimated_cold across
- *     windows, and is 0 unless every window is SUFFICIENT;
- *   unclassified_anon_bytes = max(0, resident - active_lower_bound -
+ *     windows, and is 0 unless every window is SUFFICIENT; it is a
+ *     policy-allowed candidate, NOT measured actual cold capacity;
+ *   unclassified_anon_bytes = max(0, resident - active_anon_max -
  *     cold_candidate); it is not claimed as cold;
  *   swapcached_bytes is reported separately and never added to anon;
- *   compression_cost_bytes = cold_candidate / zram_ratio (physical cost);
+ *   compression_cost_bytes = cold_candidate / zram_ratio_orig_to_used
+ *     (physical cost; orig_data_size / mem_used_total);
  *   cold_candidate_net_bytes = cold_candidate * (1 - 1/ratio) (theoretical
  *     net physical freed if the candidate were swapped to zram);
  *   theoretical_gross_ceiling_bytes = latest inactive_anon (upper bound if
@@ -120,7 +122,7 @@ struct mr_cold_anon_capacity {
     enum mr_cold_confidence confidence;
     enum mr_cold_reason reason;
     int64_t resident_anon_bytes;
-    int64_t active_anon_lower_bound_bytes;
+    int64_t active_anon_max_bytes;
     int64_t inactive_anon_latest_bytes;
     int64_t inactive_anon_min_bytes;
     int64_t inactive_anon_max_bytes;
@@ -134,7 +136,7 @@ struct mr_cold_anon_capacity {
     int64_t cold_candidate_net_bytes;
     int64_t theoretical_gross_ceiling_bytes;
     int64_t theoretical_net_ceiling_bytes;
-    double zram_ratio_orig_to_compr;
+    double zram_ratio_orig_to_used;
     int inactive_fraction_min_percent;
     int inactive_fraction_max_percent;
     int64_t refault_pages_per_s_max;
@@ -167,7 +169,7 @@ int mr_cold_anon_sample(const char *cgroup_dir, const char *psi_path,
 int mr_cold_anon_capacity_evaluate(
     const struct mr_cold_anon_evidence *windows, size_t n,
     const struct mr_cold_anon_config *cfg,
-    double zram_ratio_orig_to_compr,
+    double zram_ratio_orig_to_used,
     struct mr_cold_anon_capacity *out);
 
 const char *mr_cold_confidence_name(enum mr_cold_confidence confidence);

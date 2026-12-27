@@ -116,7 +116,7 @@
 - `MemAvailable ≥ 512 MiB`；
 - PSI some avg10 ≤ 10%；
 - `pswpout` 速率 ≤ 2,000 页/s；
-- zram 健康：`compr > 0`、`orig/compr ≥ 1.2`、`failed_reads=0`、`failed_writes=0`；
+- zram 健康：`compr > 0`、`orig/compr ≥ 1.2`、`failed_reads=0`、`failed_writes=0`；物理成本优先记录 `orig/used`，并记录新增页面边际压缩率 `Δorig/Δused`/`Δorig/Δcompr`；
 - 磁盘 swap 增长 ≤ 8 MiB/s；
 - 冷匿名页证据：`inactive_anon/anon ≥ 40%`、refault ≤ 64 页/s、activate ≤ 32 页/s、PSI ≤ 5%、候选 ≥ 16 MiB；只有 `confidence=sufficient` 才允许 anon 候选。
 
@@ -164,6 +164,8 @@ R14 在原有指标上新增：
 - `tests/test_r14_isolated_experiment.py`：隔离预检/拒绝行为、stage 1/2 预算、stage 2 需 `--previous-stage-passed`、新指标与完整性测试。
 - `docs/evidence/r14/isolated-preflight.json`：只读预检证据。
 - `docs/R14-ISOLATED-EXPERIMENT.md`：本文件。
+
+> R15 说明：第一阶段资源范围为 2 vCPU、2–4 GiB RAM、512 MiB–1 GiB ZRAM、1 GiB 磁盘 Swap、独立内核；当前宿主仍 BLOCKED。详见 `docs/R15-EXPERIMENT-ENVIRONMENT.md` 与 `docs/R15-SWAP-CAUSAL-VALIDATION.md`。
 
 ## 5. 结论
 

@@ -1,0 +1,82 @@
+# R15 独立实验环境资源确认与启动方案
+
+日期：2026-12-27（UTC）
+状态：**BLOCKED（未获授权、无可用独立 Linux 实验环境；未启动 VM、未安装环境、未下载大型镜像、未修改宿主配置）**
+
+## 1. 基线核对
+
+| 项目 | 核对结果 |
+|---|---|
+| 仓库 | `MilchstraBe-Endless10/memreduct-linux-zamak` |
+| R14 Draft PR | #59，base `feat/r13-cold-anon`，head `8c81624987a18589a1c28b9332d02a791661bf9c`，Draft / OPEN / MERGEABLE |
+| 远端 HEAD | `origin/feat/r14-zram-path` = `8c81624987a18589a1c28b9332d02a791661bf9c` |
+| 祖先关系 | `948fe2a → e553ce4 → 7f0f919 → 8c81624` 成立（R11 → R12 → R13 → R14） |
+| 其他 PR | #56 / #57 / #58 仍为 OPEN Draft MERGEABLE，head 未变（`948fe2a` / `e553ce4` / `7f0f919`） |
+| R14 CI | 全部通过（PR #59 at `8c81624`；`linux`、`m1-opt-in-candidate`、`xvfb-input-integrity`、`zam-cache-regression`、`Keyboard focus bridge`、`P2C settings window under Xvfb` 均 pass） |
+| 工作树 | R14 worktree clean；R15 新 worktree 基于 `8c81624`，分支 `feat/r15-independent-experiment` |
+| 发布状态 | 继续暂停；未转 Ready、未合并、未 tag、未 Release、未关闭旧 PR、未删除分支 |
+
+## 2. 资源确认结果
+
+### 2.1 可用机器/环境
+
+- `machine.list` 仅返回当前主设备（`kind=device`，`primary=true`，12 CPU，15 GiB RAM，Omarchy/Linux）；没有可用的 cloud、dock、其他已授权 Linux 实验机器。
+- 当前宿主只读预检（`docs/evidence/r15/environment-preflight.json`，`scripts/r14_isolated_experiment.py --preflight`）：
+  - `blocked=true`
+  - `reasons`: `no_qemu_kvm`、`no_libvirt`、`no_accessible_container_runtime`、`no_other_vm_runtime`、`no_existing_vm_image`、`host_mem_available_below_8gib`
+  - `caveats`: `namespaces_share_host_kernel_and_swap`
+  - 宿主内核：`7.2.15-1-omarchy`；CPU 12；`MemTotal=16,578,486,272 B`（15.44 GiB）
+  - `MemAvailable`：R15 基线约 2.02 GiB；fresh preflight 动态约 2.78–3.06 GiB（`3,283,578,880 B`，14:45:59 UTC），仍远低于 8 GiB 门槛
+  - 根盘可用：约 145.8 GB（135.8 GiB）；PSI some avg10 约 0.83%（fresh preflight）
+  - `/dev/kvm` 存在；`qemu-system-x86_64`、`qemu-img`、`virsh`、`virt-install`、`podman`、`incus`、`lxc-start`、`multipass`、`vagrant`、`limactl`、`firecracker`、`cloud-hypervisor` 均不存在
+  - `docker` 二进制和 `/var/run/docker.sock` 存在，但当前用户不可访问（`no_accessible_container_runtime`）
+  - `systemd-nspawn`、`unshare`、`bwrap` 存在，但共享宿主内核和宿主 Swap，**不能**作为独立 Swap 实验环境
+  - 已有 VM 镜像数：0
+
+### 2.2 结论
+
+**当前没有已获授权、资源充足的独立 Linux 实验环境。** 宿主 `MemAvailable` 约 2.02 GiB（基线）至 3.06 GiB（fresh），不得直接启动虚拟机或制造额外内存压力；没有 qemu/libvirt/可访问容器运行时/其他独立内核 VM 运行时，也没有已有 VM 镜像。普通容器/命名空间共享宿主内核与 Swap，不能用于验证 Swap 后端选择或 per-CPU cluster。
+
+**本轮未启动 VM、未安装实验环境、未下载大型镜像、未使用 sudo、未修改宿主 Swap/ZRAM 或内核配置、未执行 swapoff、未执行真实匿名页换出。**
+
+## 3. 第一阶段资源需求（需 Owner 批准）
+
+| 资源 | 需求 |
+|---|---:|
+| vCPU | 2 |
+| RAM | 2–4 GiB |
+| ZRAM | 512 MiB–1 GiB |
+| 磁盘 Swap | 1 GiB |
+| 内核 | 独立内核；版本与配置尽量接近目标系统 `7.2.15-1-omarchy` |
+| 宿主最低 `MemAvailable` | 8 GiB（或 Owner 明确批准的等效资源） |
+| 宿主最低磁盘可用 | 10 GiB |
+| 运行时 | KVM + `qemu-system-x86_64`，或已有独立内核的 VM 运行时；不使用共享宿主内核的普通容器 |
+| 镜像 | 已有 VM 镜像或 Owner 提供的镜像；不下载大型镜像 |
+| 网络 | 实验期间不需要外部网络；默认关闭或仅宿主本地管理 |
+| 权限 | 所有配置变更仅发生在获批准的独立实验 VM 内；宿主配置不变 |
+
+## 4. 启动方案（仅在 Owner 批准后执行）
+
+1. **Owner 批准**：确认独立环境资源（CPU/RAM/磁盘/ZRAM/磁盘 Swap/内核/镜像）与实验预算；记录批准范围。
+2. **准备环境**：使用已有 VM 镜像或 Owner 提供的镜像，创建 2 vCPU、2–4 GiB RAM、512 MiB–1 GiB ZRAM、1 GiB 磁盘 Swap 的独立 Linux VM；不修改宿主 Swap/ZRAM；不下载大型镜像；记录镜像/内核/配置哈希。
+3. **环境核对**：在 VM 内核对内核版本与配置（尽量接近 `7.2.15-1-omarchy`）、zram/swap 设备、cgroup v2、PSI、可用 tracing 机制（若内核支持且获授权）；确认宿主无配置变化。
+4. **第一阶段**：按 `docs/R15-SWAP-CAUSAL-VALIDATION.md` 执行 A–E Swap 后端因果验证；所有配置变更仅在 VM 内；记录证据；不凭全局占用推断函数调用路径。
+5. **第二阶段**：仅在第一阶段安全通过且 Owner 批准后，执行 64 MiB anon / 32 MiB file / 32 MiB budget / 16 MiB batch 的小容量真实回收验证；至少 3 个平衡随机 block；保留失败/无效样本。
+6. **第三阶段**：仅在第二阶段满足扩大容量条件且 Owner 再次批准后，使用独立 16 GiB 级环境和代表性应用工作负载验证；不得自动扩大规模。
+7. **停止/清理**：任一停止条件触发即停止并保留现场；实验结束后销毁/清理 VM，不修改宿主。
+
+## 5. 停止条件
+
+- 宿主 `MemAvailable < 512 MiB` 或 PSI some avg10 > 10%；
+- VM 内 zram `failed_reads`/`failed_writes` > 0 或 zram 不健康；
+- 磁盘 swap 增长 > 8 MiB/s 或出现非预期磁盘后端；
+- 数据完整性校验失败；
+- 任何宿主 Swap/ZRAM/cgroup/内核配置变化；
+- 超出批准的资源预算或 VM 启动失败；
+- 未获 Owner 批准或批准范围不明确。
+
+## 6. 审批状态与交付
+
+- **当前状态：BLOCKED**。等待 Owner 批准独立实验环境资源与第一阶段实验；在批准前不启动 VM、不安装环境、不下载镜像、不执行真实实验。
+- 本轮交付：本文件、`docs/R15-SWAP-CAUSAL-VALIDATION.md`、`docs/R15-TECHNICAL-DECISION.md`、`docs/evidence/r15/environment-preflight.json`、必要代码修正与测试。
+- `R15-EFFECT-RESULTS.json` **未生成**：仅在真实实验完成后生成；当前真实实验 NOT RUN / BLOCKED。

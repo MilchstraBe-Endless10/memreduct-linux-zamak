@@ -1,0 +1,12 @@
+{
+ "generated_utc": "2026-12-27T14:50:00Z",
+ "read_only": true,
+ "build_command": "TMPDIR=<tmp> bash scripts/zam-build.sh .",
+ "artifact": "build/memreduct_zamak-6ca641d986373f8145f8dd4fdb28db8a806df08794d3c93bb1b82bcbd06f8f3e",
+ "sha256": "f2f9e9147ec93f88556ac87606eea0d613329e693018456c2c0dfa43aa9eed8f",
+ "size_bytes": 2481592,
+ "native_fingerprint": "8826dc3b4bc213cb",
+ "verify_project": "PASS: 34 required project and governance files present; GPL and manifest sanity checked",
+ "targeted_tests": "217 tests OK (skipped=2)",
+ "full_test_suite": "1395 tests OK (skipped=6, expected failures=1) in 574.635s"
+}

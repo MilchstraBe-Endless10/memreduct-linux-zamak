@@ -170,6 +170,22 @@ def zram_ratio(snap):
     return float(z.get("orig", 0)) / float(compr)
 
 
+def marginal_ratio(before, after, denominator):
+    """Marginal ratio of newly added zram pages: delta orig / delta denom.
+
+    denominator is "used" (physical cost, orig_data_size/mem_used_total) or
+    "compr" (compression ratio).  Returns None when either delta is not
+    positive; never fabricates a ratio from unchanged counters.
+    """
+    zb = before.get("zram", {})
+    za = after.get("zram", {})
+    od = za.get("orig", 0) - zb.get("orig", 0)
+    dd = za.get(denominator, 0) - zb.get(denominator, 0)
+    if od <= 0 or dd <= 0:
+        return None
+    return float(od) / float(dd)
+
+
 def check_comparability(before, after, cfg=None):
     cfg = merge_cfg(cfg)
     window_ms = max(0.0, (after.get("t", 0) - before.get("t", 0)) * 1000.0)
@@ -502,7 +518,7 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
     record = {"block": block, "arm": arm, "unit": fx["unit"],
               "cgroup": fx["cgroup"], "ready": fx["ready"], "valid": True,
               "invalid_reasons": [], "comparability": None, "action": None,
-              "samples": {}, "verify": None}
+              "samples": {}, "marginal": {}, "verify": None}
     try:
         time.sleep(args.age)
         pre = r12.snapshot(fx["cgroup"])
@@ -566,6 +582,15 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
             while time.time() < target:
                 time.sleep(min(5.0, max(0.2, target - time.time())))
             record["samples"][label] = r12.snapshot(fx["cgroup"])
+        if "t0" in record["samples"]:
+            base = record["samples"]["t0"]
+            for label in ("immediate", "30", "60", "300"):
+                s = record["samples"].get(label)
+                if isinstance(s, dict):
+                    record["marginal"][label] = {
+                        "orig_to_used": marginal_ratio(base, s, "used"),
+                        "orig_to_compr": marginal_ratio(base, s, "compr"),
+                    }
         record["verify"] = r12.verify_fixture(fx)
     finally:
         r12.stop_fixture(fx)

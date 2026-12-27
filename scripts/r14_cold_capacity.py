@@ -4,8 +4,9 @@
 Compiles the production `native/cold_anon.c` module with a tiny JSON harness,
 samples the target cgroup's memory.stat/PSI over N windows, and aggregates the
 windows into the conservative capacity model in `mr_cold_anon_capacity`.
-It also reads the target cgroup's memory.swap.current, the zram ratio, and a
-legal per-process RssAnon sum for cross-checking (never added to cgroup anon).
+It also reads the target cgroup's memory.swap.current, the zram physical
+ratio (orig_data_size / mem_used_total) and compression ratio, and a legal
+per-process RssAnon sum for cross-checking (never added to cgroup anon).
 
 This script only reads /proc, /sys and the caller's cgroup files.  It never
 writes a cgroup file, never changes swap/ZRAM, never starts a fixture and
@@ -58,14 +59,14 @@ static void print_capacity(const struct mr_cold_anon_capacity *c, int rc) {
            "\"sufficient_windows\":%zu,\"all_windows_sufficient\":%d,"
            "\"candidate_allowed\":%d,\"confidence\":%d,"
            "\"confidence_name\":\"%s\",\"reason\":%d,\"reason_name\":\"%s\","
-           "\"resident_anon\":%lld,\"active_lower_bound\":%lld,"
+           "\"resident_anon\":%lld,\"active_anon_max\":%lld,"
            "\"inactive_latest\":%lld,\"inactive_min\":%lld,"
            "\"inactive_max\":%lld,\"swapcached\":%lld,"
            "\"cold_candidate\":%lld,\"cold_candidate_low\":%lld,"
            "\"cold_candidate_high\":%lld,\"unclassified_anon\":%lld,"
            "\"accounting_residual\":%lld,\"compression_cost\":%lld,"
            "\"cold_candidate_net\":%lld,\"theoretical_gross_ceiling\":%lld,"
-           "\"theoretical_net_ceiling\":%lld,\"zram_ratio\":%.4f,"
+           "\"theoretical_net_ceiling\":%lld,\"zram_ratio_orig_to_used\":%.4f,"
            "\"inactive_fraction_min\":%d,\"inactive_fraction_max\":%d,"
            "\"refault_max\":%lld,\"activate_max\":%lld,\"psi_max\":%lld,"
            "\"note\":\"%s\"}\n",
@@ -74,7 +75,7 @@ static void print_capacity(const struct mr_cold_anon_capacity *c, int rc) {
            (int)c->confidence, mr_cold_confidence_name(c->confidence),
            (int)c->reason, mr_cold_reason_name(c->reason),
            (long long)c->resident_anon_bytes,
-           (long long)c->active_anon_lower_bound_bytes,
+           (long long)c->active_anon_max_bytes,
            (long long)c->inactive_anon_latest_bytes,
            (long long)c->inactive_anon_min_bytes,
            (long long)c->inactive_anon_max_bytes,
@@ -88,7 +89,7 @@ static void print_capacity(const struct mr_cold_anon_capacity *c, int rc) {
            (long long)c->cold_candidate_net_bytes,
            (long long)c->theoretical_gross_ceiling_bytes,
            (long long)c->theoretical_net_ceiling_bytes,
-           c->zram_ratio_orig_to_compr,
+           c->zram_ratio_orig_to_used,
            c->inactive_fraction_min_percent,
            c->inactive_fraction_max_percent,
            (long long)c->refault_pages_per_s_max,
@@ -180,17 +181,20 @@ def read_swaps():
     return out
 
 
-def read_zram_ratio(path):
+def read_zram_metrics(path):
     text = read_text(path)
     if text is None:
-        return None, None
+        return None, None, None
     try:
         vals = [int(x) for x in text.split()]
     except ValueError:
-        return None, None
-    if len(vals) < 3 or vals[1] <= 0:
-        return None, None
-    return float(vals[0]) / float(vals[1]), vals[2]
+        return None, None, None
+    if len(vals) < 3:
+        return None, None, None
+    orig, compr, used = vals[0], vals[1], vals[2]
+    ratio_used = (float(orig) / float(used)) if used > 0 else None
+    ratio_compr = (float(orig) / float(compr)) if compr > 0 else None
+    return ratio_used, ratio_compr, used
 
 
 def read_scope_stat(cg):
@@ -289,11 +293,12 @@ def main():
             "window_ms": args.window_ms,
             "psi": args.psi,
             "zram_mm_stat": args.zram_mm_stat,
+            "zram_physical_ratio": "orig_data_size/mem_used_total",
             "note": "no sample taken; no cgroup file written",
         }, indent=1))
         return 0
-    ratio, zram_used = read_zram_ratio(args.zram_mm_stat)
-    ratio_arg = ratio if ratio is not None else 0.0
+    ratio_used, ratio_compr, zram_used = read_zram_metrics(args.zram_mm_stat)
+    ratio_arg = ratio_used if ratio_used is not None else 0.0
     build_dir = tempfile.mkdtemp(prefix="r14-cold-")
     try:
         binary = build_harness(build_dir)
@@ -357,7 +362,8 @@ def main():
             "sum of RssAnon across same-uid processes in the cgroup; shared "
             "anonymous pages may be counted more than once; cross-check only, "
             "never added to cgroup anon"),
-        "zram_ratio_orig_to_compr": ratio,
+        "zram_ratio_orig_to_used": ratio_used,
+        "zram_ratio_orig_to_compr": ratio_compr,
         "zram_physical_used_bytes": zram_used,
         "meminfo": {k: meminfo.get(k) for k in (
             "MemTotal", "MemAvailable", "SwapTotal", "SwapFree",

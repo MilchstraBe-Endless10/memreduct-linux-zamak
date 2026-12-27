@@ -521,6 +521,14 @@ int mr_swap_backend_assess(const struct mr_swap_backend *before,
     out->zram_limit_unlimited = after->zram_limit_unlimited;
     out->zram_ratio_orig_to_compr = after->zram_ratio_orig_to_compr;
     out->zram_ratio_orig_to_used = after->zram_ratio_orig_to_used;
+    if (out->zram_orig_delta_bytes > 0 && out->zram_used_delta_bytes > 0)
+        out->zram_marginal_ratio_orig_to_used =
+            (double)out->zram_orig_delta_bytes /
+            (double)out->zram_used_delta_bytes;
+    if (out->zram_orig_delta_bytes > 0 && out->zram_compr_delta_bytes > 0)
+        out->zram_marginal_ratio_orig_to_compr =
+            (double)out->zram_orig_delta_bytes /
+            (double)out->zram_compr_delta_bytes;
     out->zram_healthy =
         after->zram.readable && after->zram.initstate == 1 &&
         after->zram.failed_reads == 0 && after->zram.failed_writes == 0 &&
