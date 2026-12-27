@@ -220,6 +220,7 @@ EXEC_SOURCES = [
     "auto_rules.c",
     "auto_exec.c",
     "scheduler.c",
+    "anon_reclaim.c",
     "app_coop.c",
     "balance_reclaim.c",
     "balance_policy.c",
