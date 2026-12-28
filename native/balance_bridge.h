@@ -126,6 +126,43 @@ int64_t mr_bal_bridge_product_batches_rejected(void);
 int64_t mr_bal_bridge_product_duration_ms(void);
 int64_t mr_bal_bridge_product_self_cgroup_skipped(void);
 
+/* R19-A attribution surface: execution outcome, scope before/after
+ * observation, host concurrent observation, and per-device ZRAM.  Unknown
+ * values are -1; names never return NULL. */
+int64_t mr_bal_bridge_product_execution_outcome_code(void);
+const char *mr_bal_bridge_product_execution_outcome_name(void);
+int64_t mr_bal_bridge_product_scope_observation_valid(void);
+int64_t mr_bal_bridge_product_scope_file_before_bytes(void);
+int64_t mr_bal_bridge_product_scope_file_after_bytes(void);
+int64_t mr_bal_bridge_product_scope_file_delta_bytes(void);
+int64_t mr_bal_bridge_product_scope_anon_before_bytes(void);
+int64_t mr_bal_bridge_product_scope_anon_after_bytes(void);
+int64_t mr_bal_bridge_product_scope_anon_delta_bytes(void);
+int64_t mr_bal_bridge_product_scope_swap_before_bytes(void);
+int64_t mr_bal_bridge_product_scope_swap_after_bytes(void);
+int64_t mr_bal_bridge_product_scope_swap_delta_bytes(void);
+int64_t mr_bal_bridge_product_scope_refault_file_pages(void);
+int64_t mr_bal_bridge_product_scope_refault_anon_pages(void);
+const char *mr_bal_bridge_product_scope_observation_source(void);
+const char *mr_bal_bridge_product_scope_observation_window(void);
+int64_t mr_bal_bridge_product_host_observation_valid(void);
+int64_t mr_bal_bridge_product_host_mem_free_before(void);
+int64_t mr_bal_bridge_product_host_mem_free_after(void);
+int64_t mr_bal_bridge_product_host_mem_free_delta(void);
+int64_t mr_bal_bridge_product_host_psi_before_centi(void);
+int64_t mr_bal_bridge_product_host_psi_after_centi(void);
+int64_t mr_bal_bridge_product_host_psi_peak_centi(void);
+int64_t mr_bal_bridge_product_host_swap_in_pages(void);
+int64_t mr_bal_bridge_product_host_swap_out_pages(void);
+int64_t mr_bal_bridge_product_host_refault_anon_pages(void);
+int64_t mr_bal_bridge_product_host_refault_file_pages(void);
+const char *mr_bal_bridge_product_host_observation_source(void);
+const char *mr_bal_bridge_product_host_observation_window(void);
+int64_t mr_bal_bridge_product_causal_attribution_possible(void);
+int64_t mr_bal_bridge_product_zram_device_count(void);
+const char *mr_bal_bridge_product_zram_devices_json(void);
+const char *mr_bal_bridge_product_zram_devices_text(void);
+
 /* R18 automatic cleanup: one low-risk quick round through the unified
  * product_clean engine, paced by the GUI tick.  start returns 0 started,
  * -1 failed, -2 busy.  step executes one batch and returns 1 while more

@@ -14,6 +14,10 @@
 
 #include <stdint.h>
 
+#include "result_attribution.h"
+
+#define MR_PC_MAX_ZRAM_DEVICES MR_ZRAM_MAX_DEVICES
+
 enum mr_pc_mode {
     MR_PC_QUICK = 0,
     MR_PC_SMART = 1,
@@ -43,17 +47,6 @@ enum mr_pc_target_kind {
     MR_PC_TARGET_NONE = 0,
     MR_PC_TARGET_USED = 1,
     MR_PC_TARGET_AVAILABLE = 2
-};
-
-enum mr_pc_outcome {
-    MR_PC_OUTCOME_NONE = 0,
-    MR_PC_OUTCOME_TARGET_MET = 1,
-    MR_PC_OUTCOME_PARTIAL_GAIN = 2,
-    MR_PC_OUTCOME_NO_MEASURED_GAIN = 3,
-    MR_PC_OUTCOME_REFUSED = 4,
-    MR_PC_OUTCOME_CANCELLED = 5,
-    MR_PC_OUTCOME_ERROR = 6,
-    MR_PC_OUTCOME_TELEMETRY_MISSING = 7
 };
 
 enum mr_pc_telemetry_bit {
@@ -159,14 +152,19 @@ struct mr_pc_result {
     int zram_unhealthy_devices;
     int64_t self_cgroup_skipped;
     int64_t protected_scopes_skipped;
+    /* Deprecated R17/R18 fields.  R19-A no longer derives a net estimate
+     * from global ZRAM deltas; both stay -1 (unknown) and are never shown
+     * as a software gain. */
     int64_t anon_net_estimate_bytes;
     int64_t total_net_estimate_bytes;
     char stop[64];
     char message[256];
     /* R18 appended fields.  Unknown measurements are -1, never 0. */
     int target_kind;          /* enum mr_pc_target_kind */
-    int outcome;              /* enum mr_pc_outcome */
-    char outcome_name[32];
+    /* R19-A: execution-only outcome (enum mr_ra_exec_outcome).  It never
+     * encodes scope or host deltas and never claims a net gain. */
+    int execution_outcome;
+    char execution_outcome_name[32];
     int telemetry_valid;      /* bitmask of mr_pc_telemetry_bit */
     int64_t mem_used_before;
     int64_t mem_used_after;
@@ -197,6 +195,28 @@ struct mr_pc_result {
     int64_t protected_writing_scopes;
     int64_t protected_unknown_scopes;
     int64_t batches_rejected;
+    /* R19-A appended attribution fields.  Unknown measurements are -1. */
+    int scope_observation_valid;
+    int64_t scope_file_before_bytes;
+    int64_t scope_file_after_bytes;
+    int64_t scope_file_delta_bytes;
+    int64_t scope_anon_before_bytes;
+    int64_t scope_anon_after_bytes;
+    int64_t scope_anon_delta_bytes;
+    int64_t scope_swap_before_bytes;
+    int64_t scope_swap_after_bytes;
+    int64_t scope_swap_delta_bytes;
+    int64_t scope_refault_file_pages;
+    int64_t scope_refault_anon_pages;
+    char scope_observation_source[128];
+    char scope_observation_window[64];
+    int host_observation_valid;
+    int64_t host_mem_free_delta;
+    char host_observation_source[160];
+    char host_observation_window[64];
+    int causal_attribution_possible;
+    int zram_device_count;
+    struct mr_ra_zram_dev_obs zram_devices[MR_PC_MAX_ZRAM_DEVICES];
 };
 
 void mr_pc_config_default(struct mr_pc_config *cfg);
@@ -228,6 +248,7 @@ const struct mr_pc_result *mr_pc_last(void);
 
 /* Human-readable stop name for the current/last result. */
 const char *mr_pc_stop_name(const struct mr_pc_result *r);
+/* R19-A: execution-only outcome name (kept under the old symbol for callers). */
 const char *mr_pc_outcome_name(const struct mr_pc_result *r);
 const char *mr_pc_target_kind_name(int kind);
 

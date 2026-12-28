@@ -453,6 +453,139 @@ class TestResultPageFourNumbers(unittest.TestCase):
         self.assertNotIn("released", result_code.lower())
 
 
+class TestR19ResultAttributionUi(unittest.TestCase):
+    """R19-A: execution / scope / host observations stay separate in the UI."""
+
+    def setUp(self):
+        self.main = MAIN_ZM.read_text()
+        self.smart = SMART_ZM.read_text()
+
+    def test_schema2_telemetry_separates_execution_scope_host_and_zram(self):
+        for key in (
+            "schema", "deprecated_fields", "execution_outcome_name",
+            "execution_outcome_code", "scope_observation_valid",
+            "scope_file_delta_bytes", "scope_anon_delta_bytes",
+            "scope_swap_delta_bytes", "scope_refault_file_pages",
+            "scope_observation_source", "scope_observation_window",
+            "host_observation_valid", "host_mem_available_delta",
+            "host_mem_free_delta", "host_swap_cached_delta",
+            "host_psi_before_centi", "host_pswpin_pages",
+            "host_pswpout_pages", "host_refault_anon_pages",
+            "host_refault_file_pages", "host_settled_30s_delta",
+            "host_settled_60s_delta", "host_settled_300s_delta",
+            "host_observation_source", "host_observation_window",
+            "causal_attribution_possible", "zram_device_count",
+            "zram_devices",
+        ):
+            self.assertIn(key, self.smart)
+        writer = self.smart.split("pub fn telemetry_json(")[1].split("fn json_num(")[0]
+        self.assertIn('\\"schema\\":2', writer)
+        self.assertIn('\\"deprecated_fields\\"', writer)
+        self.assertIn('\\"anon_net_estimate_bytes\\":-1', writer)
+        self.assertIn('\\"total_net_estimate_bytes\\":-1', writer)
+        self.assertNotIn('\\"outcome_name\\":', writer)
+        self.assertIn("test_r19_telemetry_schema2_round_trip", self.smart)
+        self.assertIn("test_r19_schema1_legacy_outcome_is_preserved", self.smart)
+
+    def test_main_result_card_keeps_r18_layout_and_removes_net_estimate(self):
+        summary = self.main.split("fn draw_result_summary(")[1].split("fn draw_detail_block(")[0]
+        for phrase in (
+            "Host used before cleanup", "Target memory usage",
+            "Target gap reduction (observed)", "Still short of target",
+            "Scope file pages change", "Scope anon pages change",
+            "Batches executed", "Stop reason:",
+        ):
+            self.assertIn(phrase, summary)
+        for banned in ("net estimate", "净收益", "净释放", "File pages reduced",
+                       "Anonymous pages reduced"):
+            self.assertNotIn(banned, summary)
+        self.assertIn("Host observation; natural fluctuation and background load not excluded", summary)
+        self.assertIn("整机观测值，尚未排除自然波动与背景负载", summary)
+
+    def test_main_details_group_execution_scope_host_zram_and_validity(self):
+        details = self.main.split("fn draw_result_details(")[1].split("fn smart_draw_result_panel(")[0]
+        for phrase in (
+            "Execution facts", "Scope observation", "Host observation",
+            "ZRAM devices (host observation)", "Data validity",
+            "Causal attribution: ", "not possible", "Host settled MemAvailable: immediate",
+            "+30s", "+60s", "+300s", "ZRAM per-device",
+            "执行事实", "目标范围观测", "整机观测", "数据有效性",
+        ):
+            self.assertIn(phrase, details)
+        for banned in ("net estimate", "净收益", "净释放", "ZRAM physical cost",
+                       "partial_gain", "net_observed"):
+            self.assertNotIn(banned, details)
+        self.assertIn("smart_zram_devices_text", details)
+        self.assertIn("ZRAM per-device: ", details)
+        self.assertIn("result_observation(s.smart_done30, s.smart_settled30, s.zh)", details)
+        self.assertIn("result_observation(s.smart_done60, s.smart_settled60, s.zh)", details)
+        self.assertIn("result_observation(s.smart_done300, s.smart_settled300, s.zh)", details)
+
+    def test_main_wires_r19_bridge_getters_and_fields(self):
+        for getter in (
+            "mr_bal_bridge_product_execution_outcome_code()",
+            "mr_bal_bridge_product_execution_outcome_name()",
+            "mr_bal_bridge_product_scope_observation_valid()",
+            "mr_bal_bridge_product_scope_file_delta_bytes()",
+            "mr_bal_bridge_product_scope_anon_delta_bytes()",
+            "mr_bal_bridge_product_scope_swap_delta_bytes()",
+            "mr_bal_bridge_product_host_observation_valid()",
+            "mr_bal_bridge_product_host_mem_free_delta()",
+            "mr_bal_bridge_product_host_psi_before_centi()",
+            "mr_bal_bridge_product_host_swap_in_pages()",
+            "mr_bal_bridge_product_host_swap_out_pages()",
+            "mr_bal_bridge_product_causal_attribution_possible()",
+            "mr_bal_bridge_product_zram_device_count()",
+            "mr_bal_bridge_product_zram_devices_json()",
+            "mr_bal_bridge_product_zram_devices_text()",
+        ):
+            self.assertIn(getter, self.main)
+        populate = self.main.split("fn populate_smart_result(")[1].split("fn smart_finish_run(")[0]
+        auto = self.main.split("fn populate_auto_smart_result(")[1].split("fn open_auto_result(")[0]
+        for block in (populate, auto):
+            self.assertIn("mr_bal_bridge_product_scope_observation_valid()", block)
+            self.assertIn("mr_bal_bridge_product_host_observation_valid()", block)
+            self.assertIn("mr_bal_bridge_product_zram_devices_text()", block)
+            self.assertIn("mr_bal_bridge_product_causal_attribution_possible()", block)
+
+    def test_main_telemetry_writes_deprecated_net_fields_as_minus_one(self):
+        write = self.main.split("fn smart_write_telemetry(")[1].split("fn smart_fit(")[0]
+        self.assertIn("r.anon_net_estimate_bytes = -1", write)
+        self.assertIn("r.total_net_estimate_bytes = -1", write)
+        self.assertIn("r.execution_outcome_name = s.smart_execution_outcome", write)
+        self.assertIn("r.execution_outcome_code = s.smart_execution_outcome_code", write)
+        self.assertIn("r.scope_observation_valid = s.smart_scope_observation_valid", write)
+        self.assertIn("r.host_observation_valid = s.smart_host_observation_valid", write)
+        self.assertIn("r.causal_attribution_possible = s.smart_causal_attribution_possible", write)
+        self.assertIn("r.zram_device_count = s.smart_zram_device_count", write)
+        self.assertIn("r.zram_devices_json = s.smart_zram_devices_json", write)
+        self.assertNotIn("r.outcome_name", write)
+
+    def test_result_status_and_details_use_execution_outcome_text(self):
+        status = self.main.split("fn result_status_phrase(")[1].split("fn result_stop_box_text(")[0]
+        self.assertIn("execution_outcome_text", status)
+        details = self.main.split("fn draw_result_details(")[1].split("fn smart_draw_result_panel(")[0]
+        self.assertIn("execution_outcome_text", details)
+        self.assertIn("Execution facts", details)
+
+    def test_no_net_gain_wording_in_result_ui(self):
+        for banned in ("net estimate", "净收益", "净释放", "partial_gain", "net_observed",
+                       "Steady gain", "稳态净增", "Transient peak", "瞬时峰值"):
+            self.assertNotIn(banned, self.main)
+        writer = self.smart.split("pub fn telemetry_json(")[1].split("fn json_num(")[0]
+        self.assertNotIn("partial_gain", writer)
+        self.assertNotIn('\\"outcome_name\\":', writer)
+        self.assertIn('\\"deprecated_fields\\"', writer)
+
+    def test_declined_result_is_execution_refused_not_net_gain(self):
+        decline = self.main.split("fn smart_decline(")[1].split("fn smart_execute_start(")[0]
+        self.assertIn('s.smart_execution_outcome = "refused"', decline)
+        self.assertIn("s.smart_execution_outcome_code = 1", decline)
+        self.assertIn("s.smart_scope_observation_valid = 0", decline)
+        self.assertIn("s.smart_host_observation_valid = 0", decline)
+        self.assertNotIn("net", decline.lower().replace("never", ""))
+
+
 class TestProductionResponsiveness(unittest.TestCase):
     """R8: the GUI stays responsive; cancel reaches the helper."""
 

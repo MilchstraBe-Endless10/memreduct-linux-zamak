@@ -1,0 +1,410 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * R19-A result attribution helpers.
+ *
+ * The product result has three independent layers:
+ *   - execution outcome: what the request/round actually did;
+ *   - scope observation: before/after changes of the targeted cgroup scopes;
+ *   - host observation: concurrent whole-machine and per-ZRAM readings.
+ *
+ * Scope and host observations are observations, not causal claims.  Without
+ * a paired control, natural drift and unrelated workloads cannot be attributed
+ * to this round.  Unknown measurements stay -1; they never become zero.
+ *
+ * Header-only so standalone C harnesses and the product build share the exact
+ * same classification and formatting code without another link dependency.
+ */
+#ifndef MEMREDUCT_RESULT_ATTRIBUTION_H
+#define MEMREDUCT_RESULT_ATTRIBUTION_H
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "zram_stats.h"
+
+enum mr_ra_exec_outcome {
+    MR_RA_EXEC_NONE = 0,
+    MR_RA_EXEC_REFUSED = 1,
+    MR_RA_EXEC_TELEMETRY_MISSING = 2,
+    MR_RA_EXEC_CANCELLED = 3,
+    MR_RA_EXEC_ERROR = 4,
+    MR_RA_EXEC_NO_REQUEST = 5,
+    MR_RA_EXEC_NOT_ACCEPTED = 6,
+    MR_RA_EXEC_PARTIAL = 7,
+    MR_RA_EXEC_ACCEPTED = 8
+};
+
+struct mr_ra_exec_facts {
+    int cancelled;
+    int refused;
+    int error;
+    int telemetry_missing;
+    uint64_t requested_bytes;
+    uint64_t accepted_bytes;
+    uint64_t batches;
+    uint64_t batches_rejected;
+    uint64_t partial_observed_bytes;
+};
+
+static inline const char *mr_ra_exec_outcome_name(int outcome)
+{
+    switch (outcome) {
+    case MR_RA_EXEC_REFUSED: return "refused";
+    case MR_RA_EXEC_TELEMETRY_MISSING: return "telemetry_missing";
+    case MR_RA_EXEC_CANCELLED: return "cancelled";
+    case MR_RA_EXEC_ERROR: return "error";
+    case MR_RA_EXEC_NO_REQUEST: return "no_request";
+    case MR_RA_EXEC_NOT_ACCEPTED: return "not_accepted";
+    case MR_RA_EXEC_PARTIAL: return "partial";
+    case MR_RA_EXEC_ACCEPTED: return "accepted";
+    default: return "none";
+    }
+}
+
+/* Execution outcome only.  Scope and host deltas are deliberately absent:
+ * they cannot turn a round into a "net gain" or "partial gain" execution
+ * result.  A partial request is an execution fact (accepted < requested,
+ * rejected batches, or partial observation on a rejected batch). */
+static inline int mr_ra_classify_execution(const struct mr_ra_exec_facts *f)
+{
+    if (f == NULL) return MR_RA_EXEC_NONE;
+    if (f->cancelled) return MR_RA_EXEC_CANCELLED;
+    if (f->error) return MR_RA_EXEC_ERROR;
+    if (f->telemetry_missing) return MR_RA_EXEC_TELEMETRY_MISSING;
+    if (f->refused) return MR_RA_EXEC_REFUSED;
+    if (f->batches == 0 || f->requested_bytes == 0) return MR_RA_EXEC_NO_REQUEST;
+    if (f->accepted_bytes == 0) return MR_RA_EXEC_NOT_ACCEPTED;
+    if (f->accepted_bytes < f->requested_bytes ||
+        f->batches_rejected > 0 || f->partial_observed_bytes > 0)
+        return MR_RA_EXEC_PARTIAL;
+    return MR_RA_EXEC_ACCEPTED;
+}
+
+/* A delta is known only when both endpoints are known.  Unknown stays -1. */
+static inline int mr_ra_delta_known(int64_t before, int64_t after, int64_t *delta)
+{
+    if (delta != NULL) *delta = -1;
+    if (before < 0 || after < 0) return 0;
+    if (delta != NULL) *delta = after - before;
+    return 1;
+}
+
+static inline int mr_ra_scope_observed_change(int valid, int64_t file_delta,
+                                              int64_t anon_delta,
+                                              int64_t swap_delta)
+{
+    if (!valid) return 0;
+    if (file_delta != -1 && file_delta != 0) return 1;
+    if (anon_delta != -1 && anon_delta != 0) return 1;
+    if (swap_delta != -1 && swap_delta != 0) return 1;
+    return 0;
+}
+
+static inline int mr_ra_host_observed_change(int valid, int64_t mem_available_delta,
+                                             int64_t swap_cached_delta)
+{
+    if (!valid) return 0;
+    if (mem_available_delta != -1 && mem_available_delta != 0) return 1;
+    if (swap_cached_delta != -1 && swap_cached_delta != 0) return 1;
+    return 0;
+}
+
+/* No paired control exists in the product path, so no causal attribution is
+ * possible.  Kept as a function so callers/tests cannot accidentally turn a
+ * concurrent observation into a software net-gain claim. */
+static inline int mr_ra_causal_attribution_possible(void)
+{
+    return 0;
+}
+
+struct mr_ra_zram_dev_obs {
+    char name[MR_ZRAM_NAME_MAX];
+    int readable;
+    int healthy;
+    int degraded;
+    int in_swaps;
+    int priority;
+    int64_t disksize;
+    int64_t limit;
+    int64_t used_before;
+    int64_t used_after;
+    int64_t used_delta;
+    int64_t orig_before;
+    int64_t orig_after;
+    int64_t orig_delta;
+    int64_t compr_before;
+    int64_t compr_after;
+    int64_t compr_delta;
+    int64_t failed_reads_before;
+    int64_t failed_reads_after;
+    int64_t failed_reads_delta;
+    int64_t failed_writes_before;
+    int64_t failed_writes_after;
+    int64_t failed_writes_delta;
+    int64_t swap_used_before_kb;
+    int64_t swap_used_after_kb;
+    int64_t swap_used_delta_kb;
+    int64_t ratio_centi;
+    char algorithm[32];
+};
+
+static inline void mr_ra_zram_dev_obs_init(struct mr_ra_zram_dev_obs *o)
+{
+    if (o == NULL) return;
+    memset(o, 0, sizeof *o);
+    o->priority = -1;
+    o->disksize = -1;
+    o->limit = -1;
+    o->used_before = o->used_after = o->used_delta = -1;
+    o->orig_before = o->orig_after = o->orig_delta = -1;
+    o->compr_before = o->compr_after = o->compr_delta = -1;
+    o->failed_reads_before = o->failed_reads_after = o->failed_reads_delta = -1;
+    o->failed_writes_before = o->failed_writes_after = o->failed_writes_delta = -1;
+    o->swap_used_before_kb = o->swap_used_after_kb = o->swap_used_delta_kb = -1;
+    o->ratio_centi = -1;
+}
+
+static inline void mr_ra_copy_str(char *dst, size_t cap, const char *src)
+{
+    if (dst == NULL || cap == 0) return;
+    if (src == NULL) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* Per-device before/after/delta.  A missing or unreadable side leaves its
+ * fields and every delta at -1; nothing is summed across devices here. */
+static inline int mr_ra_zram_device_delta(const struct mr_zram_dev *before,
+                                          const struct mr_zram_dev *after,
+                                          struct mr_ra_zram_dev_obs *out)
+{
+    if (out == NULL) return 0;
+    mr_ra_zram_dev_obs_init(out);
+    if (before == NULL && after == NULL) return 0;
+    const struct mr_zram_dev *src_after =
+        (after != NULL && after->readable) ? after : NULL;
+    const struct mr_zram_dev *src_before =
+        (before != NULL && before->readable) ? before : NULL;
+    const struct mr_zram_dev *src = src_after != NULL ? src_after : src_before;
+    if (src != NULL) {
+        mr_ra_copy_str(out->name, sizeof out->name, src->name);
+        out->healthy = src->healthy;
+        out->degraded = src->degraded;
+        out->in_swaps = src->in_swaps;
+        out->priority = src->in_swaps ? src->priority : -1;
+        out->disksize = src->disksize;
+        out->limit = src->limit;
+        out->ratio_centi = src->ratio_centi > 0 ? src->ratio_centi : -1;
+        mr_ra_copy_str(out->algorithm, sizeof out->algorithm, src->algorithm);
+    } else if (after != NULL) {
+        mr_ra_copy_str(out->name, sizeof out->name, after->name);
+    } else if (before != NULL) {
+        mr_ra_copy_str(out->name, sizeof out->name, before->name);
+    }
+    out->readable = src_after != NULL ? 1 : 0;
+    if (src_before != NULL) {
+        out->used_before = src_before->used;
+        out->orig_before = src_before->orig;
+        out->compr_before = src_before->compr;
+        out->failed_reads_before = src_before->failed_reads;
+        out->failed_writes_before = src_before->failed_writes;
+        out->swap_used_before_kb = src_before->swap_used_kb;
+    }
+    if (src_after != NULL) {
+        out->used_after = src_after->used;
+        out->orig_after = src_after->orig;
+        out->compr_after = src_after->compr;
+        out->failed_reads_after = src_after->failed_reads;
+        out->failed_writes_after = src_after->failed_writes;
+        out->swap_used_after_kb = src_after->swap_used_kb;
+    }
+    if (src_before != NULL && src_after != NULL) {
+        (void)mr_ra_delta_known(src_before->used, src_after->used, &out->used_delta);
+        (void)mr_ra_delta_known(src_before->orig, src_after->orig, &out->orig_delta);
+        (void)mr_ra_delta_known(src_before->compr, src_after->compr, &out->compr_delta);
+        (void)mr_ra_delta_known(src_before->failed_reads, src_after->failed_reads,
+                                &out->failed_reads_delta);
+        (void)mr_ra_delta_known(src_before->failed_writes, src_after->failed_writes,
+                                &out->failed_writes_delta);
+        (void)mr_ra_delta_known(src_before->swap_used_kb, src_after->swap_used_kb,
+                                &out->swap_used_delta_kb);
+    }
+    return out->readable;
+}
+
+static inline void mr_ra_append(char *buf, size_t cap, size_t *len,
+                                const char *text)
+{
+    if (buf == NULL || cap == 0 || len == NULL || text == NULL) return;
+    if (*len >= cap) return;
+    size_t n = strlen(text);
+    if (n > cap - 1 - *len) n = cap - 1 - *len;
+    memcpy(buf + *len, text, n);
+    *len += n;
+    buf[*len] = '\0';
+}
+
+static inline void mr_ra_appendf(char *buf, size_t cap, size_t *len,
+                                 const char *fmt, ...)
+{
+    if (buf == NULL || cap == 0 || len == NULL || fmt == NULL) return;
+    if (*len >= cap) return;
+    char tmp[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    mr_ra_append(buf, cap, len, tmp);
+}
+
+static inline void mr_ra_json_escape(const char *src, char *dst, size_t cap)
+{
+    if (dst == NULL || cap == 0) return;
+    size_t out = 0;
+    if (src != NULL) {
+        for (const char *p = src; *p != '\0' && out + 1 < cap; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '"' || c == '\\') {
+                if (out + 2 >= cap) break;
+                dst[out++] = '\\';
+                dst[out++] = (char)c;
+            } else if (c < 0x20) {
+                if (out + 6 >= cap) break;
+                int n = snprintf(dst + out, cap - out, "\\u%04x", c);
+                if (n < 0) break;
+                out += (size_t)n;
+            } else {
+                dst[out++] = (char)c;
+            }
+        }
+    }
+    dst[out] = '\0';
+}
+
+static inline void mr_ra_mib_text(int64_t bytes, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return;
+    if (bytes < 0) { mr_ra_copy_str(buf, cap, "unknown"); return; }
+    if (bytes >= 1073741824LL)
+        snprintf(buf, cap, "%.1f GiB", (double)bytes / 1073741824.0);
+    else
+        snprintf(buf, cap, "%.1f MiB", (double)bytes / 1048576.0);
+}
+
+static inline void mr_ra_delta_text(int64_t bytes, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return;
+    if (bytes == -1) { mr_ra_copy_str(buf, cap, "unknown"); return; }
+    if (bytes < 0) {
+        int64_t mag = -bytes;
+        if (mag >= 1073741824LL)
+            snprintf(buf, cap, "-%.1f GiB", (double)mag / 1073741824.0);
+        else
+            snprintf(buf, cap, "-%.1f MiB", (double)mag / 1048576.0);
+        return;
+    }
+    if (bytes >= 1073741824LL)
+        snprintf(buf, cap, "+%.1f GiB", (double)bytes / 1073741824.0);
+    else
+        snprintf(buf, cap, "+%.1f MiB", (double)bytes / 1048576.0);
+}
+
+static inline int mr_ra_zram_devices_json(const struct mr_ra_zram_dev_obs *devs,
+                                          int count, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return -1;
+    buf[0] = '\0';
+    size_t len = 0;
+    mr_ra_append(buf, cap, &len, "[");
+    if (devs != NULL) {
+        for (int i = 0; i < count; i++) {
+            const struct mr_ra_zram_dev_obs *d = &devs[i];
+            char name[128], alg[128];
+            mr_ra_json_escape(d->name, name, sizeof name);
+            mr_ra_json_escape(d->algorithm, alg, sizeof alg);
+            if (i > 0) mr_ra_append(buf, cap, &len, ",");
+            mr_ra_append(buf, cap, &len, "{");
+            mr_ra_appendf(buf, cap, &len, "\"name\":\"%s\",", name);
+            mr_ra_appendf(buf, cap, &len,
+                          "\"readable\":%d,\"healthy\":%d,\"degraded\":%d,"
+                          "\"in_swaps\":%d,\"priority\":%d,",
+                          d->readable, d->healthy, d->degraded, d->in_swaps,
+                          d->priority);
+            mr_ra_appendf(buf, cap, &len,
+                          "\"disksize\":%" PRId64 ",\"limit\":%" PRId64 ","
+                          "\"used_before\":%" PRId64 ",\"used_after\":%" PRId64
+                          ",\"used_delta\":%" PRId64 ",",
+                          d->disksize, d->limit, d->used_before, d->used_after,
+                          d->used_delta);
+            mr_ra_appendf(buf, cap, &len,
+                          "\"orig_before\":%" PRId64 ",\"orig_after\":%" PRId64
+                          ",\"orig_delta\":%" PRId64 ","
+                          "\"compr_before\":%" PRId64 ",\"compr_after\":%" PRId64
+                          ",\"compr_delta\":%" PRId64 ",",
+                          d->orig_before, d->orig_after, d->orig_delta,
+                          d->compr_before, d->compr_after, d->compr_delta);
+            mr_ra_appendf(buf, cap, &len,
+                          "\"failed_reads_before\":%" PRId64
+                          ",\"failed_reads_after\":%" PRId64
+                          ",\"failed_reads_delta\":%" PRId64 ","
+                          "\"failed_writes_before\":%" PRId64
+                          ",\"failed_writes_after\":%" PRId64
+                          ",\"failed_writes_delta\":%" PRId64 ",",
+                          d->failed_reads_before, d->failed_reads_after,
+                          d->failed_reads_delta, d->failed_writes_before,
+                          d->failed_writes_after, d->failed_writes_delta);
+            mr_ra_appendf(buf, cap, &len,
+                          "\"swap_used_before_kb\":%" PRId64
+                          ",\"swap_used_after_kb\":%" PRId64
+                          ",\"swap_used_delta_kb\":%" PRId64 ","
+                          "\"ratio_centi\":%" PRId64 ",\"algorithm\":\"%s\"}",
+                          d->swap_used_before_kb, d->swap_used_after_kb,
+                          d->swap_used_delta_kb, d->ratio_centi, alg);
+        }
+    }
+    mr_ra_append(buf, cap, &len, "]");
+    return 0;
+}
+
+static inline int mr_ra_zram_devices_text(const struct mr_ra_zram_dev_obs *devs,
+                                          int count, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return -1;
+    buf[0] = '\0';
+    size_t len = 0;
+    if (devs == NULL || count <= 0) {
+        mr_ra_append(buf, cap, &len, "none");
+        return 0;
+    }
+    for (int i = 0; i < count; i++) {
+        const struct mr_ra_zram_dev_obs *d = &devs[i];
+        if (i > 0) mr_ra_append(buf, cap, &len, "; ");
+        if (!d->readable) {
+            mr_ra_appendf(buf, cap, &len, "%s unreadable", d->name);
+            continue;
+        }
+        char before[32], after[32], delta[32], ratio[32];
+        mr_ra_mib_text(d->used_before, before, sizeof before);
+        mr_ra_mib_text(d->used_after, after, sizeof after);
+        mr_ra_delta_text(d->used_delta, delta, sizeof delta);
+        if (d->ratio_centi > 0)
+            snprintf(ratio, sizeof ratio, "%.1f:1", (double)d->ratio_centi / 100.0);
+        else
+            mr_ra_copy_str(ratio, sizeof ratio, "unknown");
+        const char *health = d->healthy ? "healthy" : (d->degraded ? "degraded" : "unhealthy");
+        mr_ra_appendf(buf, cap, &len, "%s used %s -> %s (%s) ratio %s %s",
+                      d->name, before, after, delta, ratio, health);
+        if (d->failed_writes_delta > 0)
+            mr_ra_appendf(buf, cap, &len, " failed_writes +%" PRId64,
+                          d->failed_writes_delta);
+    }
+    return 0;
+}
+
+#endif /* MEMREDUCT_RESULT_ATTRIBUTION_H */

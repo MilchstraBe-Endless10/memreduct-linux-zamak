@@ -147,8 +147,6 @@ extern fn mr_bal_bridge_product_observed_anon_bytes() -> i64
 extern fn mr_bal_bridge_product_accepted_bytes() -> i64
 extern fn mr_bal_bridge_product_zram_used_delta_bytes() -> i64
 extern fn mr_bal_bridge_product_zram_compr_delta_bytes() -> i64
-extern fn mr_bal_bridge_product_anon_net_estimate_bytes() -> i64
-extern fn mr_bal_bridge_product_total_net_estimate_bytes() -> i64
 extern fn mr_bal_bridge_product_zram_healthy_devices() -> i64
 extern fn mr_bal_bridge_product_zram_unhealthy_devices() -> i64
 extern fn mr_bal_bridge_product_mem_available_delta_bytes() -> i64
@@ -165,7 +163,6 @@ extern fn mr_bal_bridge_product_target_kind() -> i64
 extern fn mr_bal_bridge_product_target_bytes() -> i64
 extern fn mr_bal_bridge_product_target_met() -> i64
 extern fn mr_bal_bridge_product_outcome_code() -> i64
-extern fn mr_bal_bridge_product_outcome_name() -> string
 extern fn mr_bal_bridge_product_telemetry_valid() -> i64
 extern fn mr_bal_bridge_product_requested_bytes() -> i64
 extern fn mr_bal_bridge_product_partial_observed_bytes() -> i64
@@ -203,6 +200,40 @@ extern fn mr_bal_bridge_product_protected_unknown_scopes() -> i64
 extern fn mr_bal_bridge_product_batches_rejected() -> i64
 extern fn mr_bal_bridge_product_duration_ms() -> i64
 extern fn mr_bal_bridge_product_self_cgroup_skipped() -> i64
+# R19-A attribution surface: execution / scope / host / per-device ZRAM.
+extern fn mr_bal_bridge_product_execution_outcome_code() -> i64
+extern fn mr_bal_bridge_product_execution_outcome_name() -> string
+extern fn mr_bal_bridge_product_scope_observation_valid() -> i64
+extern fn mr_bal_bridge_product_scope_file_before_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_file_after_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_file_delta_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_anon_before_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_anon_after_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_anon_delta_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_swap_before_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_swap_after_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_swap_delta_bytes() -> i64
+extern fn mr_bal_bridge_product_scope_refault_file_pages() -> i64
+extern fn mr_bal_bridge_product_scope_refault_anon_pages() -> i64
+extern fn mr_bal_bridge_product_scope_observation_source() -> string
+extern fn mr_bal_bridge_product_scope_observation_window() -> string
+extern fn mr_bal_bridge_product_host_observation_valid() -> i64
+extern fn mr_bal_bridge_product_host_mem_free_before() -> i64
+extern fn mr_bal_bridge_product_host_mem_free_after() -> i64
+extern fn mr_bal_bridge_product_host_mem_free_delta() -> i64
+extern fn mr_bal_bridge_product_host_psi_before_centi() -> i64
+extern fn mr_bal_bridge_product_host_psi_after_centi() -> i64
+extern fn mr_bal_bridge_product_host_psi_peak_centi() -> i64
+extern fn mr_bal_bridge_product_host_swap_in_pages() -> i64
+extern fn mr_bal_bridge_product_host_swap_out_pages() -> i64
+extern fn mr_bal_bridge_product_host_refault_anon_pages() -> i64
+extern fn mr_bal_bridge_product_host_refault_file_pages() -> i64
+extern fn mr_bal_bridge_product_host_observation_source() -> string
+extern fn mr_bal_bridge_product_host_observation_window() -> string
+extern fn mr_bal_bridge_product_causal_attribution_possible() -> i64
+extern fn mr_bal_bridge_product_zram_device_count() -> i64
+extern fn mr_bal_bridge_product_zram_devices_json() -> string
+extern fn mr_bal_bridge_product_zram_devices_text() -> string
 extern fn mr_bal_bridge_auto_start() -> i64
 extern fn mr_bal_bridge_auto_step() -> i64
 extern fn mr_bal_bridge_auto_poll() -> i64
@@ -787,15 +818,14 @@ struct MainWindow:
     smart_observed_anon: i64
     smart_zram_used_delta: i64
     smart_zram_compr_delta: i64
-    smart_anon_net: i64
-    smart_total_net: i64
     smart_zram_healthy: i64
     smart_zram_unhealthy: i64
     smart_telemetry_path: string
     # R18: mode (1 smart, 2 deep, 3 quick) and the full product result.
     smart_mode: i64
     smart_target_tenths: i64
-    smart_outcome: string
+    smart_execution_outcome: string
+    smart_execution_outcome_code: i64
     smart_target_kind: i64
     smart_target_bytes: i64
     smart_target_met: i64
@@ -834,6 +864,40 @@ struct MainWindow:
     smart_zram_ratio_centi: i64
     smart_zram_room_anon: i64
     smart_self_cgroup_skipped: i64
+    # R19-A: scope observation, host observation, causal attribution and
+    # per-device ZRAM.  Unknown stays -1; these are never merged into a
+    # software net-gain claim.
+    smart_scope_observation_valid: i64
+    smart_scope_file_before: i64
+    smart_scope_file_after: i64
+    smart_scope_file_delta: i64
+    smart_scope_anon_before: i64
+    smart_scope_anon_after: i64
+    smart_scope_anon_delta: i64
+    smart_scope_swap_before: i64
+    smart_scope_swap_after: i64
+    smart_scope_swap_delta: i64
+    smart_scope_refault_file_pages: i64
+    smart_scope_refault_anon_pages: i64
+    smart_scope_observation_source: string
+    smart_scope_observation_window: string
+    smart_host_observation_valid: i64
+    smart_host_mem_free_before: i64
+    smart_host_mem_free_after: i64
+    smart_host_mem_free_delta: i64
+    smart_host_psi_before_centi: i64
+    smart_host_psi_after_centi: i64
+    smart_host_psi_peak_centi: i64
+    smart_host_swap_in_pages: i64
+    smart_host_swap_out_pages: i64
+    smart_host_refault_anon_pages: i64
+    smart_host_refault_file_pages: i64
+    smart_host_observation_source: string
+    smart_host_observation_window: string
+    smart_causal_attribution_possible: i64
+    smart_zram_device_count: i64
+    smart_zram_devices_json: string
+    smart_zram_devices_text: string
     # R18 automatic cleanup through product_clean (quick, file-only).
     auto_product_active: bool
     auto_product_last_outcome: string
@@ -888,7 +952,6 @@ struct MainWindow:
     auto_product_last_mem_used_30s: i64
     auto_product_last_mem_used_60s: i64
     auto_product_last_mem_used_300s: i64
-    auto_product_last_outcome_name: string
     # R8: the smart panel's advanced entry (advanced working-set recycle via
     # the Q18-F wsbr bridge, one own-user process, pkexec/Polkit each run).
     # 0 = hidden sub-page closed, 1 = the scope/risk/authorization page is
@@ -1191,7 +1254,7 @@ fn auto_trace_path() -> string:
 fn write_auto_activity(s: &mut MainWindow):
     let traces = auto_trace_path()
     if traces.len() == 0: return
-    let line = f"decision={s.auto_last_reason} ticks={mr_self_reclaim_auto_ticks()} runs={mr_self_reclaim_auto_runs()} refusals={mr_self_reclaim_auto_refusals()} outcome={s.auto_product_last_outcome} observed_file={s.auto_product_last_observed_file} observed_anon={s.auto_product_last_observed_anon} stop={s.auto_product_last_stop} swapcached_delta={s.auto_product_last_swap_cached_delta} zram_used_delta={s.auto_product_last_zram_used_delta} protected_total={s.auto_product_last_protected_total} never_elevates=true"
+    let line = f"decision={s.auto_last_reason} ticks={mr_self_reclaim_auto_ticks()} runs={mr_self_reclaim_auto_runs()} refusals={mr_self_reclaim_auto_refusals()} execution_outcome={s.auto_product_last_outcome} observed_file={s.auto_product_last_observed_file} observed_anon={s.auto_product_last_observed_anon} stop={s.auto_product_last_stop} swapcached_delta={s.auto_product_last_swap_cached_delta} zram_used_delta={s.auto_product_last_zram_used_delta} protected_total={s.auto_product_last_protected_total} never_elevates=true"
     if line == s.auto_trace_last: return
     fs.append(traces, line + "\n") catch e:
         return
@@ -1240,7 +1303,7 @@ fn auto_decision_name(code: i64) -> string:
     f"decision-{code}"
 
 fn populate_auto_result(s: &mut MainWindow):
-    s.auto_product_last_outcome = mr_bal_bridge_product_outcome_name()
+    s.auto_product_last_outcome = mr_bal_bridge_product_execution_outcome_name()
     s.auto_product_last_stop = mr_bal_bridge_product_stop_name()
     s.auto_product_last_observed_file = mr_bal_bridge_product_observed_file_bytes()
     s.auto_product_last_observed_anon = mr_bal_bridge_product_observed_anon_bytes()
@@ -1292,20 +1355,16 @@ fn populate_auto_result(s: &mut MainWindow):
     s.auto_product_last_mem_used_30s = mr_bal_bridge_product_mem_used_30s()
     s.auto_product_last_mem_used_60s = mr_bal_bridge_product_mem_used_60s()
     s.auto_product_last_mem_used_300s = mr_bal_bridge_product_mem_used_300s()
-    s.auto_product_last_outcome_name = mr_bal_bridge_product_outcome_name()
 
 fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_mode = 4
-    s.smart_outcome = s.auto_product_last_outcome
+    s.smart_execution_outcome = s.auto_product_last_outcome
+    s.smart_execution_outcome_code = mr_bal_bridge_product_execution_outcome_code()
     s.smart_stop = s.auto_product_last_stop
     s.smart_requested = s.auto_product_last_requested
     s.smart_accepted = s.auto_product_last_accepted
     s.smart_observed_file = s.auto_product_last_observed_file
     s.smart_observed_anon = s.auto_product_last_observed_anon
-    if s.auto_product_last_observed_file >= 0 and s.auto_product_last_observed_anon >= 0:
-        s.smart_total_net = s.auto_product_last_observed_file + s.auto_product_last_observed_anon
-    else:
-        s.smart_total_net = -1
     s.smart_zram_used_delta = s.auto_product_last_zram_used_delta
     s.smart_zram_compr_delta = mr_bal_bridge_product_zram_compr_delta_bytes()
     s.smart_zram_healthy = s.auto_product_last_zram_healthy
@@ -1318,7 +1377,7 @@ fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_mem_used_settled = s.auto_product_last_mem_used_settled
     s.smart_target_gap_before = s.auto_product_last_target_gap_before
     s.smart_target_gap_after = s.auto_product_last_target_gap_after
-    s.smart_partial_observed = -1
+    s.smart_partial_observed = mr_bal_bridge_product_partial_observed_bytes()
     s.smart_swap_cached_before = s.auto_product_last_swap_cached_before
     s.smart_swap_cached_after = s.auto_product_last_swap_cached_after
     s.smart_swap_cached_delta = s.auto_product_last_swap_cached_delta
@@ -1349,6 +1408,37 @@ fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_zram_ratio_centi = s.auto_product_last_zram_ratio_centi
     s.smart_zram_room_anon = s.auto_product_last_zram_room_anon
     s.smart_self_cgroup_skipped = s.auto_product_last_self_cgroup_skipped
+    s.smart_scope_observation_valid = mr_bal_bridge_product_scope_observation_valid()
+    s.smart_scope_file_before = mr_bal_bridge_product_scope_file_before_bytes()
+    s.smart_scope_file_after = mr_bal_bridge_product_scope_file_after_bytes()
+    s.smart_scope_file_delta = mr_bal_bridge_product_scope_file_delta_bytes()
+    s.smart_scope_anon_before = mr_bal_bridge_product_scope_anon_before_bytes()
+    s.smart_scope_anon_after = mr_bal_bridge_product_scope_anon_after_bytes()
+    s.smart_scope_anon_delta = mr_bal_bridge_product_scope_anon_delta_bytes()
+    s.smart_scope_swap_before = mr_bal_bridge_product_scope_swap_before_bytes()
+    s.smart_scope_swap_after = mr_bal_bridge_product_scope_swap_after_bytes()
+    s.smart_scope_swap_delta = mr_bal_bridge_product_scope_swap_delta_bytes()
+    s.smart_scope_refault_file_pages = mr_bal_bridge_product_scope_refault_file_pages()
+    s.smart_scope_refault_anon_pages = mr_bal_bridge_product_scope_refault_anon_pages()
+    s.smart_scope_observation_source = mr_bal_bridge_product_scope_observation_source()
+    s.smart_scope_observation_window = mr_bal_bridge_product_scope_observation_window()
+    s.smart_host_observation_valid = mr_bal_bridge_product_host_observation_valid()
+    s.smart_host_mem_free_before = mr_bal_bridge_product_host_mem_free_before()
+    s.smart_host_mem_free_after = mr_bal_bridge_product_host_mem_free_after()
+    s.smart_host_mem_free_delta = mr_bal_bridge_product_host_mem_free_delta()
+    s.smart_host_psi_before_centi = mr_bal_bridge_product_host_psi_before_centi()
+    s.smart_host_psi_after_centi = mr_bal_bridge_product_host_psi_after_centi()
+    s.smart_host_psi_peak_centi = mr_bal_bridge_product_host_psi_peak_centi()
+    s.smart_host_swap_in_pages = mr_bal_bridge_product_host_swap_in_pages()
+    s.smart_host_swap_out_pages = mr_bal_bridge_product_host_swap_out_pages()
+    s.smart_host_refault_anon_pages = mr_bal_bridge_product_host_refault_anon_pages()
+    s.smart_host_refault_file_pages = mr_bal_bridge_product_host_refault_file_pages()
+    s.smart_host_observation_source = mr_bal_bridge_product_host_observation_source()
+    s.smart_host_observation_window = mr_bal_bridge_product_host_observation_window()
+    s.smart_causal_attribution_possible = mr_bal_bridge_product_causal_attribution_possible()
+    s.smart_zram_device_count = mr_bal_bridge_product_zram_device_count()
+    s.smart_zram_devices_json = mr_bal_bridge_product_zram_devices_json()
+    s.smart_zram_devices_text = mr_bal_bridge_product_zram_devices_text()
     s.smart_pre_available = s.auto_product_last_mem_available_before
     s.smart_pre_psi_centi = -1
     s.smart_pre_refault_pages = -1
@@ -1390,12 +1480,12 @@ fn finish_auto_product(s: &mut MainWindow):
     s.auto_last_reason = "product-round"
     s.clean_state = 0
     mr_self_reclaim_auto_note(1)
-    let observed = s.auto_product_last_observed_file + s.auto_product_last_observed_anon
+    let outcome_text = smart_clean_ui.execution_outcome_text(&s.auto_product_last_outcome, s.zh)
     s.status = label(s.zh,
-        f"Auto clean: {s.auto_product_last_outcome}, {bal_mib_short(observed)}, stop {s.auto_product_last_stop}",
-        f"自动清理：{s.auto_product_last_outcome}，{bal_mib_short(observed)}，停止 {s.auto_product_last_stop}")
+        f"Auto clean: {outcome_text}, stop {s.auto_product_last_stop}",
+        f"自动清理：{outcome_text}，停止 {s.auto_product_last_stop}")
     if s.test_mode:
-        mr_runtime_emit(f"CI_AUTO_RUN decision=trigger status=product accepted_bytes={s.auto_product_last_accepted} observed_file={s.auto_product_last_observed_file} observed_anon={s.auto_product_last_observed_anon} stop={s.auto_product_last_stop} outcome={s.auto_product_last_outcome} swapcached_delta={s.auto_product_last_swap_cached_delta} zram_used_delta={s.auto_product_last_zram_used_delta} protected_total={s.auto_product_last_protected_total} batches={s.auto_product_last_batches} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
+        mr_runtime_emit(f"CI_AUTO_RUN decision=trigger status=product accepted_bytes={s.auto_product_last_accepted} observed_file={s.auto_product_last_observed_file} observed_anon={s.auto_product_last_observed_anon} stop={s.auto_product_last_stop} execution_outcome={s.auto_product_last_outcome} swapcached_delta={s.auto_product_last_swap_cached_delta} zram_used_delta={s.auto_product_last_zram_used_delta} protected_total={s.auto_product_last_protected_total} batches={s.auto_product_last_batches} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
     if s.smart_view == 0 and s.xproc_view == 0 and s.bal_view == 0 and s.clean_state == 0:
         open_auto_result(s)
     s.canvas.redraw()
@@ -3361,13 +3451,15 @@ fn draw_pulse_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
     # class rides under it so the kind of answer never has to be inferred.
     p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 2), pulse_headline(s.zh, s.pulse_settled_gain_bytes), fg, size=8.0)
     p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 3), pulse_outcome_text(s.zh, s.pulse_settled_gain_bytes, s.bal_result_requested), secondary, size=8.0)
-    let settled_line = if s.pulse_settled_gain_bytes >= 0:
-        label(s.zh, "MemAvailable, steady after 30 s: ", "MemAvailable，30 秒后稳态：") + pulse_measured_text(s.pulse_settled_gain_bytes)
-    else:
+    let settled_line = if s.pulse_settled_gain_bytes == -1:
+        label(s.zh, "MemAvailable, steady after 30 s: ", "MemAvailable，30 秒后稳态：") + pulse_measured_text(s.pulse_settled_gain_bytes) + label(s.zh, " (unavailable)", "（不可用）")
+    elif s.pulse_settled_gain_bytes < 0:
         label(s.zh, "MemAvailable, steady after 30 s: ", "MemAvailable，30 秒后稳态：") + pulse_measured_text(s.pulse_settled_gain_bytes) + label(s.zh, " (fell back)", "（已回落）")
+    else:
+        label(s.zh, "MemAvailable, steady after 30 s: ", "MemAvailable，30 秒后稳态：") + pulse_measured_text(s.pulse_settled_gain_bytes)
     p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 4), settled_line, secondary, size=8.0)
-    # Rule 2: the peak is context, never the headline, and says why.
-    let peak_line = label(s.zh, "Transient peak (proves nothing alone): ", "瞬时峰值（单独不能说明什么）：") + pulse_measured_text(s.pulse_peak_gain_bytes)
+    # Rule 2: the max observed change is context, never the headline, and says why.
+    let peak_line = label(s.zh, "Max observed change (proves nothing alone): ", "最大观测变化（单独不能说明什么）：") + pulse_measured_text(s.pulse_peak_gain_bytes)
     p.text(panel.x + 9.0, ui_geometry.pulse_line_y(&panel, 5), peak_line, secondary, size=8.0)
     # Rule 5: a positive zram delta is a cost, and the words say so. Rule 3 of
     # the task: that compression is the trace of a successful reclaim, not
@@ -3552,7 +3644,8 @@ fn smart_open_mode(s: &mut MainWindow, mode: i64):
     s.smart_target_delta = -1
     s.smart_stop = ""
     s.smart_verdict = ""
-    s.smart_outcome = ""
+    s.smart_execution_outcome = ""
+    s.smart_execution_outcome_code = -1
     s.smart_target_kind = 0
     s.smart_target_bytes = 0
     s.smart_target_met = 0
@@ -3591,6 +3684,37 @@ fn smart_open_mode(s: &mut MainWindow, mode: i64):
     s.smart_zram_ratio_centi = -1
     s.smart_zram_room_anon = -1
     s.smart_self_cgroup_skipped = -1
+    s.smart_scope_observation_valid = 0
+    s.smart_scope_file_before = -1
+    s.smart_scope_file_after = -1
+    s.smart_scope_file_delta = -1
+    s.smart_scope_anon_before = -1
+    s.smart_scope_anon_after = -1
+    s.smart_scope_anon_delta = -1
+    s.smart_scope_swap_before = -1
+    s.smart_scope_swap_after = -1
+    s.smart_scope_swap_delta = -1
+    s.smart_scope_refault_file_pages = -1
+    s.smart_scope_refault_anon_pages = -1
+    s.smart_scope_observation_source = ""
+    s.smart_scope_observation_window = ""
+    s.smart_host_observation_valid = 0
+    s.smart_host_mem_free_before = -1
+    s.smart_host_mem_free_after = -1
+    s.smart_host_mem_free_delta = -1
+    s.smart_host_psi_before_centi = -1
+    s.smart_host_psi_after_centi = -1
+    s.smart_host_psi_peak_centi = -1
+    s.smart_host_swap_in_pages = -1
+    s.smart_host_swap_out_pages = -1
+    s.smart_host_refault_anon_pages = -1
+    s.smart_host_refault_file_pages = -1
+    s.smart_host_observation_source = ""
+    s.smart_host_observation_window = ""
+    s.smart_causal_attribution_possible = 0
+    s.smart_zram_device_count = 0
+    s.smart_zram_devices_json = "[]"
+    s.smart_zram_devices_text = ""
     s.smart_settle_ticks = 0
     s.smart_settled30 = -1
     s.smart_settled60 = -1
@@ -3602,8 +3726,6 @@ fn smart_open_mode(s: &mut MainWindow, mode: i64):
     s.smart_observed_anon = -1
     s.smart_zram_used_delta = -1
     s.smart_zram_compr_delta = -1
-    s.smart_anon_net = -1
-    s.smart_total_net = -1
     s.smart_zram_healthy = -1
     s.smart_zram_unhealthy = -1
     s.smart_telemetry_path = ""
@@ -3766,11 +3888,44 @@ fn smart_decline(s: &mut MainWindow, reason: string):
     # worth_cleaning=false or nothing eligible: show WHY, execute nothing.
     let marker = f"CI_SMART_RESULT outcome=declined reason={reason} requested=0 accepted=0 reclaimed_nothing=true"
     s.smart_phase = smart_clean_ui.PHASE_DECLINED
+    let telemetry_missing = reason == "telemetry_missing"
     s.smart_stop = reason
-    s.smart_outcome = "declined"
+    if telemetry_missing:
+        s.smart_execution_outcome = "telemetry_missing"
+        s.smart_execution_outcome_code = 2
+    else:
+        s.smart_execution_outcome = "refused"
+        s.smart_execution_outcome_code = 1
     s.smart_requested = 0
     s.smart_accepted = 0
     s.smart_target_delta = 0
+    s.smart_scope_observation_valid = 0
+    s.smart_scope_file_before = -1
+    s.smart_scope_file_after = -1
+    s.smart_scope_file_delta = -1
+    s.smart_scope_anon_before = -1
+    s.smart_scope_anon_after = -1
+    s.smart_scope_anon_delta = -1
+    s.smart_scope_swap_before = -1
+    s.smart_scope_swap_after = -1
+    s.smart_scope_swap_delta = -1
+    s.smart_scope_refault_file_pages = -1
+    s.smart_scope_refault_anon_pages = -1
+    s.smart_host_observation_valid = 0
+    s.smart_host_mem_free_before = -1
+    s.smart_host_mem_free_after = -1
+    s.smart_host_mem_free_delta = -1
+    s.smart_host_psi_before_centi = -1
+    s.smart_host_psi_after_centi = -1
+    s.smart_host_psi_peak_centi = -1
+    s.smart_host_swap_in_pages = -1
+    s.smart_host_swap_out_pages = -1
+    s.smart_host_refault_anon_pages = -1
+    s.smart_host_refault_file_pages = -1
+    s.smart_causal_attribution_possible = 0
+    s.smart_zram_device_count = 0
+    s.smart_zram_devices_json = "[]"
+    s.smart_zram_devices_text = ""
     s.smart_folded = true
     s.smart_adv_view = 0
     let used = (s.smart_sys.memtotal_kib - s.smart_sys.memavailable_kib) * 1024
@@ -3835,6 +3990,7 @@ fn smart_execute_start(s: &mut MainWindow):
         s.smart_requested = 0
         s.smart_accepted = 0
         s.smart_target_delta = 0
+        populate_smart_result(s)
         smart_open_result(s)
         return
     s.smart_phase = smart_clean_ui.PHASE_EXECUTING
@@ -3867,11 +4023,10 @@ fn populate_smart_result(s: &mut MainWindow):
     s.smart_observed_anon = mr_bal_bridge_product_observed_anon_bytes()
     s.smart_zram_used_delta = mr_bal_bridge_product_zram_used_delta_bytes()
     s.smart_zram_compr_delta = mr_bal_bridge_product_zram_compr_delta_bytes()
-    s.smart_anon_net = mr_bal_bridge_product_anon_net_estimate_bytes()
-    s.smart_total_net = mr_bal_bridge_product_total_net_estimate_bytes()
     s.smart_zram_healthy = mr_bal_bridge_product_zram_healthy_devices()
     s.smart_zram_unhealthy = mr_bal_bridge_product_zram_unhealthy_devices()
-    s.smart_outcome = mr_bal_bridge_product_outcome_name()
+    s.smart_execution_outcome = mr_bal_bridge_product_execution_outcome_name()
+    s.smart_execution_outcome_code = mr_bal_bridge_product_execution_outcome_code()
     s.smart_target_kind = mr_bal_bridge_product_target_kind()
     s.smart_target_bytes = mr_bal_bridge_product_target_bytes()
     s.smart_target_met = mr_bal_bridge_product_target_met()
@@ -3910,6 +4065,37 @@ fn populate_smart_result(s: &mut MainWindow):
     s.smart_zram_ratio_centi = mr_bal_bridge_product_zram_ratio_centi()
     s.smart_zram_room_anon = mr_bal_bridge_product_zram_room_anon_bytes()
     s.smart_self_cgroup_skipped = mr_bal_bridge_product_self_cgroup_skipped()
+    s.smart_scope_observation_valid = mr_bal_bridge_product_scope_observation_valid()
+    s.smart_scope_file_before = mr_bal_bridge_product_scope_file_before_bytes()
+    s.smart_scope_file_after = mr_bal_bridge_product_scope_file_after_bytes()
+    s.smart_scope_file_delta = mr_bal_bridge_product_scope_file_delta_bytes()
+    s.smart_scope_anon_before = mr_bal_bridge_product_scope_anon_before_bytes()
+    s.smart_scope_anon_after = mr_bal_bridge_product_scope_anon_after_bytes()
+    s.smart_scope_anon_delta = mr_bal_bridge_product_scope_anon_delta_bytes()
+    s.smart_scope_swap_before = mr_bal_bridge_product_scope_swap_before_bytes()
+    s.smart_scope_swap_after = mr_bal_bridge_product_scope_swap_after_bytes()
+    s.smart_scope_swap_delta = mr_bal_bridge_product_scope_swap_delta_bytes()
+    s.smart_scope_refault_file_pages = mr_bal_bridge_product_scope_refault_file_pages()
+    s.smart_scope_refault_anon_pages = mr_bal_bridge_product_scope_refault_anon_pages()
+    s.smart_scope_observation_source = mr_bal_bridge_product_scope_observation_source()
+    s.smart_scope_observation_window = mr_bal_bridge_product_scope_observation_window()
+    s.smart_host_observation_valid = mr_bal_bridge_product_host_observation_valid()
+    s.smart_host_mem_free_before = mr_bal_bridge_product_host_mem_free_before()
+    s.smart_host_mem_free_after = mr_bal_bridge_product_host_mem_free_after()
+    s.smart_host_mem_free_delta = mr_bal_bridge_product_host_mem_free_delta()
+    s.smart_host_psi_before_centi = mr_bal_bridge_product_host_psi_before_centi()
+    s.smart_host_psi_after_centi = mr_bal_bridge_product_host_psi_after_centi()
+    s.smart_host_psi_peak_centi = mr_bal_bridge_product_host_psi_peak_centi()
+    s.smart_host_swap_in_pages = mr_bal_bridge_product_host_swap_in_pages()
+    s.smart_host_swap_out_pages = mr_bal_bridge_product_host_swap_out_pages()
+    s.smart_host_refault_anon_pages = mr_bal_bridge_product_host_refault_anon_pages()
+    s.smart_host_refault_file_pages = mr_bal_bridge_product_host_refault_file_pages()
+    s.smart_host_observation_source = mr_bal_bridge_product_host_observation_source()
+    s.smart_host_observation_window = mr_bal_bridge_product_host_observation_window()
+    s.smart_causal_attribution_possible = mr_bal_bridge_product_causal_attribution_possible()
+    s.smart_zram_device_count = mr_bal_bridge_product_zram_device_count()
+    s.smart_zram_devices_json = mr_bal_bridge_product_zram_devices_json()
+    s.smart_zram_devices_text = mr_bal_bridge_product_zram_devices_text()
     if s.smart_observed_file >= 0 and s.smart_observed_anon >= 0:
         s.smart_target_delta = s.smart_observed_file + s.smart_observed_anon
     else:
@@ -3933,7 +4119,7 @@ fn smart_open_result(s: &mut MainWindow):
     s.smart_settle_ticks = 0
     smart_write_telemetry(s)
     if s.test_mode:
-        mr_runtime_emit(f"CI_SMART_RESULT outcome=executed requested={s.smart_requested} accepted={s.smart_accepted} stop={s.smart_stop} batches={mr_bal_bridge_policy_batches_issued()} mode={s.smart_mode} product_outcome={s.smart_outcome}")
+        mr_runtime_emit(f"CI_SMART_RESULT outcome=executed requested={s.smart_requested} accepted={s.smart_accepted} stop={s.smart_stop} batches={mr_bal_bridge_policy_batches_issued()} mode={s.smart_mode} execution_outcome={s.smart_execution_outcome}")
     if s.smart_mode == 3:
         s.status = label(s.zh, "Quick clean: round finished; observing for 300 s.", "快速清理：本轮结束，观测 300 秒中。")
     elif s.smart_mode == 2:
@@ -4023,14 +4209,16 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.observed_file_bytes = s.smart_observed_file
     r.observed_anon_bytes = s.smart_observed_anon
     r.zram_used_delta_bytes = s.smart_zram_used_delta
-    r.anon_net_estimate_bytes = s.smart_anon_net
-    r.total_net_estimate_bytes = s.smart_total_net
+    r.anon_net_estimate_bytes = -1
+    r.total_net_estimate_bytes = -1
     r.zram_healthy_devices = s.smart_zram_healthy
     r.zram_unhealthy_devices = s.smart_zram_unhealthy
     r.target_kind = s.smart_target_kind
     r.target_bytes = s.smart_target_bytes
     r.target_met = s.smart_target_met
-    r.outcome_name = s.smart_outcome
+    r.execution_outcome_name = s.smart_execution_outcome
+    r.execution_outcome_code = s.smart_execution_outcome_code
+    r.legacy_outcome_name = ""
     r.telemetry_valid = s.smart_telemetry_valid
     r.mem_used_before = s.smart_mem_used_before
     r.mem_used_after = s.smart_mem_used_after
@@ -4065,6 +4253,47 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.zram_ratio_centi = s.smart_zram_ratio_centi
     r.zram_room_anon_bytes = s.smart_zram_room_anon
     r.self_cgroup_skipped = s.smart_self_cgroup_skipped
+    r.scope_observation_valid = s.smart_scope_observation_valid
+    r.scope_file_before_bytes = s.smart_scope_file_before
+    r.scope_file_after_bytes = s.smart_scope_file_after
+    r.scope_file_delta_bytes = s.smart_scope_file_delta
+    r.scope_anon_before_bytes = s.smart_scope_anon_before
+    r.scope_anon_after_bytes = s.smart_scope_anon_after
+    r.scope_anon_delta_bytes = s.smart_scope_anon_delta
+    r.scope_swap_before_bytes = s.smart_scope_swap_before
+    r.scope_swap_after_bytes = s.smart_scope_swap_after
+    r.scope_swap_delta_bytes = s.smart_scope_swap_delta
+    r.scope_refault_file_pages = s.smart_scope_refault_file_pages
+    r.scope_refault_anon_pages = s.smart_scope_refault_anon_pages
+    r.scope_observation_source = s.smart_scope_observation_source
+    r.scope_observation_window = s.smart_scope_observation_window
+    r.host_observation_valid = s.smart_host_observation_valid
+    r.host_mem_available_before = s.smart_mem_available_before
+    r.host_mem_available_after = s.smart_mem_available_after
+    if s.smart_mem_available_before >= 0 and s.smart_mem_available_after >= 0:
+        r.host_mem_available_delta = s.smart_mem_available_after - s.smart_mem_available_before
+    else:
+        r.host_mem_available_delta = -1
+    r.host_mem_free_before = s.smart_host_mem_free_before
+    r.host_mem_free_after = s.smart_host_mem_free_after
+    r.host_mem_free_delta = s.smart_host_mem_free_delta
+    r.host_swap_cached_before = s.smart_swap_cached_before
+    r.host_swap_cached_after = s.smart_swap_cached_after
+    r.host_swap_cached_delta = s.smart_swap_cached_delta
+    r.host_psi_before_centi = s.smart_host_psi_before_centi
+    r.host_psi_after_centi = s.smart_host_psi_after_centi
+    r.host_pswpin_pages = s.smart_host_swap_in_pages
+    r.host_pswpout_pages = s.smart_host_swap_out_pages
+    r.host_refault_anon_pages = s.smart_host_refault_anon_pages
+    r.host_refault_file_pages = s.smart_host_refault_file_pages
+    r.host_settled_30s_delta = s.smart_settled30
+    r.host_settled_60s_delta = s.smart_settled60
+    r.host_settled_300s_delta = s.smart_settled300
+    r.host_observation_source = s.smart_host_observation_source
+    r.host_observation_window = s.smart_host_observation_window
+    r.causal_attribution_possible = s.smart_causal_attribution_possible
+    r.zram_device_count = s.smart_zram_device_count
+    r.zram_devices_json = s.smart_zram_devices_json
     r.psi_after_centi = memory.psi_some_avg10_centi() catch e: -1
     let vmstat = fs.read("/proc/vmstat") catch e: ""
     let refault_now = smart_refault_pages(&vmstat)
@@ -4417,6 +4646,29 @@ fn result_mib_or_dash(bytes: i64) -> string:
     if bytes < 0: return "—"
     bal_mib_short(bytes)
 
+fn result_signed(bytes: i64) -> string:
+    smart_clean_ui.delta_text(bytes)
+
+fn result_before_after(before: i64, after: i64, delta: i64) -> string:
+    smart_clean_ui.bytes_text(before) + " -> " + smart_clean_ui.bytes_text(after) + " (" + smart_clean_ui.delta_text(delta) + ")"
+
+fn result_ba_short(before: i64, after: i64, delta: i64) -> string:
+    smart_clean_ui.bytes_text(before) + "->" + smart_clean_ui.bytes_text(after) + " (" + smart_clean_ui.delta_text(delta) + ")"
+
+fn result_pages(pages: i64) -> string:
+    if pages < 0: return "—"
+    f"{pages}"
+
+fn result_or_dash(text: string) -> string:
+    if text == "": return "—"
+    text
+
+fn result_observation(done: bool, value: i64, zh: bool) -> string:
+    smart_clean_ui.observation_text(done, value, zh)
+
+fn result_validity(valid: i64, zh: bool) -> string:
+    smart_clean_ui.observation_valid_text(valid, zh)
+
 fn result_fit(text: string, max_width: f64, size: f64, bold: bool) -> string:
     if text == "": return ""
     if ui.text_width(text, size=size, bold=bold) <= max_width: return text
@@ -4437,6 +4689,8 @@ fn result_button(p: &ui.Painter, rect: &ui.Rect, text: string, fg: &ui.Color, bo
 
 fn result_status_phrase(s: &MainWindow) -> string:
     if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "no cleanup needed", "无需清理")
+    if s.smart_execution_outcome != "":
+        return smart_clean_ui.execution_outcome_text(&s.smart_execution_outcome, s.zh)
     if s.smart_stop == "cancelled": return label(s.zh, "cancelled", "已取消")
     if s.smart_stop == "target_met": return label(s.zh, "target met", "已达成目标")
     if s.smart_stop == "none": return label(s.zh, "finished", "已完成")
@@ -4475,16 +4729,16 @@ fn result_stop_box_text(s: &MainWindow) -> string:
 fn result_headline_label(s: &MainWindow) -> string:
     if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "No cleanup was executed", "未执行清理")
     if s.smart_done300:
-        if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change after 300 s", "自动清理后300秒可用内存变化")
-        return label(s.zh, "MemAvailable change after 300 s", "清理后300秒可用内存变化")
+        if s.smart_mode == 4: return label(s.zh, "Auto clean: host MemAvailable change after 300 s", "自动清理后整机可用内存变化（300秒）")
+        return label(s.zh, "Host MemAvailable change after 300 s", "整机可用内存变化（300秒后）")
     if s.smart_done60:
-        if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change after 60 s", "自动清理后60秒可用内存变化")
-        return label(s.zh, "MemAvailable change after 60 s", "清理后60秒可用内存变化")
+        if s.smart_mode == 4: return label(s.zh, "Auto clean: host MemAvailable change after 60 s", "自动清理后整机可用内存变化（60秒）")
+        return label(s.zh, "Host MemAvailable change after 60 s", "整机可用内存变化（60秒后）")
     if s.smart_done30:
-        if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change after 30 s", "自动清理后30秒可用内存变化")
-        return label(s.zh, "MemAvailable change after 30 s", "清理后30秒可用内存变化")
-    if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change (immediate)", "自动清理后可用内存变化（即时）")
-    label(s.zh, "MemAvailable change after cleanup (observing)", "清理后可用内存变化（观测中）")
+        if s.smart_mode == 4: return label(s.zh, "Auto clean: host MemAvailable change after 30 s", "自动清理后整机可用内存变化（30秒）")
+        return label(s.zh, "Host MemAvailable change after 30 s", "整机可用内存变化（30秒后）")
+    if s.smart_mode == 4: return label(s.zh, "Auto clean: host MemAvailable change (immediate)", "自动清理后整机可用内存变化（即时）")
+    label(s.zh, "Host MemAvailable change (observing)", "整机可用内存变化（观测中）")
 
 fn result_headline_value(s: &MainWindow) -> i64:
     if s.smart_done300: return s.smart_settled300
@@ -4494,11 +4748,11 @@ fn result_headline_value(s: &MainWindow) -> i64:
     -2
 
 fn result_used_after_label(s: &MainWindow) -> string:
-    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Used now", "当前已用内存")
-    if s.smart_done300: return label(s.zh, "Used after 300 s", "300秒后已用内存")
-    if s.smart_done60: return label(s.zh, "Used after 60 s", "60秒后已用内存")
-    if s.smart_done30: return label(s.zh, "Used after 30 s", "30秒后已用内存")
-    label(s.zh, "Used after cleanup", "清理后已用内存")
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Host used now", "当前整机已用内存")
+    if s.smart_done300: return label(s.zh, "Host used after 300 s", "300秒后整机已用内存")
+    if s.smart_done60: return label(s.zh, "Host used after 60 s", "60秒后整机已用内存")
+    if s.smart_done30: return label(s.zh, "Host used after 30 s", "30秒后整机已用内存")
+    label(s.zh, "Host used after cleanup", "清理后整机已用内存")
 
 fn result_used_after_value(s: &MainWindow) -> i64:
     if s.smart_done300 or s.smart_done60 or s.smart_done30:
@@ -4571,6 +4825,9 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
     elif hv == -2:
         hv_text = "—"
         hv_color = fg
+    elif hv == -1:
+        hv_text = "—"
+        hv_color = fg
     elif hv >= 0:
         hv_text = "+" + bal_mib_short(hv)
         hv_color = ui.rgb(0x1a7f37)
@@ -4581,12 +4838,12 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         if s.dark: hv_color = ui.rgb(0xf87171)
     let big_w = ui.text_width(hv_text, size=big_size, bold=true)
     p.text(panel.x + (panel.w - big_w) / 2.0, panel.y + 66.0, hv_text, hv_color, size=big_size, bold=true)
-    let mut note = label(s.zh, "System observation; natural fluctuation not excluded", "系统观测值，尚未排除自然波动")
+    let mut note = label(s.zh, "Host observation; natural fluctuation and background load not excluded", "整机观测值，尚未排除自然波动与背景负载")
     if declined: note = label(s.zh, "Nothing was reclaimed; readings are current values", "未执行任何回收；以下为当前读数")
     let note_w = ui.text_width(note, size=7.5, bold=false)
     p.text(panel.x + (panel.w - note_w) / 2.0, panel.y + 102.0, note, secondary, size=7.5)
     p.line(x, panel.y + 120.0, right, panel.y + 120.0, border)
-    draw_result_row(p, x, panel.y + 128.0, w, label(s.zh, "Used before cleanup", "清理前已用内存"), result_gib2(s.smart_mem_used_before), fg, secondary)
+    draw_result_row(p, x, panel.y + 128.0, w, label(s.zh, "Host used before cleanup", "清理前整机已用内存"), result_gib2(s.smart_mem_used_before), fg, secondary)
     draw_result_row(p, x, panel.y + 147.0, w, result_used_after_label(s), result_gib2(result_used_after_value(s)), fg, secondary)
     draw_result_row(p, x, panel.y + 166.0, w, label(s.zh, "Target memory usage", "目标内存占用"), result_target_value_text(s), fg, secondary)
     let pct = result_target_percent(s)
@@ -4604,8 +4861,8 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         p.fill_rect(&ui.rect(x, bar_y, fill_w, bar_h), &bar_fill)
     draw_result_row(p, x, panel.y + 213.0, w, label(s.zh, "Still short of target", "距离目标仍差"), result_target_gap_text(s), fg, secondary)
     p.line(x, panel.y + 230.0, right, panel.y + 230.0, border)
-    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "File pages reduced", "文件页下降"), result_mib_or_dash(s.smart_observed_file), fg, secondary)
-    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Anonymous pages reduced", "匿名页下降"), result_mib_or_dash(s.smart_observed_anon), fg, secondary)
+    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "Scope file pages change", "目标范围文件页变化"), result_signed(s.smart_scope_file_delta), fg, secondary)
+    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Scope anon pages change", "目标范围匿名页变化"), result_signed(s.smart_scope_anon_delta), fg, secondary)
     draw_result_row(p, x, panel.y + 275.0, w, label(s.zh, "Batches executed", "执行批次"), result_batches_text(s), fg, secondary)
     let box_y = panel.y + 294.0
     let box_h = 26.0
@@ -4621,10 +4878,10 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
 
 fn draw_detail_block(p: &ui.Painter, x: f64, y: f64, max_y: f64, text: string, max_width: f64, color: &ui.Color) -> f64:
     if y >= max_y: return y
-    let remaining = i64((max_y - y) / 12.5)
+    let remaining = i64((max_y - y) / 12.0)
     if remaining <= 0: return y
     let lines = min(2, remaining)
-    draw_wrapped_text(p, x, y, text, max_width, color, 7.5, lines)
+    draw_wrapped_text(p, x, y, text, max_width, color, 7.0, lines)
 
 fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     let x = panel.x + 14.0
@@ -4632,26 +4889,34 @@ fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
     p.text(x, panel.y + 38.0, label(s.zh, "Details", "详细信息"), fg, size=9.0, bold=true)
     let mut y = panel.y + 56.0
     let max_y = panel.bottom() - 64.0
-    let outcome = if s.smart_outcome != "": s.smart_outcome else: "none"
-    y = draw_detail_block(p, x, y, max_y, label(s.zh, "Outcome: ", "结果：") + outcome + label(s.zh, " · Stop: ", " · 停止：") + result_stop_box_text(s), w, secondary)
+    let mut outcome_name = s.smart_execution_outcome
+    if outcome_name == "": outcome_name = "none"
+    let outcome_text = smart_clean_ui.execution_outcome_text(&outcome_name, s.zh) + " (" + outcome_name + ")"
+    y = draw_detail_block(p, x, y, max_y, label(s.zh, "Execution facts: ", "执行事实：") + outcome_text + label(s.zh, " · Stop: ", " · 停止：") + result_stop_box_text(s), w, secondary)
     if s.smart_phase == smart_clean_ui.PHASE_DECLINED:
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Nothing was executed; no reclaim request was sent.", "未执行任何清理；未提交任何回收请求。"), w, secondary)
         for line in s.smart_plan.rationale:
             y = draw_detail_block(p, x, y, max_y, "· " + line, w, secondary)
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Requested 0 · accepted 0 · batches 0", "请求 0 · 已接受 0 · 批次 0"), w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Telemetry: ", "遥测：") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope observation: unavailable · Host observation: unavailable", "目标范围观测：不可用 · 整机观测：不可用"), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Data validity: telemetry mask ", "数据有效性：遥测掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · causal attribution not possible", " · 因果归属不可用") + label(s.zh, " · file ", " · 文件 ") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
     else:
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + label(s.zh, " · accepted ", " · 已接受 ") + bal_mib_short(s.smart_accepted) + label(s.zh, " · partial ", " · 部分观测 ") + bal_mib_short(s.smart_partial_observed) + label(s.zh, " · batches ", " · 批次 ") + result_batches_text(s) + label(s.zh, " · rejected ", " · 拒绝 ") + f"{s.smart_batches_rejected}", w, secondary)
-    if s.smart_phase != smart_clean_ui.PHASE_DECLINED:
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Observed file ", "观测文件 ") + result_mib_or_dash(s.smart_observed_file) + label(s.zh, " · anon ", " · 匿名 ") + result_mib_or_dash(s.smart_observed_anon) + label(s.zh, " · net estimate ", " · 净收益估算 ") + bal_mib_short(s.smart_total_net), w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Settled MemAvailable: +30s ", "稳态可用内存：+30秒 ") + pulse_measured_text(s.smart_settled30) + " · +60s " + pulse_measured_text(s.smart_settled60) + " · +300s " + pulse_measured_text(s.smart_settled300), w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM physical cost: used delta ", "ZRAM 物理代价：占用变化 ") + pulse_measured_text(s.smart_zram_used_delta) + label(s.zh, " · compr delta ", " · 压缩变化 ") + pulse_measured_text(s.smart_zram_compr_delta) + label(s.zh, " · swap used delta ", " · Swap 槽位变化 ") + pulse_measured_text(s.smart_zram_swap_used_delta), w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM room physical/logical ", "ZRAM 余量 物理/逻辑 ") + bal_mib_short(s.smart_zram_room_physical) + " / " + bal_mib_short(s.smart_zram_room_logical) + label(s.zh, " · unlimited ", " · 无限制 ") + f"{s.smart_zram_unlimited}" + label(s.zh, " · healthy/unhealthy ", " · 健康/异常 ") + f"{s.smart_zram_healthy}/{s.smart_zram_unhealthy}" + label(s.zh, " · ratio centi ", " · 压缩比 ") + f"{s.smart_zram_ratio_centi}", w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "SwapCached before/after/delta: ", "SwapCached 前/后/变化：") + bal_mib_short(s.smart_swap_cached_before) + " -> " + bal_mib_short(s.smart_swap_cached_after) + " (" + pulse_measured_text(s.smart_swap_cached_delta) + label(s.zh, ") · scope ", ") · 范围 ") + bal_mib_short(s.smart_scope_swapcached_before) + " -> " + bal_mib_short(s.smart_scope_swapcached_after), w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Protected scopes: foreground ", "保护范围：前台 ") + f"{s.smart_protected_foreground}" + label(s.zh, " · user ", " · 用户指定 ") + f"{s.smart_protected_user}" + label(s.zh, " · desktop ", " · 桌面 ") + f"{s.smart_protected_desktop}" + label(s.zh, " · writing ", " · 写入中 ") + f"{s.smart_protected_writing}" + label(s.zh, " · unknown ", " · 未知 ") + f"{s.smart_protected_unknown}" + label(s.zh, " · self skipped ", " · 跳过自身 ") + f"{s.smart_self_cgroup_skipped}", w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Dynamic budget ", "动态预算 ") + bal_mib_short(s.smart_dynamic_budget) + label(s.zh, " · candidates file/anon ", " · 候选 文件/匿名 ") + bal_mib_short(s.smart_candidate_file) + " / " + bal_mib_short(s.smart_candidate_anon) + label(s.zh, " · telemetry mask ", " · 遥测掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · duration ", " · 耗时 ") + f"{s.smart_duration_ms} ms", w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Target kind ", "目标类型 ") + f"{s.smart_target_kind}" + label(s.zh, " · target bytes ", " · 目标字节 ") + f"{s.smart_target_bytes}" + label(s.zh, " · used settled ", " · 稳态已用 ") + bal_mib_short(s.smart_mem_used_settled), w, secondary)
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Telemetry: ", "遥测：") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + label(s.zh, " · accepted ", " · 已接受 ") + bal_mib_short(s.smart_accepted) + label(s.zh, " · partial ", " · 部分 ") + bal_mib_short(s.smart_partial_observed) + label(s.zh, " · batches ", " · 批次 ") + result_batches_text(s) + label(s.zh, " · rejected ", " · 拒绝 ") + f"{s.smart_batches_rejected}", w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope observation: ", "目标范围观测：") + result_validity(s.smart_scope_observation_valid, s.zh) + " · " + result_or_dash(s.smart_scope_observation_source) + " · " + result_or_dash(s.smart_scope_observation_window), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope file ", "范围文件 ") + result_ba_short(s.smart_scope_file_before, s.smart_scope_file_after, s.smart_scope_file_delta) + label(s.zh, " · anon ", " · 匿名 ") + result_ba_short(s.smart_scope_anon_before, s.smart_scope_anon_after, s.smart_scope_anon_delta), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope swap ", "范围 Swap ") + result_ba_short(s.smart_scope_swap_before, s.smart_scope_swap_after, s.smart_scope_swap_delta) + label(s.zh, " · refault ", " · 回读 ") + result_pages(s.smart_scope_refault_file_pages) + "/" + result_pages(s.smart_scope_refault_anon_pages), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Host observation (concurrent): ", "整机观测（同期）：") + result_validity(s.smart_host_observation_valid, s.zh) + " · " + result_or_dash(s.smart_host_observation_source) + " · " + result_or_dash(s.smart_host_observation_window), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Host MemAvail ", "整机可用 ") + result_ba_short(s.smart_mem_available_before, s.smart_mem_available_after, s.smart_peak_delta) + label(s.zh, " · MemFree ", " · 空闲 ") + result_ba_short(s.smart_host_mem_free_before, s.smart_host_mem_free_after, s.smart_host_mem_free_delta), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Host SwapCached ", "整机 SwapCached ") + result_ba_short(s.smart_swap_cached_before, s.smart_swap_cached_after, s.smart_swap_cached_delta) + label(s.zh, " · PSI ", " · PSI ") + pulse_psi_text(s.smart_host_psi_before_centi) + "->" + pulse_psi_text(s.smart_host_psi_after_centi) + label(s.zh, " · swap ", " · 换入/出 ") + result_pages(s.smart_host_swap_in_pages) + "/" + result_pages(s.smart_host_swap_out_pages) + label(s.zh, " · refault ", " · 回读 ") + result_pages(s.smart_host_refault_anon_pages) + "/" + result_pages(s.smart_host_refault_file_pages), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Host settled MemAvailable: immediate ", "稳态：即时 ") + result_observation(true, s.smart_peak_delta, s.zh) + " · +30s " + result_observation(s.smart_done30, s.smart_settled30, s.zh) + " · +60s " + result_observation(s.smart_done60, s.smart_settled60, s.zh) + " · +300s " + result_observation(s.smart_done300, s.smart_settled300, s.zh), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM devices (host observation): ", "ZRAM 设备（整机观测）：") + f"{s.smart_zram_device_count}" + label(s.zh, " · healthy ", " · 健康 ") + f"{s.smart_zram_healthy}/{s.smart_zram_unhealthy}" + label(s.zh, " · used ", " · 占用 ") + result_signed(s.smart_zram_used_delta), w, secondary)
+        let ztext = s.smart_zram_devices_text
+        if ztext == "" or ztext == "none":
+            y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM per-device: none reported", "ZRAM 逐设备：无报告"), w, secondary)
+        else:
+            y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM per-device: ", "ZRAM 逐设备：") + ztext, w, secondary)
+        let causal_text = if s.smart_causal_attribution_possible == 1: label(s.zh, "possible", "可用") else: label(s.zh, "not possible", "不可用")
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Data validity: mask ", "数据有效性：掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · scope ", " · 范围 ") + result_validity(s.smart_scope_observation_valid, s.zh) + label(s.zh, " · host ", " · 整机 ") + result_validity(s.smart_host_observation_valid, s.zh) + label(s.zh, " · Causal attribution: ", " · 因果归属：") + causal_text + label(s.zh, " · file ", " · 文件 ") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
     if smart_adv_entry_visible(s):
         let adv = ui_geometry.result_adv_entry_rect(panel)
         p.fill_rect(&adv, surface)
@@ -4676,12 +4941,9 @@ fn smart_draw_result_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, second
         draw_result_summary(s, p, &panel, fg, secondary, border, surface, hot)
     else:
         draw_result_details(s, p, &panel, fg, secondary, border, surface, hot)
-    let outcome = if s.smart_outcome != "": s.smart_outcome else: "none"
-    let mut net = -1
-    if s.smart_observed_file >= 0 and s.smart_observed_anon >= 0:
-        net = s.smart_observed_file + s.smart_observed_anon
+    let outcome = if s.smart_execution_outcome != "": s.smart_execution_outcome else: "none"
     if s.test_mode:
-        mr_runtime_emit(f"CI_SMART_RESULT_PANEL open=true mode={s.smart_mode} outcome={outcome} stop={s.smart_stop} target_met={s.smart_target_met} net_observed={net} swapcached_delta={s.smart_swap_cached_delta} protected_total={s.smart_protected_foreground + s.smart_protected_user + s.smart_protected_desktop + s.smart_protected_writing + s.smart_protected_unknown}")
+        mr_runtime_emit(f"CI_SMART_RESULT_PANEL open=true mode={s.smart_mode} execution_outcome={outcome} stop={s.smart_stop} target_met={s.smart_target_met} scope_observation_valid={s.smart_scope_observation_valid} scope_file_delta={s.smart_scope_file_delta} scope_anon_delta={s.smart_scope_anon_delta} host_observation_valid={s.smart_host_observation_valid} causal_attribution_possible={s.smart_causal_attribution_possible} swapcached_delta={s.smart_swap_cached_delta} protected_total={s.smart_protected_foreground + s.smart_protected_user + s.smart_protected_desktop + s.smart_protected_writing + s.smart_protected_unknown}")
 
 fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color):
     # HEADLINE: the settled observation, never the transient peak — the
@@ -4697,10 +4959,9 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
         let mut which = label(s.zh, "Settled at +30 s: ", "30 秒后稳态：")
         if s.smart_done60: which = label(s.zh, "Settled at +60 s: ", "60 秒后稳态：")
         if s.smart_done300: which = label(s.zh, "Settled at +300 s: ", "300 秒后稳态：")
-        let sign = if settled >= 0: "+" else: ""
-        let tail = label(s.zh, " MemAvailable (observed; other programs allocate meanwhile)",
-                    " MemAvailable（观测值；其他程序同时也在分配）")
-        let headline = which + sign + bal_mib_short(settled) + tail
+        let tail = label(s.zh, " Host MemAvailable (observed; other programs allocate meanwhile)",
+                    " 整机 MemAvailable（观测值；其他程序同时也在分配）")
+        let headline = which + pulse_measured_text(settled) + tail
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7), smart_fit(s, headline, panel), fg, size=8.0)
     # The three numbers stay three: requested (what we asked), accepted
     # (what the kernel took), settled (the headline above, an observed
@@ -4708,10 +4969,8 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
     let tail1 = label(s.zh, " · accepted: ", " · 已接受：") + bal_mib_short(s.smart_accepted)
     let tail2 = label(s.zh, f" · {s.smart_batches} batch(es)", f" · {s.smart_batches} 批")
     let mut obs_tail = ""
-    if s.smart_observed_file >= 0 or s.smart_observed_anon >= 0:
-        let of = if s.smart_observed_file >= 0: bal_mib_short(s.smart_observed_file) else: "—"
-        let oa = if s.smart_observed_anon >= 0: bal_mib_short(s.smart_observed_anon) else: "—"
-        obs_tail = label(s.zh, " · file ", " · 文件 ") + of + label(s.zh, " · anon ", " · 匿名 ") + oa
+    if s.smart_scope_observation_valid == 1:
+        obs_tail = label(s.zh, " · scope file ", " · 范围文件 ") + result_signed(s.smart_scope_file_delta) + label(s.zh, " · scope anon ", " · 范围匿名 ") + result_signed(s.smart_scope_anon_delta)
     let counts = label(s.zh, "Requested ", "已请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2 + obs_tail
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 8), smart_fit(s, counts, panel), secondary, size=7.0)
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 9), smart_fit(s, smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh), panel), secondary, size=7.0)
@@ -4727,11 +4986,10 @@ fn smart_draw_advanced(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, start_ro
     # use the flow. R8: rows stop at 10 — row 11 is the advanced-entry line.
     let mut row = start_row
     if row > 10: return
-    if s.smart_zram_used_delta >= 0 or s.smart_total_net >= 0:
-        let zc = if s.smart_zram_used_delta >= 0: bal_mib_short(s.smart_zram_used_delta) else: "—"
-        let net = if s.smart_total_net >= 0: bal_mib_short(s.smart_total_net) else: "—"
+    if s.smart_zram_used_delta >= 0 or s.smart_zram_device_count > 0:
+        let zc = result_signed(s.smart_zram_used_delta)
         let dev = f"{s.smart_zram_healthy}/{s.smart_zram_unhealthy}"
-        let line = label(s.zh, "ZRAM cost ", "ZRAM 代价 ") + zc + label(s.zh, " · net estimate ", " · 净收益估算 ") + net + label(s.zh, " · healthy/unhealthy devices ", " · 健康/异常设备 ") + dev
+        let line = label(s.zh, "ZRAM host observation: aggregate used delta ", "ZRAM 整机观测：聚合占用变化 ") + zc + label(s.zh, " · healthy/unhealthy devices ", " · 健康/异常设备 ") + dev
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, line, panel), secondary, size=7.0)
         row += 1
     for scope in s.smart_scopes:
@@ -5291,7 +5549,7 @@ fn deep_state_text(zh: bool, code: i64, rounds: i64, eagain: i64, net_mib: f64, 
 const PULSE_NOTHING_RECLAIMABLE: i64 = 64 * 1048576
 const PULSE_PSI_BUSY_CENTI: i64 = 1500
 
-fn pulse_gain_text(bytes: i64) -> string:
+fn pulse_delta_text(bytes: i64) -> string:
     if bytes < 0:
         return "-" + bal_mib_short(-bytes)
     "+" + bal_mib_short(bytes)
@@ -5300,22 +5558,24 @@ fn pulse_gain_text(bytes: i64) -> string:
 # zero. They render differently on purpose.
 fn pulse_measured_text(bytes: i64) -> string:
     if bytes == -1: return "—"
-    pulse_gain_text(bytes)
+    pulse_delta_text(bytes)
 
 fn pulse_psi_text(centi: i64) -> string:
     if centi < 0: return "—"
     f"{centi // 100}.{centi % 100}%"
 
 fn pulse_headline(zh: bool, settled: i64) -> string:
+    if settled == -1:
+        return label(zh, "Host MemAvailable observation unavailable.", "整机可用内存观测不可用。")
     if settled < 0:
         return label(zh,
-            "Memory already fell back after the run (the system is refilling caches).",
-            "释放后内存已回落（系统正在重新填充缓存）。")
-    # Q18 wording: under 64 MiB the run did not observe a usable gain, and says
-    # that instead of dressing the number up or flattening it to zero.
+            "Host MemAvailable fell after the run (observed; background load not excluded).",
+            "运行后整机可用内存回落（观测值；未排除背景负载）。")
+    # Q18 wording: under 64 MiB the run did not observe a clear increase, and
+    # says that instead of dressing the number up or flattening it to zero.
     if settled < PULSE_NOTHING_RECLAIMABLE:
-        return label(zh, "No measurable gain this round.", "本轮未观察到明显可用内存增量。")
-    label(zh, "Steady gain 30 s later: ", "30 秒后稳态净增：") + pulse_gain_text(settled)
+        return label(zh, "No clear host MemAvailable increase this round.", "本轮未观察到明显的整机可用内存增加。")
+    label(zh, "Host MemAvailable change 30 s later: ", "30 秒后整机可用内存变化：") + pulse_delta_text(settled)
 
 # The four-way outcome class (Q18-D): a headline word the panel can carry next
 # to the numbers, so "what kind of answer is this" never has to be inferred
@@ -5323,10 +5583,12 @@ fn pulse_headline(zh: bool, settled: i64) -> string:
 fn pulse_outcome_text(zh: bool, settled: i64, requested: i64) -> string:
     if requested <= 0:
         return label(zh, "Outcome: no eligible target.", "结果分类：无合格目标。")
+    if settled == -1:
+        return label(zh, "Outcome: observation unavailable.", "结果分类：观测不可用。")
     if settled < 0:
         return label(zh, "Outcome: observed change (fell back).", "结果分类：观测变化（已回落）。")
     if settled < PULSE_NOTHING_RECLAIMABLE:
-        return label(zh, "Outcome: observed change, no obvious gain.", "结果分类：观测变化，无明显增量。")
+        return label(zh, "Outcome: observed change, no obvious increase.", "结果分类：观测变化，无明显增加。")
     label(zh, "Outcome: request accepted.", "结果分类：请求成功。")
 
 fn pulse_take_snapshot(s: &mut MainWindow, source: i64):
@@ -6540,10 +6802,10 @@ fn main():
         smart_settle_ticks: 0, smart_settled30: -1, smart_settled60: -1,
         smart_settled300: -1, smart_done30: false, smart_done60: false,
         smart_done300: false, smart_observed_file: -1, smart_observed_anon: -1,
-        smart_zram_used_delta: -1, smart_zram_compr_delta: -1, smart_anon_net: -1, smart_total_net: -1,
+        smart_zram_used_delta: -1, smart_zram_compr_delta: -1,
         smart_zram_healthy: -1, smart_zram_unhealthy: -1,
         smart_telemetry_path: "",
-        smart_mode: 1, smart_target_tenths: initial_target_tenths, smart_outcome: "", smart_target_kind: 0, smart_target_bytes: 0,
+        smart_mode: 1, smart_target_tenths: initial_target_tenths, smart_execution_outcome: "", smart_execution_outcome_code: -1, smart_target_kind: 0, smart_target_bytes: 0,
         smart_target_met: 0, smart_mem_used_before: -1, smart_mem_used_after: -1,
         smart_mem_used_settled: -1, smart_target_gap_before: -1, smart_target_gap_after: -1,
         smart_partial_observed: -1, smart_swap_cached_before: -1, smart_swap_cached_after: -1,
@@ -6556,6 +6818,20 @@ fn main():
         smart_duration_ms: -1, smart_telemetry_valid: -1, smart_mem_available_before: -1,
         smart_mem_available_after: -1, smart_peak_delta: -1, smart_settled_delta: -1,
         smart_zram_ratio_centi: -1, smart_zram_room_anon: -1, smart_self_cgroup_skipped: -1,
+        smart_scope_observation_valid: 0, smart_scope_file_before: -1, smart_scope_file_after: -1,
+        smart_scope_file_delta: -1, smart_scope_anon_before: -1, smart_scope_anon_after: -1,
+        smart_scope_anon_delta: -1, smart_scope_swap_before: -1, smart_scope_swap_after: -1,
+        smart_scope_swap_delta: -1, smart_scope_refault_file_pages: -1,
+        smart_scope_refault_anon_pages: -1, smart_scope_observation_source: "",
+        smart_scope_observation_window: "", smart_host_observation_valid: 0,
+        smart_host_mem_free_before: -1, smart_host_mem_free_after: -1,
+        smart_host_mem_free_delta: -1, smart_host_psi_before_centi: -1,
+        smart_host_psi_after_centi: -1, smart_host_psi_peak_centi: -1,
+        smart_host_swap_in_pages: -1, smart_host_swap_out_pages: -1,
+        smart_host_refault_anon_pages: -1, smart_host_refault_file_pages: -1,
+        smart_host_observation_source: "", smart_host_observation_window: "",
+        smart_causal_attribution_possible: 0, smart_zram_device_count: 0,
+        smart_zram_devices_json: "[]", smart_zram_devices_text: "",
         auto_product_active: false, auto_product_last_outcome: "", auto_product_last_stop: "",
         auto_product_last_observed_file: -1, auto_product_last_observed_anon: -1,
         auto_product_last_accepted: -1, auto_product_last_duration_ms: -1,
@@ -6582,7 +6858,6 @@ fn main():
         auto_product_last_protected_writing: -1, auto_product_last_protected_unknown: -1,
         auto_product_last_mem_used_settled: -1, auto_product_last_mem_used_30s: -1,
         auto_product_last_mem_used_60s: -1, auto_product_last_mem_used_300s: -1,
-        auto_product_last_outcome_name: "",
         pulse_scopes_considered: 0, pulse_scopes_pulsed: 0, pulse_scopes_restored: 0,
         pulse_restore_failures: 0, pulse_psi_aborts: 0, pulse_scopes_skipped_small: 0,
         pulse_peak_gain_bytes: -1, pulse_settled_gain_bytes: -1,
