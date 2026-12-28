@@ -192,6 +192,24 @@ const char *mr_zram_gui_mm_stat_summary(void);
  * it: see the phase-2 note in zram_status.c. */
 int64_t mr_zram_gui_policy_state(void);
 
+/* R18 multi-device pool view (read-only, refreshed with mr_zram_gui_refresh). */
+int64_t mr_system_page_size(void);
+int64_t mr_zram_gui_pool_device_count(void);
+int64_t mr_zram_gui_pool_healthy_count(void);
+int64_t mr_zram_gui_pool_unhealthy_count(void);
+int64_t mr_zram_gui_pool_disksize(void);
+int64_t mr_zram_gui_pool_orig(void);
+int64_t mr_zram_gui_pool_compr(void);
+int64_t mr_zram_gui_pool_used(void);
+int64_t mr_zram_gui_pool_room_anon(void);
+int64_t mr_zram_gui_pool_room_physical(void);
+int64_t mr_zram_gui_pool_room_logical(void);
+int64_t mr_zram_gui_pool_unlimited(void);
+const char *mr_zram_gui_pool_algorithm(void);
+int64_t mr_zram_gui_pool_swap_used_kb(void);
+int64_t mr_zram_gui_pool_swap_size_kb(void);
+int64_t mr_zram_gui_pool_failed_writes(void);
+
 /* Number of non-zram swap entries seen (swapfiles). Read for the reason text
  * only -- the GUI never touches them. */
 int64_t mr_zram_gui_other_swap_count(void);

@@ -31,6 +31,9 @@ use std/fs
 use std/string
 use std/time
 
+extern fn mr_system_page_size() -> i64
+extern fn mr_zram_gui_mm_stat_summary() -> string
+
 # ---- contract §1.1: whole-machine snapshot --------------------------------
 #
 # All *_kib fields are kibibytes as reported (meminfo rows are kB, /proc/swaps
@@ -75,6 +78,8 @@ pub struct SysSnapshot:
     pgrefault_kib_per_s: i64
     # 1 when meminfo itself was readable; without it no panel can render.
     ok: bool
+    # R18: kernel page size used for page-count conversions (sysconf).
+    page_bytes: i64
 
 pub fn empty_sys() -> SysSnapshot:
     SysSnapshot(timestamp_unix: -1, memtotal_kib: -1, memavailable_kib: -1,
@@ -86,7 +91,8 @@ pub fn empty_sys() -> SysSnapshot:
                 psi_some_avg10_centi: -1, psi_full_avg10_centi: -1,
                 zram_used_orig_kib: -1, zram_used_compr_kib: -1,
                 swap_total_kib: -1, swap_used_kib: -1,
-                pgactivate_kib_per_s: -1, pgrefault_kib_per_s: -1, ok: false)
+                pgactivate_kib_per_s: -1, pgrefault_kib_per_s: -1, ok: false,
+                page_bytes: 4096)
 
 # ---- contract §1.2: one user cgroup leaf ----------------------------------
 
@@ -255,9 +261,8 @@ fn refault_pages(text: &string) -> i64:
 # ---- rates -----------------------------------------------------------------
 
 pub fn page_size() -> i64:
-    # The page size of every Linux this product targets (x86-64, ARM64).
-    # The Python CLI uses the kernel's real value; a mismatch can only shift
-    # the KiB/s rates, never the sign of a delta.
+    let live = mr_system_page_size()
+    if live > 0: return live
     4096
 
 pub fn rate_kib_per_s(before: i64, after: i64, dt_ms: i64, page_bytes: i64) -> i64:
@@ -299,6 +304,7 @@ pub fn parse_sys(meminfo: &string, vmstat: &string, pressure: &string,
     data.swap_total_kib = swap.0
     data.swap_used_kib = swap.1
     data.ok = data.memtotal_kib > 0 and data.memavailable_kib >= 0
+    data.page_bytes = page_size()
     data
 
 pub fn apply_vmstat_rates(data: &mut SysSnapshot, before: &string,
@@ -322,7 +328,7 @@ pub fn sample_sys() -> SysSnapshot!string:
     let pressure = fs.read("/proc/pressure/memory") catch e: ""
     data.psi_some_avg10_centi = psi_centi(&pressure, "some")
     data.psi_full_avg10_centi = psi_centi(&pressure, "full")
-    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    let mm_stat = mr_zram_gui_mm_stat_summary()
     data.zram_used_orig_kib = bytes_to_kib(mm_stat_col(&mm_stat, 0))
     data.zram_used_compr_kib = bytes_to_kib(mm_stat_col(&mm_stat, 1))
     let swaps = fs.read("/proc/swaps") catch e: ""

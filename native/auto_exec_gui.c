@@ -21,7 +21,7 @@ int64_t mr_auto_gui_round(int32_t enabled, int32_t threshold_percent,
                           int32_t cooldown_min, int32_t hysteresis_percent,
                           int32_t interval_enable, int32_t interval_min,
                           int64_t psi_guard_centi, int64_t mechanism_mask,
-                          int32_t mem_available_centi, int32_t psi_some_centi,
+                          int32_t mem_used_centi, int32_t psi_some_centi,
                           int32_t trigger_source, int64_t now_ms,
                           int64_t mem_available_bytes) {
     if (!gui_state_ready) {
@@ -40,7 +40,7 @@ int64_t mr_auto_gui_round(int32_t enabled, int32_t threshold_percent,
 
     struct mr_auto_input input;
     input.now_ms = (uint64_t)now_ms;
-    input.mem_available_centi = (uint32_t)mem_available_centi;
+    input.mem_used_centi = (uint32_t)mem_used_centi;
     input.psi_some_centi = (uint32_t)psi_some_centi;
     input.trigger_source = trigger_source;
 
@@ -72,6 +72,43 @@ int64_t mr_auto_gui_round(int32_t enabled, int32_t threshold_percent,
     last_mechanism = res.mechanism;
     last_accepted = res.accepted_bytes;
     return 100 + res.status;
+}
+
+int64_t mr_auto_gui_decide(int32_t enabled, int32_t threshold_percent,
+                           int32_t cooldown_min, int32_t hysteresis_percent,
+                           int32_t interval_enable, int32_t interval_min,
+                           int64_t psi_guard_centi, int64_t mechanism_mask,
+                           int32_t mem_used_centi, int32_t psi_some_centi,
+                           int32_t trigger_source, int64_t now_ms,
+                           int64_t mem_available_bytes) {
+    (void)mem_available_bytes;
+    if (!gui_state_ready) {
+        mr_auto_state_init(&gui_state);
+        gui_state_ready = 1;
+    }
+    struct mr_auto_rules rules;
+    mr_auto_rules_from_values(enabled, threshold_percent, cooldown_min, &rules);
+    rules.hysteresis_percent = hysteresis_percent;
+    rules.interval_enable = interval_enable;
+    rules.interval_min = interval_min;
+    rules.psi_guard_centi = (uint32_t)psi_guard_centi;
+    rules.mechanism_mask = (uint32_t)mechanism_mask;
+    mr_auto_rules_clamp(&rules);
+    struct mr_auto_input input;
+    input.now_ms = (uint64_t)now_ms;
+    input.mem_used_centi = (uint32_t)mem_used_centi;
+    input.psi_some_centi = (uint32_t)psi_some_centi;
+    input.trigger_source = trigger_source;
+    struct mr_auto_decision_out out;
+    mr_auto_rules_decide(&rules, &gui_state, &input, &out);
+    last_decision = out.decision;
+    if (out.decision == MR_AUTO_DECISION_TRIGGER) {
+        last_exec_bits = (int64_t)mr_auto_executable_mechanisms(
+            &rules, mr_auto_sched_gate_default);
+    } else {
+        last_exec_bits = 0;
+    }
+    return out.decision;
 }
 
 int64_t mr_auto_gui_last_decision(void) { return last_decision; }

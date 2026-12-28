@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "capacity_ledger.h"
+#include "zram_stats.h"
 
 #define MR_CAP_READ_CAP 65536u
 
@@ -368,28 +369,64 @@ int mr_cap_ledger_read(const char *root, struct mr_cap_ledger *out)
         parse_swaps(buf, out);
     }
 
-    /* zram */
-    snprintf(path, sizeof(path), "%s/sys/block/zram0/disksize", root);
-    int have_disksize = 0;
-    if (read_file(path, buf, sizeof(buf)) == 0) {
-        have_disksize = parse_u64_file(buf, &out->zram_disksize);
-    }
-    snprintf(path, sizeof(path), "%s/sys/block/zram0/mm_stat", root);
-    int have_mmstat = 0;
-    if (read_file(path, buf, sizeof(buf)) == 0) {
-        const char *nl = strchr(buf, '\n');
-        size_t len = (nl != NULL) ? (size_t)(nl - buf) : strlen(buf);
-        char mmline[256];
-        if (len >= sizeof(mmline)) len = sizeof(mmline) - 1;
-        memcpy(mmline, buf, len);
-        mmline[len] = '\0';
-        parse_mm_stat(mmline, out);
-        have_mmstat = (out->zram_mem_used != 0 || out->zram_orig_data != 0);
-    }
-    if (have_disksize && have_mmstat) {
-        out->zram_present = 1;
-    } else {
-        out->missing |= MR_CAP_MISSING_ZRAM;
+    /* zram: read every zramN through the shared multi-device reader. */
+    {
+        char sys_root[512], swaps_path[512];
+        snprintf(sys_root, sizeof(sys_root), "%s/sys", root);
+        snprintf(swaps_path, sizeof(swaps_path), "%s/proc/swaps", root);
+        struct mr_zram_pool pool;
+        int pool_ok = mr_zram_pool_read(sys_root, swaps_path, &pool) == 0;
+        if (pool_ok && pool.any_readable) {
+            out->zram_present = 1;
+            out->zram_device_count = (uint32_t)pool.count;
+            out->zram_healthy_count = (uint32_t)pool.healthy_count;
+            out->zram_unhealthy_count = (uint32_t)pool.unhealthy_count;
+            out->zram_swap_healthy_count = (uint32_t)pool.healthy_swap_count;
+            out->zram_swap_unhealthy_count = (uint32_t)pool.unhealthy_swap_count;
+            out->zram_total_disksize = (uint64_t)pool.total_disksize;
+            out->zram_total_orig = (uint64_t)pool.total_orig;
+            out->zram_total_compr = (uint64_t)pool.total_compr;
+            out->zram_total_used = (uint64_t)pool.total_used;
+            out->zram_total_max_used = (uint64_t)pool.total_max_used;
+            out->zram_swap_size = (uint64_t)pool.swap_zram_size_kb * 1024u;
+            out->zram_swap_used = (uint64_t)pool.swap_zram_used_kb * 1024u;
+            out->zram_room_anon = (uint64_t)pool.healthy_room_anon;
+            out->zram_room_physical = (uint64_t)pool.healthy_room_physical;
+            out->zram_room_logical = (uint64_t)pool.healthy_room_logical;
+            out->zram_unlimited = (uint32_t)pool.healthy_unlimited;
+            const struct mr_zram_dev *d = mr_zram_pool_find(&pool, "zram0");
+            if (d == NULL || !d->readable) {
+                for (int i = 0; i < pool.count; i++) {
+                    if (pool.dev[i].readable) { d = &pool.dev[i]; break; }
+                }
+            }
+            if (d != NULL && d->readable) {
+                out->zram_disksize = (uint64_t)d->disksize;
+                out->zram_orig_data = (uint64_t)d->orig;
+                out->zram_compr_data = (uint64_t)d->compr;
+                out->zram_mem_used = (uint64_t)d->used;
+                out->zram_max_used = (uint64_t)d->max_used;
+            }
+        } else {
+            snprintf(path, sizeof(path), "%s/sys/block/zram0/disksize", root);
+            int have_disksize = 0;
+            if (read_file(path, buf, sizeof(buf)) == 0)
+                have_disksize = parse_u64_file(buf, &out->zram_disksize);
+            snprintf(path, sizeof(path), "%s/sys/block/zram0/mm_stat", root);
+            int have_mmstat = 0;
+            if (read_file(path, buf, sizeof(buf)) == 0) {
+                const char *nl = strchr(buf, '\n');
+                size_t len = (nl != NULL) ? (size_t)(nl - buf) : strlen(buf);
+                char mmline[256];
+                if (len >= sizeof(mmline)) len = sizeof(mmline) - 1;
+                memcpy(mmline, buf, len);
+                mmline[len] = '\0';
+                parse_mm_stat(mmline, out);
+                have_mmstat = (out->zram_mem_used != 0 || out->zram_orig_data != 0);
+            }
+            if (have_disksize && have_mmstat) out->zram_present = 1;
+            else out->missing |= MR_CAP_MISSING_ZRAM;
+        }
     }
 
     /* top-level cgroups */
@@ -495,14 +532,26 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
     }
     out->zram_slots_used_centi = zram_slots_max_centi;
     out->zram_room_bytes = sat_sub(led->zram_disksize, led->zram_mem_used);
+    out->zram_room_anon_bytes = led->zram_device_count > 0u
+                                    ? led->zram_room_anon
+                                    : out->zram_room_bytes;
+    out->zram_unhealthy_devices = led->zram_swap_unhealthy_count;
 
     /* R8 (B4): zram pool high-water occupancy and disk-swap headroom. Both
      * are evidence about whether pushing MORE anonymous pages out of RAM is
      * safe; neither is derivable from the current pool size alone. */
-    out->zram_high_water_centi =
-        (led->zram_disksize != 0u && led->zram_max_used != 0u)
-            ? (uint32_t)((led->zram_max_used * 10000u) / led->zram_disksize)
-            : 0u;
+    if (led->zram_device_count > 0u) {
+        out->zram_high_water_centi =
+            (led->zram_total_disksize != 0u && led->zram_total_max_used != 0u)
+                ? (uint32_t)((led->zram_total_max_used * 10000u) /
+                             led->zram_total_disksize)
+                : 0u;
+    } else {
+        out->zram_high_water_centi =
+            (led->zram_disksize != 0u && led->zram_max_used != 0u)
+                ? (uint32_t)((led->zram_max_used * 10000u) / led->zram_disksize)
+                : 0u;
+    }
     out->disk_swap_full_centi = 0u;
     for (uint32_t i = 0; i < led->swap_devices; i++) {
         if (led->swap[i].is_zram || led->swap[i].size == 0u) continue;
@@ -515,12 +564,15 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
     /* Net physical gain per logical byte pushed into zram at the observed
      * ratio: room * (orig - compr) / orig, computed in per-mille steps to
      * stay inside 64-bit math. Unknown ratio -> no anon-squash budget. */
-    int ratio_ok = (led->zram_orig_data != 0u && led->zram_compr_data != 0u &&
-                    led->zram_orig_data > led->zram_compr_data);
+    uint64_t ratio_orig = led->zram_device_count > 0u ? led->zram_total_orig
+                                                       : led->zram_orig_data;
+    uint64_t ratio_compr = led->zram_device_count > 0u ? led->zram_total_compr
+                                                        : led->zram_compr_data;
+    int ratio_ok = (ratio_orig != 0u && ratio_compr != 0u &&
+                    ratio_orig > ratio_compr);
     if (ratio_ok) {
-        uint64_t k = ((led->zram_orig_data - led->zram_compr_data) * 1000u) /
-                     led->zram_orig_data;
-        out->zram_net_gain_bytes = (out->zram_room_bytes * k) / 1000u;
+        uint64_t k = ((ratio_orig - ratio_compr) * 1000u) / ratio_orig;
+        out->zram_net_gain_bytes = (out->zram_room_anon_bytes * k) / 1000u;
     }
 
     out->psi_some_centi = led->psi_some_avg10_centi;
@@ -559,6 +611,11 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
         bn_bits |= MR_CAP_BN_ZRAM_SLOTS;
         gate_anon = 1;
     }
+    if (led->zram_device_count > 0u &&
+        (led->zram_swap_unhealthy_count > 0u || led->zram_swap_healthy_count == 0u)) {
+        bn_bits |= MR_CAP_BN_ZRAM_UNHEALTHY;
+        gate_anon = 1;
+    }
     if (!ratio_ok || led->zram_present == 0u) {
         bn_bits |= MR_CAP_BN_ZRAM_RATIO;
         gate_anon = 1;
@@ -566,9 +623,13 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
     /* R8 (B4): zram pool high-water near disksize, or a disk swap device
      * nearly full — both refuse the ANONYMOUS budget (advanced reclaim).
      * File-page reclaim stays eligible: it never lands on swap. */
-    if (led->zram_present != 0u && led->zram_disksize != 0u &&
+    uint64_t hw_max = led->zram_device_count > 0u ? led->zram_total_max_used
+                                                   : led->zram_max_used;
+    uint64_t hw_disksize = led->zram_device_count > 0u ? led->zram_total_disksize
+                                                       : led->zram_disksize;
+    if (led->zram_present != 0u && hw_disksize != 0u &&
         (out->zram_high_water_centi >= cfg->zram_high_water_gate_centi ||
-         led->zram_max_used == 0u)) {
+         hw_max == 0u)) {
         /* R8-R1 (B2): a truncated mm_stat leaves mem_used_max at 0 — the
          * high water is then UNKNOWN, which refuses the anonymous budget
          * exactly like a measured 90%+ would. */
@@ -638,7 +699,9 @@ uint64_t mr_cap_swapped_receipt_bytes(const struct mr_cap_ledger *led)
             disk_swap = sat_add(disk_swap, kib_to_bytes(led->swap[i].used));
         }
     }
-    return sat_add(disk_swap, led->zram_mem_used);
+    uint64_t zram_used = led->zram_device_count > 0u ? led->zram_total_used
+                                                      : led->zram_mem_used;
+    return sat_add(disk_swap, zram_used);
 }
 
 /* ------------------------------------------------------------- names */
@@ -664,6 +727,7 @@ const char *mr_cap_bottleneck_name(uint32_t bit)
     case MR_CAP_BN_ZRAM_HIGH_WATER: return "zram_high_water";
     case MR_CAP_BN_DISK_SWAP_NEAR_FULL: return "disk_swap_near_full";
     case MR_CAP_BN_SWAP_TELEMETRY: return "swap_telemetry_unavailable";
+    case MR_CAP_BN_ZRAM_UNHEALTHY: return "zram_unhealthy";
     default: return "unknown";
     }
 }

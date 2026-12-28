@@ -25,6 +25,7 @@ struct mr_zram_dev {
     int present;
     int readable;
     int healthy;
+    int degraded;
     int in_swaps;
     int priority;
     int64_t disksize;
@@ -49,6 +50,8 @@ struct mr_zram_pool {
     int any_readable;
     int healthy_count;
     int unhealthy_count;
+    int healthy_swap_count;
+    int unhealthy_swap_count;
     int healthy_unlimited;
     int swaps_readable;
     struct mr_zram_dev dev[MR_ZRAM_MAX_DEVICES];
@@ -65,6 +68,10 @@ struct mr_zram_pool {
     int64_t healthy_used;
     int64_t healthy_max_used;
     int64_t healthy_ratio_centi;
+    int64_t healthy_swap_orig;
+    int64_t healthy_swap_compr;
+    int64_t healthy_swap_used;
+    int64_t healthy_swap_ratio_centi;
     int64_t healthy_room_logical;
     int64_t healthy_room_physical;
     int64_t healthy_room_anon;
@@ -143,7 +150,9 @@ static inline int mr_zram_parse_u64(const char *text, int64_t *out)
     return 0;
 }
 
-static inline int mr_zram_parse_swaps(const char *path, struct mr_zram_pool *pool)
+static inline int mr_zram_name_is_device(const char *name);
+
+static inline int mr_zram_pool_parse_swaps(const char *path, struct mr_zram_pool *pool)
 {
     if (pool == NULL) return -1;
     pool->swaps_readable = 0;
@@ -164,12 +173,12 @@ static inline int mr_zram_parse_swaps(const char *path, struct mr_zram_pool *poo
         int prio = 0;
         if (sscanf(line, "%127s %15s %llu %llu %d", name, type, &size_kb,
                    &used_kb, &prio) == 5) {
-            int is_zram = strstr(name, "zram") != NULL;
+            const char *base = strrchr(name, '/');
+            base = base ? base + 1 : name;
+            int is_zram = mr_zram_name_is_device(base);
             if (is_zram) {
                 pool->swap_zram_size_kb += (int64_t)size_kb;
                 pool->swap_zram_used_kb += (int64_t)used_kb;
-                const char *base = strrchr(name, '/');
-                base = base ? base + 1 : name;
                 for (int i = 0; i < pool->count; i++) {
                     if (strcmp(pool->dev[i].name, base) == 0) {
                         pool->dev[i].in_swaps = 1;
@@ -202,7 +211,7 @@ static inline int mr_zram_name_is_device(const char *name)
     return 1;
 }
 
-static inline void mr_zram_read_device(const char *block_dir, const char *name,
+static inline void mr_zram_pool_read_device(const char *block_dir, const char *name,
                                        struct mr_zram_dev *d)
 {
     memset(d, 0, sizeof *d);
@@ -258,8 +267,11 @@ static inline void mr_zram_read_device(const char *block_dir, const char *name,
         mr_zram_parse_u64(text, &v) == 0 && d->limit == 0 && v > 0)
         d->limit = v;
     d->readable = 1;
-    d->healthy = (d->disksize > 0 && d->failed_reads == 0 &&
-                  d->failed_writes == 0) ? 1 : 0;
+    /* Health is operational state: readable with a positive disksize and no
+     * read failures.  Historical failed_writes are reported separately as
+     * degraded; new failed_writes are detected by mr_zram_pool_delta(). */
+    d->healthy = (d->disksize > 0 && d->failed_reads == 0) ? 1 : 0;
+    d->degraded = (d->failed_reads > 0 || d->failed_writes > 0) ? 1 : 0;
     if (d->orig > 0 && d->compr > 0)
         d->ratio_centi = d->orig * 100 / d->compr;
 }
@@ -270,6 +282,8 @@ static inline void mr_zram_pool_summarize(struct mr_zram_pool *pool)
     pool->any_readable = 0;
     pool->healthy_count = 0;
     pool->unhealthy_count = 0;
+    pool->healthy_swap_count = 0;
+    pool->unhealthy_swap_count = 0;
     pool->healthy_unlimited = 0;
     pool->total_disksize = pool->total_orig = pool->total_compr = 0;
     pool->total_used = pool->total_max_used = 0;
@@ -277,12 +291,20 @@ static inline void mr_zram_pool_summarize(struct mr_zram_pool *pool)
     pool->healthy_disksize = pool->healthy_orig = pool->healthy_compr = 0;
     pool->healthy_used = pool->healthy_max_used = 0;
     pool->healthy_ratio_centi = 0;
+    pool->healthy_swap_orig = 0;
+    pool->healthy_swap_compr = 0;
+    pool->healthy_swap_used = 0;
+    pool->healthy_swap_ratio_centi = 0;
     pool->healthy_room_logical = 0;
     pool->healthy_room_physical = 0;
     pool->healthy_room_anon = 0;
     for (int i = 0; i < pool->count; i++) {
         struct mr_zram_dev *d = &pool->dev[i];
-        if (!d->readable) continue;
+        if (!d->readable) {
+            pool->unhealthy_count++;
+            if (d->in_swaps) pool->unhealthy_swap_count++;
+            continue;
+        }
         pool->any_readable = 1;
         pool->total_disksize += d->disksize;
         pool->total_orig += d->orig;
@@ -293,6 +315,7 @@ static inline void mr_zram_pool_summarize(struct mr_zram_pool *pool)
         pool->total_failed_writes += d->failed_writes;
         if (!d->healthy) {
             pool->unhealthy_count++;
+            if (d->in_swaps) pool->unhealthy_swap_count++;
             continue;
         }
         pool->healthy_count++;
@@ -301,27 +324,45 @@ static inline void mr_zram_pool_summarize(struct mr_zram_pool *pool)
         pool->healthy_compr += d->compr;
         pool->healthy_used += d->used;
         pool->healthy_max_used += d->max_used;
+        if (d->in_swaps) {
+            pool->healthy_swap_count++;
+            pool->healthy_swap_orig += d->orig;
+            pool->healthy_swap_compr += d->compr;
+            pool->healthy_swap_used += d->used;
+        }
+        /* Physical room is reported for every healthy device with an
+         * explicit mem_limit.  Anonymous budget room is swap-only: a ZRAM
+         * device that is not enabled as swap cannot receive anonymous pages. */
         int64_t logical = d->disksize > d->orig ? d->disksize - d->orig : 0;
-        pool->healthy_room_logical += logical;
+        int64_t anon = 0;
         if (d->limit > 0) {
             int64_t physical = d->limit > d->used ? d->limit - d->used : 0;
             pool->healthy_room_physical += physical;
-            double ratio = (d->orig > 0 && d->compr > 0)
-                               ? (double)d->orig / (double)d->compr
-                               : 1.0;
-            double anon_d = (double)physical * ratio;
-            int64_t anon = anon_d >= (double)INT64_MAX ? INT64_MAX
-                                                       : (int64_t)anon_d;
-            if (anon > logical) anon = logical;
-            pool->healthy_room_anon += anon;
-        } else {
+            if (d->in_swaps) {
+                double ratio = (d->orig > 0 && d->compr > 0)
+                                   ? (double)d->orig / (double)d->compr
+                                   : 1.0;
+                double anon_d = (double)physical * ratio;
+                anon = anon_d >= (double)INT64_MAX ? INT64_MAX : (int64_t)anon_d;
+                if (anon > logical) anon = logical;
+            }
+        } else if (d->in_swaps) {
             pool->healthy_unlimited = 1;
-            pool->healthy_room_physical += logical;
-            pool->healthy_room_anon += logical;
+            anon = logical;
+        }
+        if (d->in_swaps) {
+            /* Never sum logical room across devices as a guaranteed anon
+             * budget.  Report the largest single-device room. */
+            if (logical > pool->healthy_room_logical)
+                pool->healthy_room_logical = logical;
+            if (anon > pool->healthy_room_anon) pool->healthy_room_anon = anon;
         }
     }
     if (pool->healthy_orig > 0 && pool->healthy_compr > 0)
         pool->healthy_ratio_centi = pool->healthy_orig * 100 / pool->healthy_compr;
+    if (pool->healthy_swap_orig > 0 && pool->healthy_swap_compr > 0)
+        pool->healthy_swap_ratio_centi =
+            pool->healthy_swap_orig * 100 / pool->healthy_swap_compr;
 }
 
 static inline int mr_zram_pool_read(const char *sys_root,
@@ -342,7 +383,7 @@ static inline int mr_zram_pool_read(const char *sys_root,
         struct dirent *e;
         while ((e = readdir(dir)) != NULL && out->count < MR_ZRAM_MAX_DEVICES) {
             if (!mr_zram_name_is_device(e->d_name)) continue;
-            mr_zram_read_device(block_dir, e->d_name, &out->dev[out->count]);
+            mr_zram_pool_read_device(block_dir, e->d_name, &out->dev[out->count]);
             out->count++;
         }
         (void)closedir(dir);
@@ -353,7 +394,7 @@ static inline int mr_zram_pool_read(const char *sys_root,
         snprintf(swaps_buf, sizeof swaps_buf, "/proc/swaps");
         swaps = swaps_buf;
     }
-    (void)mr_zram_parse_swaps(swaps, out);
+    (void)mr_zram_pool_parse_swaps(swaps, out);
     mr_zram_pool_summarize(out);
     return out->count > 0 ? 0 : -1;
 }
@@ -371,7 +412,7 @@ static inline int mr_zram_pool_room(const struct mr_zram_pool *pool,
     if (room_physical) *room_physical = 0;
     if (unlimited) *unlimited = 0;
     if (pool == NULL) return -1;
-    uint64_t anon_total = 0, logical_total = 0, physical_total = 0;
+    uint64_t anon_max = 0, logical_max = 0, physical_total = 0;
     int any_unlimited = 0;
     for (int i = 0; i < pool->count; i++) {
         const struct mr_zram_dev *d = &pool->dev[i];
@@ -381,28 +422,31 @@ static inline int mr_zram_pool_room(const struct mr_zram_pool *pool,
             continue;
         uint64_t logical = d->disksize > d->orig
                                ? (uint64_t)(d->disksize - d->orig) : 0;
-        logical_total += logical;
+        uint64_t anon = 0;
         if (d->limit > 0) {
             uint64_t physical = d->limit > d->used
                                     ? (uint64_t)(d->limit - d->used) : 0;
             if (physical > reserve_bytes) physical -= reserve_bytes;
             else physical = 0;
             physical_total += physical;
-            double ratio = (d->orig > 0 && d->compr > 0)
-                               ? (double)d->orig / (double)d->compr : 1.0;
-            double anon_d = (double)physical * ratio;
-            uint64_t anon = anon_d >= (double)UINT64_MAX
-                                ? UINT64_MAX : (uint64_t)anon_d;
-            if (anon > logical) anon = logical;
-            anon_total += anon;
-        } else {
+            if (d->in_swaps) {
+                double ratio = (d->orig > 0 && d->compr > 0)
+                                   ? (double)d->orig / (double)d->compr : 1.0;
+                double anon_d = (double)physical * ratio;
+                anon = anon_d >= (double)UINT64_MAX ? UINT64_MAX : (uint64_t)anon_d;
+                if (anon > logical) anon = logical;
+            }
+        } else if (d->in_swaps) {
             any_unlimited = 1;
-            physical_total += logical;
-            anon_total += logical;
+            anon = logical;
+        }
+        if (d->in_swaps) {
+            if (logical > logical_max) logical_max = logical;
+            if (anon > anon_max) anon_max = anon;
         }
     }
-    if (room_anon) *room_anon = anon_total;
-    if (room_logical) *room_logical = logical_total;
+    if (room_anon) *room_anon = anon_max;
+    if (room_logical) *room_logical = logical_max;
     if (room_physical) *room_physical = physical_total;
     if (unlimited) *unlimited = any_unlimited;
     return 0;

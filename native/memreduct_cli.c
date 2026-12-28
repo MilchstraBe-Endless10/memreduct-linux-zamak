@@ -79,13 +79,14 @@ static const char *scope_root(void)
 
 struct scope_row {
     char rel[256];
-    int64_t current, anon, file, inactive_file, inactive_anon, local_psi;
+    int64_t current, anon, file, inactive_file, inactive_anon, swapcached, local_psi;
 };
 
 static int read_scope_row(const char *root, const char *rel, struct scope_row *r)
 {
     memset(r, 0, sizeof *r);
     r->current = r->anon = r->file = r->inactive_file = r->inactive_anon = -1;
+    r->swapcached = -1;
     r->local_psi = -1;
     snprintf(r->rel, sizeof r->rel, "%s", rel);
     int fd = mr_bal_exec_open_scope_rel(root, rel);
@@ -104,6 +105,7 @@ static int read_scope_row(const char *root, const char *rel, struct scope_row *r
                     else if (strcmp(key, "file") == 0) r->file = v;
                     else if (strcmp(key, "inactive_file") == 0) r->inactive_file = v;
                     else if (strcmp(key, "inactive_anon") == 0) r->inactive_anon = v;
+                    else if (strcmp(key, "swapcached") == 0) r->swapcached = v;
                 }
                 char *nl = strchr(line, '\n');
                 line = nl ? nl + 1 : NULL;
@@ -161,6 +163,7 @@ static void print_status(int json)
     int64_t anon = meminfo_kib(meminfo, "AnonPages");
     int64_t swap_total = meminfo_kib(meminfo, "SwapTotal");
     int64_t swap_free = meminfo_kib(meminfo, "SwapFree");
+    int64_t swap_cached = meminfo_kib(meminfo, "SwapCached");
     int64_t psi = psi_some_centi();
     struct mr_zram_pool pool;
     memset(&pool, 0, sizeof pool);
@@ -169,17 +172,22 @@ static void print_status(int json)
         printf("{\"mem_total_bytes\":%" PRId64 ",\"mem_available_bytes\":%" PRId64
                ",\"mem_free_bytes\":%" PRId64 ",\"cached_bytes\":%" PRId64
                ",\"anon_bytes\":%" PRId64 ",\"swap_total_bytes\":%" PRId64
-               ",\"swap_free_bytes\":%" PRId64 ",\"psi_some_centi\":%" PRId64
+               ",\"swap_free_bytes\":%" PRId64 ",\"swap_cached_bytes\":%" PRId64
+               ",\"mem_used_bytes\":%" PRId64 ",\"psi_some_centi\":%" PRId64
                ",\"zram_healthy_devices\":%d,\"zram_unhealthy_devices\":%d"
                ",\"zram_healthy_room_anon_bytes\":%" PRId64
+               ",\"zram_healthy_room_physical_bytes\":%" PRId64
+               ",\"zram_healthy_room_logical_bytes\":%" PRId64
                ",\"zram_healthy_unlimited\":%d"
                ",\"zram_total_orig_bytes\":%" PRId64
                ",\"zram_total_compr_bytes\":%" PRId64
                ",\"zram_total_used_bytes\":%" PRId64
                ",\"disk_swap_used_bytes\":%" PRId64
                ",\"zram_devices\":[",
-               total, avail, free_b, cached, anon, swap_total, swap_free, psi,
+               total, avail, free_b, cached, anon, swap_total, swap_free,
+               swap_cached, total - avail, psi,
                pool.healthy_count, pool.unhealthy_count, pool.healthy_room_anon,
+               pool.healthy_room_physical, pool.healthy_room_logical,
                pool.healthy_unlimited,
                pool.total_orig, pool.total_compr, pool.total_used,
                pool.swap_disk_used_kb * 1024);
@@ -232,6 +240,7 @@ static void print_status(int json)
         printf(" anon="); print_mib(r.anon);
         printf(" inactive_file="); print_mib(r.inactive_file);
         printf(" inactive_anon="); print_mib(r.inactive_anon);
+        printf(" swapcached="); print_mib(r.swapcached);
         if (r.local_psi >= 0) printf(" psi=%" PRId64 ".%02" PRId64 "%%", r.local_psi / 100, r.local_psi % 100);
         printf("\n");
     }
@@ -352,6 +361,38 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     fprintf(f, "  \"protected_scopes_skipped\": %" PRId64 ",\n", r->protected_scopes_skipped);
     fprintf(f, "  \"anon_net_estimate_bytes\": %" PRId64 ",\n", r->anon_net_estimate_bytes);
     fprintf(f, "  \"total_net_estimate_bytes\": %" PRId64 ",\n", r->total_net_estimate_bytes);
+    fprintf(f, "  \"target_kind\": \"%s\",\n", mr_pc_target_kind_name(r->target_kind));
+    fprintf(f, "  \"outcome\": \"%s\",\n", mr_pc_outcome_name(r));
+    fprintf(f, "  \"telemetry_valid\": %d,\n", r->telemetry_valid);
+    fprintf(f, "  \"mem_used_before\": %" PRId64 ",\n", r->mem_used_before);
+    fprintf(f, "  \"mem_used_after\": %" PRId64 ",\n", r->mem_used_after);
+    fprintf(f, "  \"mem_used_settled\": %" PRId64 ",\n", r->mem_used_settled);
+    fprintf(f, "  \"mem_used_30s\": %" PRId64 ",\n", r->mem_used_30s);
+    fprintf(f, "  \"mem_used_60s\": %" PRId64 ",\n", r->mem_used_60s);
+    fprintf(f, "  \"mem_used_300s\": %" PRId64 ",\n", r->mem_used_300s);
+    fprintf(f, "  \"target_gap_before\": %" PRId64 ",\n", r->target_gap_before);
+    fprintf(f, "  \"target_gap_after\": %" PRId64 ",\n", r->target_gap_after);
+    fprintf(f, "  \"partial_observed_bytes\": %" PRIu64 ",\n", r->partial_observed_bytes);
+    fprintf(f, "  \"swap_cached_before\": %" PRId64 ",\n", r->swap_cached_before);
+    fprintf(f, "  \"swap_cached_after\": %" PRId64 ",\n", r->swap_cached_after);
+    fprintf(f, "  \"swap_cached_delta\": %" PRId64 ",\n", r->swap_cached_delta);
+    fprintf(f, "  \"scope_swapcached_before\": %" PRId64 ",\n", r->scope_swapcached_before);
+    fprintf(f, "  \"scope_swapcached_after\": %" PRId64 ",\n", r->scope_swapcached_after);
+    fprintf(f, "  \"zram_room_physical_bytes\": %" PRId64 ",\n", r->zram_room_physical_bytes);
+    fprintf(f, "  \"zram_room_logical_bytes\": %" PRId64 ",\n", r->zram_room_logical_bytes);
+    fprintf(f, "  \"zram_unlimited\": %d,\n", r->zram_unlimited);
+    fprintf(f, "  \"zram_swap_used_before\": %" PRId64 ",\n", r->zram_swap_used_before);
+    fprintf(f, "  \"zram_swap_used_after\": %" PRId64 ",\n", r->zram_swap_used_after);
+    fprintf(f, "  \"zram_swap_used_delta\": %" PRId64 ",\n", r->zram_swap_used_delta);
+    fprintf(f, "  \"dynamic_budget_bytes\": %" PRId64 ",\n", r->dynamic_budget_bytes);
+    fprintf(f, "  \"candidate_file_bytes\": %" PRId64 ",\n", r->candidate_file_bytes);
+    fprintf(f, "  \"candidate_anon_bytes\": %" PRId64 ",\n", r->candidate_anon_bytes);
+    fprintf(f, "  \"protected_foreground_scopes\": %" PRId64 ",\n", r->protected_foreground_scopes);
+    fprintf(f, "  \"protected_user_scopes\": %" PRId64 ",\n", r->protected_user_scopes);
+    fprintf(f, "  \"protected_desktop_scopes\": %" PRId64 ",\n", r->protected_desktop_scopes);
+    fprintf(f, "  \"protected_writing_scopes\": %" PRId64 ",\n", r->protected_writing_scopes);
+    fprintf(f, "  \"protected_unknown_scopes\": %" PRId64 ",\n", r->protected_unknown_scopes);
+    fprintf(f, "  \"batches_rejected\": %" PRId64 ",\n", r->batches_rejected);
     fprintf(f, "  \"settle_requested_ms\": %" PRIu64 "\n", cfg->settle_ms);
     fprintf(f, "}\n");
     (void)fclose(f);
@@ -378,7 +419,32 @@ static void print_result(const struct mr_pc_result *r, int json)
                ",\"refault_file_pages\":%" PRId64 ",\"duration_ms\":%" PRId64
                ",\"zram_healthy_devices\":%d,\"zram_unhealthy_devices\":%d"
                ",\"anon_net_estimate_bytes\":%" PRId64
-               ",\"total_net_estimate_bytes\":%" PRId64 "}\n",
+               ",\"total_net_estimate_bytes\":%" PRId64
+               ",\"target_kind\":\"%s\",\"target_bytes\":%llu,\"outcome\":\"%s\""
+               ",\"telemetry_valid\":%d"
+               ",\"mem_used_before\":%" PRId64 ",\"mem_used_after\":%" PRId64
+               ",\"mem_used_settled\":%" PRId64
+               ",\"target_gap_before\":%" PRId64 ",\"target_gap_after\":%" PRId64
+               ",\"partial_observed_bytes\":%" PRIu64
+               ",\"swap_cached_before\":%" PRId64 ",\"swap_cached_after\":%" PRId64
+               ",\"swap_cached_delta\":%" PRId64
+               ",\"scope_swapcached_before\":%" PRId64
+               ",\"scope_swapcached_after\":%" PRId64
+               ",\"zram_room_physical_bytes\":%" PRId64
+               ",\"zram_room_logical_bytes\":%" PRId64
+               ",\"zram_unlimited\":%d"
+               ",\"zram_swap_used_before\":%" PRId64
+               ",\"zram_swap_used_after\":%" PRId64
+               ",\"zram_swap_used_delta\":%" PRId64
+               ",\"dynamic_budget_bytes\":%" PRId64
+               ",\"candidate_file_bytes\":%" PRId64
+               ",\"candidate_anon_bytes\":%" PRId64
+               ",\"protected_foreground_scopes\":%" PRId64
+               ",\"protected_user_scopes\":%" PRId64
+               ",\"protected_desktop_scopes\":%" PRId64
+               ",\"protected_writing_scopes\":%" PRId64
+               ",\"protected_unknown_scopes\":%" PRId64
+               ",\"batches_rejected\":%" PRId64 "}\n",
                r->status, r->stop, r->target_met, r->requested_bytes, r->accepted_bytes,
                r->observed_file_bytes, r->observed_anon_bytes, r->batches,
                r->scopes_scanned, r->scopes_used, r->mem_available_before,
@@ -390,17 +456,48 @@ static void print_result(const struct mr_pc_result *r, int json)
                r->psi_peak_centi, r->swap_in_pages, r->swap_out_pages,
                r->refault_anon_pages, r->refault_file_pages, r->duration_ms,
                r->zram_healthy_devices, r->zram_unhealthy_devices,
-               r->anon_net_estimate_bytes, r->total_net_estimate_bytes);
+               r->anon_net_estimate_bytes, r->total_net_estimate_bytes,
+               mr_pc_target_kind_name(r->target_kind),
+               (unsigned long long)r->target_bytes, mr_pc_outcome_name(r),
+               r->telemetry_valid, r->mem_used_before, r->mem_used_after,
+               r->mem_used_settled, r->target_gap_before, r->target_gap_after,
+               r->partial_observed_bytes, r->swap_cached_before,
+               r->swap_cached_after, r->swap_cached_delta,
+               r->scope_swapcached_before, r->scope_swapcached_after,
+               r->zram_room_physical_bytes, r->zram_room_logical_bytes,
+               r->zram_unlimited, r->zram_swap_used_before,
+               r->zram_swap_used_after, r->zram_swap_used_delta,
+               r->dynamic_budget_bytes, r->candidate_file_bytes,
+               r->candidate_anon_bytes, r->protected_foreground_scopes,
+               r->protected_user_scopes, r->protected_desktop_scopes,
+               r->protected_writing_scopes, r->protected_unknown_scopes,
+               r->batches_rejected);
         return;
     }
-    printf("status: %d  stop: %s  target_met: %s\n", r->status, r->stop,
-           r->target_met ? "yes" : "no");
+    printf("status: %d  stop: %s  outcome: %s  target_met: %s\n", r->status, r->stop,
+           mr_pc_outcome_name(r), r->target_met ? "yes" : "no");
+    printf("target: %s  target bytes: ", mr_pc_target_kind_name(r->target_kind));
+    print_mib((int64_t)r->target_bytes);
+    printf("  before/after used: ");
+    print_mib(r->mem_used_before); printf(" -> "); print_mib(r->mem_used_after);
+    printf("  gap before/after: "); print_mib(r->target_gap_before);
+    printf(" -> "); print_mib(r->target_gap_after); printf("\n");
+    printf("telemetry mask: 0x%x  dynamic budget: ", r->telemetry_valid);
+    print_mib(r->dynamic_budget_bytes);
+    printf("  candidates file/anon: "); print_mib(r->candidate_file_bytes);
+    printf(" / "); print_mib(r->candidate_anon_bytes); printf("\n");
+    printf("protected scopes: foreground=%" PRId64 " user=%" PRId64 " desktop=%" PRId64
+           " writing=%" PRId64 " unknown=%" PRId64 "  batches rejected=%" PRId64 "\n",
+           r->protected_foreground_scopes, r->protected_user_scopes,
+           r->protected_desktop_scopes, r->protected_writing_scopes,
+           r->protected_unknown_scopes, r->batches_rejected);
     printf("batches: %" PRIu64 "  scopes scanned/used: %" PRIu64 "/%" PRIu64 "\n",
            r->batches, r->scopes_scanned, r->scopes_used);
     printf("requested: "); print_mib((int64_t)r->requested_bytes);
     printf("  accepted: "); print_mib((int64_t)r->accepted_bytes);
     printf("  observed file: "); print_mib((int64_t)r->observed_file_bytes);
-    printf("  observed anon: "); print_mib((int64_t)r->observed_anon_bytes); printf("\n");
+    printf("  observed anon: "); print_mib((int64_t)r->observed_anon_bytes);
+    printf("  partial observed: "); print_mib((int64_t)r->partial_observed_bytes); printf("\n");
     printf("MemAvailable before/after: "); print_mib(r->mem_available_before);
     printf(" -> "); print_mib(r->mem_available_after);
     printf("  immediate delta: "); print_signed_mib(r->mem_available_delta);
@@ -417,15 +514,30 @@ static void print_result(const struct mr_pc_result *r, int json)
     printf(" / "); print_signed_mib(r->zram_compr_delta);
     printf(" / "); print_signed_mib(r->zram_used_delta);
     printf("  disk swap delta: "); print_signed_mib(r->disk_swap_used_delta); printf("\n");
-    printf("PSI before/after/peak: %" PRId64 ".%02" PRId64 "%% / %" PRId64 ".%02" PRId64 "%% / %" PRId64 ".%02" PRId64 "%%\n",
-           r->psi_before_centi / 100, r->psi_before_centi % 100,
-           r->psi_after_centi / 100, r->psi_after_centi % 100,
-           r->psi_peak_centi / 100, r->psi_peak_centi % 100);
+    if (r->psi_before_centi >= 0 && r->psi_after_centi >= 0 && r->psi_peak_centi >= 0) {
+        printf("PSI before/after/peak: %" PRId64 ".%02" PRId64 "%% / %" PRId64 ".%02" PRId64 "%% / %" PRId64 ".%02" PRId64 "%%\n",
+               r->psi_before_centi / 100, r->psi_before_centi % 100,
+               r->psi_after_centi / 100, r->psi_after_centi % 100,
+               r->psi_peak_centi / 100, r->psi_peak_centi % 100);
+    } else {
+        printf("PSI before/after/peak: unavailable\n");
+    }
     printf("swap in/out pages: %" PRId64 " / %" PRId64 "  refault anon/file: %" PRId64 " / %" PRId64 "\n",
            r->swap_in_pages, r->swap_out_pages, r->refault_anon_pages, r->refault_file_pages);
     printf("ZRAM devices healthy/unhealthy: %d / %d  room anon: ",
            r->zram_healthy_devices, r->zram_unhealthy_devices);
-    print_mib(r->zram_room_anon_bytes); printf("\n");
+    print_mib(r->zram_room_anon_bytes);
+    printf("  room physical/logical: "); print_mib(r->zram_room_physical_bytes);
+    printf(" / "); print_mib(r->zram_room_logical_bytes);
+    printf("  unlimited=%d\n", r->zram_unlimited);
+    printf("ZRAM swap used before/after/delta: "); print_mib(r->zram_swap_used_before);
+    printf(" -> "); print_mib(r->zram_swap_used_after);
+    printf("  delta: "); print_signed_mib(r->zram_swap_used_delta); printf("\n");
+    printf("SwapCached before/after/delta: "); print_mib(r->swap_cached_before);
+    printf(" -> "); print_mib(r->swap_cached_after);
+    printf("  delta: "); print_signed_mib(r->swap_cached_delta);
+    printf("  scope swapcached before/after: "); print_mib(r->scope_swapcached_before);
+    printf(" -> "); print_mib(r->scope_swapcached_after); printf("\n");
     printf("anon net estimate (observed anon - zram used delta): ");
     print_signed_mib(r->anon_net_estimate_bytes);
     printf("  total net estimate (observed file+anon - zram used delta): ");
@@ -437,12 +549,18 @@ static void usage(void)
 {
     fprintf(stderr,
         "Usage: memreduct-cli [--status] [--clean] [--report] [--json]\n"
-        "       [--mode quick|smart|deep] [--target SIZE] [--settle SECONDS]\n"
+        "       [--mode quick|smart|deep] [--target SIZE] [--target-used SIZE]\n"
+        "       [--target-available SIZE] [--settle SECONDS]\n"
         "       [--scope REL]... [--max-request SIZE] [--max-batches N] [--no-anon]\n"
         "  --status   read-only machine, ZRAM and candidate scope status\n"
         "  --clean    run the unified product clean engine (default mode smart)\n"
         "  --report   print the last clean JSON report, or status if none\n"
-        "  --target   MemAvailable target (e.g. 8G, 9G); 0 = mode default\n"
+        "  --target   legacy MemAvailable target (e.g. 8G, 9G); 0 = mode default\n"
+        "  --target-used SIZE       target for used memory (MemTotal - MemAvailable)\n"
+        "  --target-available SIZE  target for MemAvailable (same as --target)\n"
+        "  --max-request SIZE       override the dynamic per-round budget (0 = auto)\n"
+        "  --max-batches N          override the per-round batch cap (0 = auto)\n"
+        "  --no-anon                disable anonymous-page reclaim for this round\n"
         "  --settle   synchronous observation window in seconds (30/60/300)\n"
         "  --scope    restrict the round to this relative scope path (repeatable)\n");
 }
@@ -452,6 +570,7 @@ int main(int argc, char **argv)
     int do_status = 0, do_clean = 0, do_report = 0, json = 0;
     int mode = MR_PC_SMART;
     uint64_t target = 0;
+    int target_kind = MR_PC_TARGET_NONE;
     uint64_t settle_ms = 0;
     uint64_t max_request = 0;
     uint32_t max_batches = 0;
@@ -472,6 +591,13 @@ int main(int argc, char **argv)
             else { usage(); return 2; }
         } else if (strcmp(a, "--target") == 0 && i + 1 < argc) {
             if (parse_size(argv[++i], &target) != 0) { usage(); return 2; }
+            target_kind = MR_PC_TARGET_NONE;
+        } else if (strcmp(a, "--target-available") == 0 && i + 1 < argc) {
+            if (parse_size(argv[++i], &target) != 0) { usage(); return 2; }
+            target_kind = MR_PC_TARGET_AVAILABLE;
+        } else if (strcmp(a, "--target-used") == 0 && i + 1 < argc) {
+            if (parse_size(argv[++i], &target) != 0) { usage(); return 2; }
+            target_kind = MR_PC_TARGET_USED;
         } else if (strcmp(a, "--settle") == 0 && i + 1 < argc) {
             uint64_t sec = 0;
             if (parse_size(argv[++i], &sec) != 0) { usage(); return 2; }
@@ -511,6 +637,7 @@ int main(int argc, char **argv)
         mr_pc_config_default(&cfg);
         cfg.mode = mode;
         cfg.target_bytes = target;
+        cfg.target_kind = target_kind;
         cfg.settle_ms = settle_ms;
         cfg.max_request_bytes = max_request;
         cfg.max_batches = max_batches;

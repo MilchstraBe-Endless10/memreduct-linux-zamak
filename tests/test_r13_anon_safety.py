@@ -635,13 +635,18 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["stop_name"], "measurement_unavailable")
         self.assertEqual(r["writes"], 0)
 
-    def test_zram_failed_writes_refused(self):
+    def test_historical_zram_failed_writes_are_reported_not_refused(self):
+        # R18: historical failed_writes no longer mark a device permanently
+        # unhealthy; a NEW failed write is caught by the per-batch delta
+        # (test_per_batch_zram_failed_write_stops below).
         with open(self.zram_io, "w") as f:
             f.write("0 1 0 12345\n")
         r = self.run_anon()
-        self.assertEqual(r["status"], 3)
-        self.assertEqual(r["stop_name"], "zram_unhealthy")
-        self.assertEqual(r["writes"], 0)
+        self.assertEqual(r["status"], 0)
+        self.assertEqual(r["stop_name"], "budget_met")
+        self.assertEqual(r["accepted"], 128 * MIB)
+        self.assertEqual(r["acc_batches"], 4)
+        self.assertEqual(r["writes"], 4)
 
     def test_per_batch_zram_failed_write_stops(self):
         r = self.run_anon(

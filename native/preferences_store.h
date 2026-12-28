@@ -113,6 +113,11 @@ int64_t mr_preferences_set_auto_interval_enable(int64_t enabled);
 int64_t mr_preferences_set_auto_interval_min(int64_t minutes);
 int64_t mr_preferences_set_auto_psi_guard_centi(int64_t centi);
 int64_t mr_preferences_set_auto_mechanism_mask(int64_t mask);
+/* R18 clean target: tenths of a GiB for the used-memory target. 0 keeps the
+   mode default (smart 9.0 GiB, deep 8.0 GiB); 40..160 selects 4.0..16.0 GiB.
+   Sparse like the other schema 2 fields, so a default file stays 33 bytes. */
+int64_t mr_preferences_clean_target_tenths(void);
+int64_t mr_preferences_set_clean_target_tenths(int64_t tenths);
 int64_t mr_preferences_reset(void);
 /* ADR-0004 section 3: explicit "back up and restore defaults" recovery.
    Only a readable corrupt file or a future-schema file can be recovered: the

@@ -40,6 +40,7 @@
  */
 #define _GNU_SOURCE
 #include "balance_pulse.h"
+#include "zram_stats.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -166,15 +167,13 @@ struct mr_zram_stat {
  * mem_limit, mem_used_max, same_pages, pages_compacted, huge_pages, ... */
 static struct mr_zram_stat mr_zram_read(void) {
     struct mr_zram_stat s = { -1, -1, -1, 0 };
-    FILE *f = fopen(MR_ZRAM_MM_STAT, "r");
-    if (f == NULL) return s;
-    unsigned long long a = 0, b = 0, c = 0;
-    int got = fscanf(f, "%llu %llu %llu", &a, &b, &c);
-    (void)fclose(f);
-    if (got != 3) return s;
-    s.orig = (int64_t)a;
-    s.compr = (int64_t)b;
-    s.used = (int64_t)c;
+    struct mr_zram_pool pool;
+    if (mr_zram_pool_read("/sys", "/proc/swaps", &pool) != 0 ||
+        !pool.any_readable)
+        return s;
+    s.orig = pool.total_orig;
+    s.compr = pool.total_compr;
+    s.used = pool.total_used;
     s.valid = 1;
     return s;
 }

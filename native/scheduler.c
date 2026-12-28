@@ -303,11 +303,8 @@ int64_t mr_sched_execute_scope_anon_ex2(const struct mr_sched_scope *s,
     if (!mr_anon_scope_path_valid(path, (unsigned long)geteuid())) return -1;
     int dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (dirfd < 0) return -1;
-    char zram_path[PATH_MAX], disksize_path[PATH_MAX], meminfo_path[PATH_MAX];
+    char meminfo_path[PATH_MAX];
     char psi_path[PATH_MAX], vmstat_path[PATH_MAX], swaps_path[PATH_MAX];
-    snprintf(zram_path, sizeof(zram_path), "%s/block/zram0/mm_stat", sys_root);
-    snprintf(disksize_path, sizeof(disksize_path), "%s/block/zram0/disksize",
-             sys_root);
     snprintf(meminfo_path, sizeof(meminfo_path), "%s/meminfo", proc_root);
     snprintf(psi_path, sizeof(psi_path), "%s/pressure/memory", proc_root);
     snprintf(vmstat_path, sizeof(vmstat_path), "%s/vmstat", proc_root);
@@ -327,8 +324,9 @@ int64_t mr_sched_execute_scope_anon_ex2(const struct mr_sched_scope *s,
         cfg->anon_disk_swap_activity_limit_pages_per_s;
     ac.preflight_window_ms = cfg->anon_preflight_window_ms;
     ac.medium_risk_budget_percent = cfg->anon_medium_risk_budget_percent;
-    ac.zram_mm_stat_path = zram_path;
-    ac.zram_disksize_path = disksize_path;
+    ac.zram_sys_root = sys_root;
+    ac.zram_mm_stat_path = NULL;
+    ac.zram_disksize_path = NULL;
     ac.meminfo_path = meminfo_path;
     ac.psi_path = psi_path;
     ac.vmstat_path = vmstat_path;

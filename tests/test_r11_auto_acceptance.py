@@ -77,7 +77,7 @@ static int parse_step(const char *text, struct mr_auto_input *in) {
     if (sscanf(text, "%llu,%llu,%lld,%llu", &mem, &psi, &src, &elapsed) != 4)
         return -1;
     in->now_ms = 1000000ULL + elapsed;
-    in->mem_available_centi = (uint32_t)mem;
+    in->mem_used_centi = (uint32_t)mem;
     in->psi_some_centi = (uint32_t)psi;
     in->trigger_source = (int32_t)src;
     return 0;
@@ -222,7 +222,7 @@ int main(int argc, char **argv) {
         int64_t st_disabled = mr_auto_gui_last_status();
         mr_auto_gui_reset_state();
         int64_t r_below = mr_auto_gui_round(1, 90, 30, 10, 0, 30, 4000, 1,
-                                            9500, 100, 0, 1000000, 0);
+                                            8000, 100, 0, 1000000, 0);
         int64_t st_below = mr_auto_gui_last_status();
         mr_auto_gui_reset_state();
         int64_t r_timer_off = mr_auto_gui_round(1, 90, 30, 10, 0, 30, 4000, 1,
@@ -230,12 +230,12 @@ int main(int argc, char **argv) {
         int64_t st_timer_off = mr_auto_gui_last_status();
         mr_auto_gui_reset_state();
         int64_t r_globals = mr_auto_gui_round(1, 90, 30, 10, 0, 30, 4000, 12,
-                                              5000, 100, 0, 1000000, 0);
+                                              9500, 100, 0, 1000000, 0);
         int64_t st_globals = mr_auto_gui_last_status();
         int64_t bits_globals = mr_auto_gui_last_exec_bits();
         mr_auto_gui_reset_state();
         int64_t r_psi = mr_auto_gui_round(1, 90, 30, 10, 0, 30, 4000, 1,
-                                          5000, 4500, 0, 1000000, 0);
+                                          9500, 4500, 0, 1000000, 0);
         int64_t st_psi = mr_auto_gui_last_status();
         printf("{\"disabled\":%lld,\"st_disabled\":%lld,\"below\":%lld,"
                "\"st_below\":%lld,\"timer_off\":%lld,\"st_timer_off\":%lld,"
@@ -418,18 +418,18 @@ class AutoAcceptanceTest(unittest.TestCase):
     def test_global_and_coop_bits_never_reach_a_scheduler_mechanism(self):
         # mask 12 = global pagecache | global slab: both map to -1, so the
         # executable set is empty even without a gate.
-        out = self.decide(["5000,100,0,0"], mask=12)[0]
+        out = self.decide(["9500,100,0,0"], mask=12)[0]
         self.assertEqual(out["decision"], 1)  # TRIGGER at the rule level
         self.assertEqual(out["exec_map"], 0)
         self.assertEqual(out["exec_bits"], 0)
         # mask 2 = cooperative only: it maps to APP_COOP (1 << 3) but the
         # production gate is closed by default (no verified endpoint).
-        coop = self.decide(["5000,100,0,0"], mask=2)[0]
+        coop = self.decide(["9500,100,0,0"], mask=2)[0]
         self.assertEqual(coop["exec_map"], 8)
         self.assertEqual(coop["exec_bits"], 0)
         # mask 3 = scope-file | coop: the executable set keeps only file-first
         # while the coop gate is closed.
-        mixed = self.decide(["5000,100,0,0"], mask=3)[0]
+        mixed = self.decide(["9500,100,0,0"], mask=3)[0]
         self.assertEqual(mixed["exec_bits"], 2)
 
     # --- the eight required behaviours ---------------------------------------
@@ -437,7 +437,7 @@ class AutoAcceptanceTest(unittest.TestCase):
         env = self.make_env([{"name": "app-test.scope",
                               "inactive": 300_000_000,
                               "active": 1_000_000}])
-        out = self.round(env, ["8000,100,0,0"])[0]
+        out = self.round(env, ["9500,100,0,0"])[0]
         self.assertEqual(out["decision"], 1)
         self.assertEqual(out["exec_bits"], 2)
         self.assertEqual(out["mech"], 1)  # MR_SCHED_SCOPE_FILE_FIRST
@@ -452,7 +452,7 @@ class AutoAcceptanceTest(unittest.TestCase):
     def test_below_threshold_is_idle_and_runs_nothing(self):
         env = self.make_env([{"name": "app-test.scope",
                               "inactive": 300_000_000}])
-        out = self.round(env, ["9500,100,0,0"])[0]
+        out = self.round(env, ["8000,100,0,0"])[0]
         self.assertEqual(out["decision"], 0)  # IDLE
         self.assertNotIn("mech", out)
 
@@ -460,12 +460,12 @@ class AutoAcceptanceTest(unittest.TestCase):
         env = self.make_env([{"name": "app-test.scope",
                               "inactive": 300_000_000}])
         # timer disabled: a timer tick is IDLE, never a round
-        off = self.round(env, ["9500,100,1,0"], iv_en=0)[0]
+        off = self.round(env, ["5000,100,1,0"], iv_en=0)[0]
         self.assertEqual(off["decision"], 0)
         self.assertNotIn("mech", off)
         # timer enabled: first tick triggers, a tick before the interval waits
-        steps = ["9500,100,1,0", "9500,100,1,60000",
-                 "9500,100,1,1800000"]
+        steps = ["5000,100,1,0", "5000,100,1,60000",
+                 "5000,100,1,1800000"]
         out = self.round(env, steps, iv_en=1, iv=30)
         self.assertEqual(out[0]["decision"], 1)
         self.assertEqual(out[0]["mech"], 1)
@@ -475,10 +475,10 @@ class AutoAcceptanceTest(unittest.TestCase):
     def test_cooldown_blocks_second_pressure_trigger(self):
         env = self.make_env([{"name": "app-test.scope",
                               "inactive": 300_000_000}])
-        # trigger at t=0, recover past threshold+hysteresis at t=1s, then a
+        # trigger at t=0, recover below threshold-hysteresis at t=1s, then a
         # second pressure trigger inside the 30 min cooldown waits.
-        steps = ["8000,100,0,0", "10000,100,0,1000", "8000,100,0,2000",
-                 "8000,100,0,1800001"]
+        steps = ["9500,100,0,0", "7000,100,0,1000", "9500,100,0,2000",
+                 "9500,100,0,1800001"]
         out = self.round(env, steps, thr=90, hys=10, cd=30)
         self.assertEqual(out[0]["decision"], 1)
         self.assertEqual(out[1]["decision"], 0)
@@ -487,9 +487,9 @@ class AutoAcceptanceTest(unittest.TestCase):
         self.assertEqual(out[3]["decision"], 1)
 
     def test_hysteresis_holds_until_recovery(self):
-        # threshold 80, hysteresis 10 -> recover at 90.00% available.
-        steps = ["7000,100,0,0", "8500,100,0,1000", "8900,100,0,2000",
-                 "9000,100,0,3000"]
+        # threshold 80, hysteresis 10 -> recover at 70.00% used.
+        steps = ["9500,100,0,0", "8500,100,0,1000", "7500,100,0,2000",
+                 "7000,100,0,3000"]
         out = self.decide(steps, thr=80, hys=10)
         self.assertEqual(out[0]["decision"], 1)
         self.assertEqual(out[1]["decision"], 2)  # WAIT_HYSTERESIS
@@ -501,7 +501,7 @@ class AutoAcceptanceTest(unittest.TestCase):
     def test_repeat_trigger_guard_blocks_timer_and_pressure(self):
         # An active episode is not bypassed by a timer tick and a second
         # pressure trigger inside the episode waits for hysteresis.
-        steps = ["7000,100,0,0", "7000,100,1,60000", "7000,100,0,120000"]
+        steps = ["9500,100,0,0", "9500,100,1,60000", "9500,100,0,120000"]
         out = self.decide(steps, thr=80, hys=10, iv_en=1, iv=5)
         self.assertEqual(out[0]["decision"], 1)
         self.assertEqual(out[1]["decision"], 2)  # WAIT_HYSTERESIS, not TRIGGER
@@ -510,7 +510,7 @@ class AutoAcceptanceTest(unittest.TestCase):
 
     def test_no_candidate_stops_safely_and_writes_nothing(self):
         env = self.make_env([])
-        out = self.round(env, ["8000,100,0,0"])[0]
+        out = self.round(env, ["9500,100,0,0"])[0]
         self.assertEqual(out["decision"], 1)
         self.assertEqual(out["status"], 2)
         self.assertEqual(out["stop"], 2)  # NO_CANDIDATE
@@ -523,7 +523,7 @@ class AutoAcceptanceTest(unittest.TestCase):
         env = self.make_env([{"name": "app-test.scope",
                               "inactive": 300_000_000}])
         # enabled=0: DISABLED, no round, state untouched even under pressure
-        out = self.round(env, ["5000,100,0,0", "5000,100,1,60000"],
+        out = self.round(env, ["9500,100,0,0", "9500,100,1,60000"],
                          enabled=0, iv_en=1)
         for row in out:
             self.assertEqual(row["decision"], 5)  # DISABLED
@@ -576,8 +576,8 @@ class AutoAcceptanceTest(unittest.TestCase):
         self.assertEqual(reloaded["guard"], "5500")
         self.assertEqual(reloaded["mask"], "3")
         # the reloaded values drive the same decision function: threshold 85,
-        # hysteresis 12 -> recover at 97.00%; mask 3 keeps file-first only.
-        steps = ["8000,100,0,0", "9600,100,0,1000", "9700,100,0,2000"]
+        # hysteresis 12 -> recover at 73.00% used; mask 3 keeps file-first only.
+        steps = ["9500,100,0,0", "8000,100,0,1000", "7300,100,0,2000"]
         out = self.decide(steps, enabled=1, thr=85, hys=12, cd=10, iv_en=1,
                           iv=45, guard=5500, mask=3)
         self.assertEqual(out[0]["decision"], 1)

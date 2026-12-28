@@ -192,7 +192,7 @@ pub fn language_menu_item_rect(popup: &ui.Rect, row: i64) -> ui.Rect:
 # Ten rows now, not nine: the balanced-clean entry is appended after the
 # existing nine so no previously documented row index moves. Every caller that
 # iterates the popup must use this constant instead of a literal.
-pub const CLEAN_MENU_ROWS: i64 = 10
+pub const CLEAN_MENU_ROWS: i64 = 11
 
 pub fn clean_menu_item_rect(popup: &ui.Rect, row: i64) -> ui.Rect:
     let inset = popup_inset_px()
@@ -427,6 +427,22 @@ pub fn pulse_panel_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
 
 pub fn pulse_line_y(panel: &ui.Rect, row: i64) -> f64:
     panel.y + 9.0 + f64(row) * 13.0
+
+# R18 result window: the compact main window stays 337x369, but a result needs
+# the full client height so long bilingual lines can wrap instead of being
+# clipped or painted over buttons.
+pub fn result_panel_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
+    let x = 6.0
+    let y = 26.0
+    let w = canvas_width - 12.0
+    let h = canvas_height - 32.0
+    ui.rect(x, y, w, h)
+
+pub fn result_close_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.right() - 70.0, panel.bottom() - 24.0, 62.0, 18.0)
+
+pub fn result_details_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 9.0, panel.bottom() - 24.0, 120.0, 18.0)
 
 pub fn pulse_close_rect(panel: &ui.Rect) -> ui.Rect:
     ui.rect(panel.right() - popup_inset_px() - 62.0, panel.bottom() - 24.0, 54.0, 18.0)

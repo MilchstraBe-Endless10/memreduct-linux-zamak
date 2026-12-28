@@ -80,15 +80,15 @@ void mr_auto_rules_decide(const struct mr_auto_rules *rules,
         return;
     }
 
-    const uint32_t mem = clamp_centi(input->mem_available_centi);
+    const uint32_t mem = clamp_centi(input->mem_used_centi);
     const int32_t threshold_centi = rules->threshold_percent * 100;
     const int32_t recover_centi =
-        (rules->threshold_percent + rules->hysteresis_percent) * 100;
+        (rules->threshold_percent - rules->hysteresis_percent) * 100;
 
-    /* Active pressure episode: stay quiet until memory recovers past
-     * threshold + hysteresis. This is the flip-flop guard. */
+    /* Active pressure episode: stay quiet until used memory falls back
+     * below threshold - hysteresis. This is the flip-flop guard. */
     if (state->phase == 1) {
-        if (mem >= (uint32_t)recover_centi) {
+        if (mem <= (uint32_t)recover_centi) {
             state->phase = 0;
             out->recovered = 1;
             out->decision = MR_AUTO_DECISION_IDLE;
@@ -116,8 +116,9 @@ void mr_auto_rules_decide(const struct mr_auto_rules *rules,
         return;
     }
 
-    /* Pressure path: trigger below threshold, quiet during cooldown. */
-    if (mem >= (uint32_t)threshold_centi) {
+    /* Pressure path: trigger when used memory reaches the threshold,
+     * quiet during cooldown. */
+    if (mem < (uint32_t)threshold_centi) {
         out->decision = MR_AUTO_DECISION_IDLE;
         return;
     }

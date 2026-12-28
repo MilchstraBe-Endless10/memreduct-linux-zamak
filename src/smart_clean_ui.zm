@@ -106,6 +106,7 @@ pub fn zram_ratio_centi(orig_kib: i64, compr_kib: i64) -> i64:
 pub fn sys_summary(sys: &diagnostics.SysSnapshot) -> planner.SysSummary:
     planner.SysSummary(
         timestamp_unix: sys.timestamp_unix,
+        page_bytes: sys.page_bytes,
         memtotal_kib: sys.memtotal_kib,
         memavailable_kib: sys.memavailable_kib,
         anon_kib: sys.anon_kib,
@@ -201,8 +202,8 @@ pub fn row_label(index: i64, zh: bool) -> string:
     if index == ROW_AVAILABLE: return label(zh, "Available (estimate)", "可用（估算）")
     if index == ROW_FILE_CACHE: return label(zh, "File cache", "文件缓存")
     if index == ROW_ANON: return label(zh, "Working set (anon)", "工作集（匿名）")
-    if index == ROW_KERNEL_CACHE: return label(zh, "Kernel cache (Slab+SReclaimable)", "内核缓存（Slab+SReclaimable）")
-    if index == ROW_ZRAM: return label(zh, "ZRAM (orig -> pool)", "ZRAM（原始 -> 池内）")
+    if index == ROW_KERNEL_CACHE: return label(zh, "Kernel cache", "内核缓存")
+    if index == ROW_ZRAM: return label(zh, "ZRAM", "ZRAM")
     if index == ROW_SWAP: return label(zh, "Disk swap used", "磁盘 Swap 已用")
     if index == ROW_PSI: return label(zh, "Pressure (some avg10)", "压力（some avg10）")
     if index == ROW_ESTIMATE: return label(zh, "Reclaimable estimate (not a promise)", "可回收估算（非承诺）")
@@ -293,6 +294,45 @@ pub struct RunRecord:
     total_net_estimate_bytes: i64
     zram_healthy_devices: i64
     zram_unhealthy_devices: i64
+    # R18 product result fields. -1 = not measured, never a fabricated zero.
+    target_kind: i64
+    target_bytes: i64
+    target_met: i64
+    outcome_name: string
+    telemetry_valid: i64
+    mem_used_before: i64
+    mem_used_after: i64
+    mem_used_settled: i64
+    target_gap_before: i64
+    target_gap_after: i64
+    partial_observed_bytes: i64
+    swap_cached_before: i64
+    swap_cached_after: i64
+    swap_cached_delta: i64
+    scope_swapcached_before: i64
+    scope_swapcached_after: i64
+    zram_room_physical_bytes: i64
+    zram_room_logical_bytes: i64
+    zram_unlimited: i64
+    zram_swap_used_before: i64
+    zram_swap_used_after: i64
+    zram_swap_used_delta: i64
+    zram_compr_delta_bytes: i64
+    dynamic_budget_bytes: i64
+    candidate_file_bytes: i64
+    candidate_anon_bytes: i64
+    protected_foreground_scopes: i64
+    protected_user_scopes: i64
+    protected_desktop_scopes: i64
+    protected_writing_scopes: i64
+    protected_unknown_scopes: i64
+    batches_rejected: i64
+    duration_ms: i64
+    mem_available_before: i64
+    mem_available_after: i64
+    zram_ratio_centi: i64
+    zram_room_anon_bytes: i64
+    self_cgroup_skipped: i64
 
 pub fn empty_record() -> RunRecord:
     RunRecord(pre_available_bytes: -1, pre_psi_centi: -1, pre_refault_pages: -1,
@@ -305,7 +345,21 @@ pub fn empty_record() -> RunRecord:
               observed_file_bytes: -1, observed_anon_bytes: -1,
               zram_used_delta_bytes: -1, anon_net_estimate_bytes: -1,
               total_net_estimate_bytes: -1, zram_healthy_devices: -1,
-              zram_unhealthy_devices: -1)
+              zram_unhealthy_devices: -1, target_kind: 0, target_bytes: 0,
+              target_met: 0, outcome_name: "", telemetry_valid: -1,
+              mem_used_before: -1, mem_used_after: -1, mem_used_settled: -1,
+              target_gap_before: -1, target_gap_after: -1, partial_observed_bytes: -1,
+              swap_cached_before: -1, swap_cached_after: -1, swap_cached_delta: -1,
+              scope_swapcached_before: -1, scope_swapcached_after: -1,
+              zram_room_physical_bytes: -1, zram_room_logical_bytes: -1,
+              zram_unlimited: 0, zram_swap_used_before: -1, zram_swap_used_after: -1,
+              zram_swap_used_delta: -1, zram_compr_delta_bytes: -1,
+              dynamic_budget_bytes: -1, candidate_file_bytes: -1, candidate_anon_bytes: -1,
+              protected_foreground_scopes: -1, protected_user_scopes: -1,
+              protected_desktop_scopes: -1, protected_writing_scopes: -1,
+              protected_unknown_scopes: -1, batches_rejected: -1, duration_ms: -1,
+              mem_available_before: -1, mem_available_after: -1,
+              zram_ratio_centi: -1, zram_room_anon_bytes: -1, self_cgroup_skipped: -1)
 
 # The result page may only render when every field is either measured or
 # honestly -1: a record without a stop reason or with pending settle
@@ -465,7 +519,45 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"anon_net_estimate_bytes\":{r.anon_net_estimate_bytes},"
     out += f"\"total_net_estimate_bytes\":{r.total_net_estimate_bytes},"
     out += f"\"zram_healthy_devices\":{r.zram_healthy_devices},"
-    out += f"\"zram_unhealthy_devices\":{r.zram_unhealthy_devices}"
+    out += f"\"zram_unhealthy_devices\":{r.zram_unhealthy_devices},"
+    out += f"\"target_kind\":{r.target_kind},"
+    out += f"\"target_bytes\":{r.target_bytes},"
+    out += f"\"target_met\":{r.target_met},"
+    out += f"\"outcome_name\":\"{json_escape(&r.outcome_name)}\","
+    out += f"\"telemetry_valid\":{r.telemetry_valid},"
+    out += f"\"mem_used_before\":{r.mem_used_before},"
+    out += f"\"mem_used_after\":{r.mem_used_after},"
+    out += f"\"mem_used_settled\":{r.mem_used_settled},"
+    out += f"\"target_gap_before\":{r.target_gap_before},"
+    out += f"\"target_gap_after\":{r.target_gap_after},"
+    out += f"\"partial_observed_bytes\":{r.partial_observed_bytes},"
+    out += f"\"swap_cached_before\":{r.swap_cached_before},"
+    out += f"\"swap_cached_after\":{r.swap_cached_after},"
+    out += f"\"swap_cached_delta\":{r.swap_cached_delta},"
+    out += f"\"scope_swapcached_before\":{r.scope_swapcached_before},"
+    out += f"\"scope_swapcached_after\":{r.scope_swapcached_after},"
+    out += f"\"zram_room_physical_bytes\":{r.zram_room_physical_bytes},"
+    out += f"\"zram_room_logical_bytes\":{r.zram_room_logical_bytes},"
+    out += f"\"zram_unlimited\":{r.zram_unlimited},"
+    out += f"\"zram_swap_used_before\":{r.zram_swap_used_before},"
+    out += f"\"zram_swap_used_after\":{r.zram_swap_used_after},"
+    out += f"\"zram_swap_used_delta\":{r.zram_swap_used_delta},"
+    out += f"\"zram_compr_delta_bytes\":{r.zram_compr_delta_bytes},"
+    out += f"\"dynamic_budget_bytes\":{r.dynamic_budget_bytes},"
+    out += f"\"candidate_file_bytes\":{r.candidate_file_bytes},"
+    out += f"\"candidate_anon_bytes\":{r.candidate_anon_bytes},"
+    out += f"\"protected_foreground_scopes\":{r.protected_foreground_scopes},"
+    out += f"\"protected_user_scopes\":{r.protected_user_scopes},"
+    out += f"\"protected_desktop_scopes\":{r.protected_desktop_scopes},"
+    out += f"\"protected_writing_scopes\":{r.protected_writing_scopes},"
+    out += f"\"protected_unknown_scopes\":{r.protected_unknown_scopes},"
+    out += f"\"batches_rejected\":{r.batches_rejected},"
+    out += f"\"duration_ms\":{r.duration_ms},"
+    out += f"\"mem_available_before\":{r.mem_available_before},"
+    out += f"\"mem_available_after\":{r.mem_available_after},"
+    out += f"\"zram_ratio_centi\":{r.zram_ratio_centi},"
+    out += f"\"zram_room_anon_bytes\":{r.zram_room_anon_bytes},"
+    out += f"\"self_cgroup_skipped\":{r.self_cgroup_skipped}"
     out += json_close_brace()
     out
 
@@ -535,6 +627,44 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.total_net_estimate_bytes = json_num(text, "total_net_estimate_bytes")
     r.zram_healthy_devices = json_num(text, "zram_healthy_devices")
     r.zram_unhealthy_devices = json_num(text, "zram_unhealthy_devices")
+    r.target_kind = json_num(text, "target_kind")
+    r.target_bytes = json_num(text, "target_bytes")
+    r.target_met = json_num(text, "target_met")
+    r.outcome_name = json_str(text, "outcome_name")
+    r.telemetry_valid = json_num(text, "telemetry_valid")
+    r.mem_used_before = json_num(text, "mem_used_before")
+    r.mem_used_after = json_num(text, "mem_used_after")
+    r.mem_used_settled = json_num(text, "mem_used_settled")
+    r.target_gap_before = json_num(text, "target_gap_before")
+    r.target_gap_after = json_num(text, "target_gap_after")
+    r.partial_observed_bytes = json_num(text, "partial_observed_bytes")
+    r.swap_cached_before = json_num(text, "swap_cached_before")
+    r.swap_cached_after = json_num(text, "swap_cached_after")
+    r.swap_cached_delta = json_num(text, "swap_cached_delta")
+    r.scope_swapcached_before = json_num(text, "scope_swapcached_before")
+    r.scope_swapcached_after = json_num(text, "scope_swapcached_after")
+    r.zram_room_physical_bytes = json_num(text, "zram_room_physical_bytes")
+    r.zram_room_logical_bytes = json_num(text, "zram_room_logical_bytes")
+    r.zram_unlimited = json_num(text, "zram_unlimited")
+    r.zram_swap_used_before = json_num(text, "zram_swap_used_before")
+    r.zram_swap_used_after = json_num(text, "zram_swap_used_after")
+    r.zram_swap_used_delta = json_num(text, "zram_swap_used_delta")
+    r.zram_compr_delta_bytes = json_num(text, "zram_compr_delta_bytes")
+    r.dynamic_budget_bytes = json_num(text, "dynamic_budget_bytes")
+    r.candidate_file_bytes = json_num(text, "candidate_file_bytes")
+    r.candidate_anon_bytes = json_num(text, "candidate_anon_bytes")
+    r.protected_foreground_scopes = json_num(text, "protected_foreground_scopes")
+    r.protected_user_scopes = json_num(text, "protected_user_scopes")
+    r.protected_desktop_scopes = json_num(text, "protected_desktop_scopes")
+    r.protected_writing_scopes = json_num(text, "protected_writing_scopes")
+    r.protected_unknown_scopes = json_num(text, "protected_unknown_scopes")
+    r.batches_rejected = json_num(text, "batches_rejected")
+    r.duration_ms = json_num(text, "duration_ms")
+    r.mem_available_before = json_num(text, "mem_available_before")
+    r.mem_available_after = json_num(text, "mem_available_after")
+    r.zram_ratio_centi = json_num(text, "zram_ratio_centi")
+    r.zram_room_anon_bytes = json_num(text, "zram_room_anon_bytes")
+    r.self_cgroup_skipped = json_num(text, "self_cgroup_skipped")
     r
 
 # ---- advanced-info fold state machine --------------------------------------
@@ -562,7 +692,7 @@ pub fn fold_is_expanded(folded: bool) -> bool:
 
 pub fn mock_sys_summary() -> planner.SysSummary:
     planner.SysSummary(
-        timestamp_unix: 0, memtotal_kib: 8192000, memavailable_kib: 7000000,
+        timestamp_unix: 0, page_bytes: 4096, memtotal_kib: 8192000, memavailable_kib: 7000000,
         anon_kib: 900000, cached_file_kib: 200000, shmem_kib: 10000,
         active_file_kib: 60000, inactive_file_kib: 140000,
         active_anon_kib: 850000, inactive_anon_kib: 50000,

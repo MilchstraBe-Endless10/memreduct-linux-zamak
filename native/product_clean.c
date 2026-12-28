@@ -8,7 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,8 +23,10 @@
 
 #define MIB (1024ull * 1024ull)
 #define GIB (1024ull * MIB)
-#define PAGE_BYTES 4096ull
 #define PC_MAX_SCOPES 128
+#define PC_HARD_MAX_REQUEST_BYTES (8ull * GIB)
+#define PC_HARD_MAX_BATCHES 256u
+#define PC_MAX_PROTECTED_APPS 32
 #define PC_PATH_MAX 256
 #define PC_LABEL_MAX 128
 
@@ -37,7 +43,12 @@ struct pc_scope {
     int64_t refault_file;
     int64_t refault_anon;
     int64_t swap_current;
+    int64_t swapcached;
     int64_t local_psi;
+    int64_t write_bytes_at_scan;
+    int64_t scan_ms;
+    int proc_count;
+    int unknown_process;
     int file_batches;
     int anon_batches;
     int file_done;
@@ -69,6 +80,9 @@ struct pc_machine {
     int64_t refault_file;
     int64_t disk_swap_used_bytes;
     int64_t zram_swap_used_bytes;
+    int64_t swap_cached;
+    int64_t mem_used;
+    int valid_mask;
     struct mr_zram_pool zram;
 };
 
@@ -84,6 +98,7 @@ struct pc_scope_stats {
     int64_t refault_file;
     int64_t refault_anon;
     int64_t swap_current;
+    int64_t swapcached;
     int64_t local_psi;
 };
 
@@ -122,6 +137,14 @@ struct pc_state {
     uint32_t max_batches;
     int allow_anon;
     int64_t target;
+    int target_kind;
+    int lock_fd;
+    int inproc_busy;
+    int64_t protected_foreground;
+    int64_t protected_user;
+    int64_t protected_desktop;
+    int64_t protected_writing;
+    int64_t protected_unknown;
     int64_t last_action_kind;
     int64_t last_action_scope;
     int64_t last_action_requested;
@@ -192,6 +215,20 @@ static int pc_read_text(const char *path, char *buf, size_t cap)
     return 0;
 }
 
+static ssize_t pc_read_cmdline(long pid, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/cmdline", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t got = read(fd, buf, cap - 1);
+    (void)close(fd);
+    if (got < 0) return -1;
+    buf[got] = '\0';
+    return got;
+}
+
 static int64_t pc_meminfo_kib(const char *text, const char *key)
 {
     size_t n = strlen(key);
@@ -245,6 +282,11 @@ static int pc_read_machine(struct pc_machine *m)
 {
     if (m == NULL) return -1;
     memset(m, 0, sizeof *m);
+    m->psi_some_centi = -1;
+    m->pswpin = m->pswpout = -1;
+    m->refault_anon = m->refault_file = -1;
+    m->swap_cached = -1;
+    m->mem_used = -1;
     char text[16384];
     if (pc_read_text("/proc/meminfo", text, sizeof text) != 0) return -1;
     m->mem_total = pc_meminfo_kib(text, "MemTotal");
@@ -260,17 +302,30 @@ static int pc_read_machine(struct pc_machine *m)
     m->sreclaimable = pc_meminfo_kib(text, "SReclaimable");
     m->dirty = pc_meminfo_kib(text, "Dirty");
     m->writeback = pc_meminfo_kib(text, "Writeback");
+    m->swap_cached = pc_meminfo_kib(text, "SwapCached");
+    if (m->mem_total <= 0 || m->mem_available < 0) return -1;
+    m->mem_used = m->mem_total - m->mem_available;
+    m->valid_mask |= MR_PC_TELEMETRY_MEMINFO;
     m->psi_some_centi = pc_parse_psi_some_centi("/proc/pressure/memory");
+    if (m->psi_some_centi >= 0) m->valid_mask |= MR_PC_TELEMETRY_PSI;
     if (pc_read_text("/proc/vmstat", text, sizeof text) == 0) {
         m->pswpin = pc_vmstat_value(text, "pswpin");
         m->pswpout = pc_vmstat_value(text, "pswpout");
         m->refault_anon = pc_vmstat_value(text, "workingset_refault_anon");
         m->refault_file = pc_vmstat_value(text, "workingset_refault_file");
+        if (m->pswpin >= 0 && m->pswpout >= 0)
+            m->valid_mask |= MR_PC_TELEMETRY_VMSTAT;
     }
     (void)mr_zram_pool_read("/sys", "/proc/swaps", &m->zram);
-    m->disk_swap_used_bytes = m->zram.swap_disk_used_kb * 1024;
-    m->zram_swap_used_bytes = m->zram.swap_zram_used_kb * 1024;
-    return m->mem_total > 0 && m->mem_available >= 0 ? 0 : -1;
+    if (m->zram.any_readable) m->valid_mask |= MR_PC_TELEMETRY_ZRAM;
+    if (m->zram.swaps_readable) m->valid_mask |= MR_PC_TELEMETRY_SWAPS;
+    m->disk_swap_used_bytes = -1;
+    m->zram_swap_used_bytes = -1;
+    if (m->zram.swaps_readable) {
+        m->disk_swap_used_bytes = m->zram.swap_disk_used_kb * 1024;
+        m->zram_swap_used_bytes = m->zram.swap_zram_used_kb * 1024;
+    }
+    return 0;
 }
 
 static const char *pc_scope_root(void)
@@ -295,6 +350,7 @@ static int pc_read_scope_stats(const char *root, const char *rel,
     out->current = out->anon = out->file = out->active_file = -1;
     out->inactive_file = out->active_anon = out->inactive_anon = -1;
     out->refault_file = out->refault_anon = out->swap_current = -1;
+    out->swapcached = -1;
     out->local_psi = -1;
     int fd = mr_bal_exec_open_scope_rel(root, rel);
     if (fd < 0) return -1;
@@ -317,6 +373,7 @@ static int pc_read_scope_stats(const char *root, const char *rel,
                     else if (strcmp(key, "inactive_anon") == 0) out->inactive_anon = v;
                     else if (strcmp(key, "workingset_refault_file") == 0) out->refault_file = v;
                     else if (strcmp(key, "workingset_refault_anon") == 0) out->refault_anon = v;
+                    else if (strcmp(key, "swapcached") == 0) out->swapcached = v;
                 }
                 char *nl = strchr(line, '\n');
                 line = nl ? nl + 1 : NULL;
@@ -385,9 +442,390 @@ static int pc_self_rel(char *out, size_t cap)
     return out[0] ? 0 : -1;
 }
 
+static int pc_lock_fd = -1;
+static int pc_inproc_busy = 0;
+static char pc_protected_apps[PC_MAX_PROTECTED_APPS][64];
+static int pc_protected_app_count = 0;
+static char pc_active_scope_cache[PC_PATH_MAX];
+static int64_t pc_active_scope_ms = -1;
+
+int64_t mr_pc_page_size(void)
+{
+    long v = sysconf(_SC_PAGESIZE);
+    return v > 0 ? (int64_t)v : 4096;
+}
+
+static int pc_lock_acquire(void)
+{
+    if (__atomic_exchange_n(&pc_inproc_busy, 1, __ATOMIC_ACQ_REL) != 0)
+        return -1;
+    char path[512];
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt != NULL && rt[0] == '/') {
+        snprintf(path, sizeof path, "%s/memreduct-product-clean.lock", rt);
+    } else {
+        snprintf(path, sizeof path, "/tmp/memreduct-product-clean-%lu.lock",
+                 (unsigned long)getuid());
+    }
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        __atomic_store_n(&pc_inproc_busy, 0, __ATOMIC_RELEASE);
+        return -1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        (void)close(fd);
+        __atomic_store_n(&pc_inproc_busy, 0, __ATOMIC_RELEASE);
+        return -1;
+    }
+    pc_lock_fd = fd;
+    return 0;
+}
+
+static void pc_lock_release(void)
+{
+    if (pc_lock_fd >= 0) {
+        (void)flock(pc_lock_fd, LOCK_UN);
+        (void)close(pc_lock_fd);
+        pc_lock_fd = -1;
+    }
+    __atomic_store_n(&pc_inproc_busy, 0, __ATOMIC_RELEASE);
+}
+
+static void pc_lower_copy(char *dst, size_t cap, const char *src)
+{
+    if (dst == NULL || cap == 0) return;
+    size_t i = 0;
+    if (src != NULL) {
+        for (; src[i] != '\0' && i + 1 < cap; i++)
+            dst[i] = (char)tolower((unsigned char)src[i]);
+    }
+    dst[i] = '\0';
+}
+
+static int pc_contains_ci(const char *haystack, const char *needle)
+{
+    if (haystack == NULL || needle == NULL || needle[0] == '\0') return 0;
+    size_t n = strlen(needle);
+    for (const char *p = haystack; *p != '\0'; p++) {
+        size_t i = 0;
+        while (i < n && p[i] != '\0' &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+            i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
+
+static void pc_add_protected_app(const char *name)
+{
+    if (name == NULL || name[0] == '\0' || pc_protected_app_count >= PC_MAX_PROTECTED_APPS)
+        return;
+    char tmp[64];
+    size_t n = 0;
+    while (*name == ' ' || *name == '\t') name++;
+    while (name[n] != '\0' && name[n] != ',' && name[n] != '\n' &&
+           name[n] != '\r' && name[n] != '#' && n + 1 < sizeof tmp) {
+        tmp[n] = name[n];
+        n++;
+    }
+    while (n > 0 && (tmp[n - 1] == ' ' || tmp[n - 1] == '\t')) n--;
+    tmp[n] = '\0';
+    if (n == 0) return;
+    for (int i = 0; i < pc_protected_app_count; i++)
+        if (strcmp(pc_protected_apps[i], tmp) == 0) return;
+    pc_lower_copy(pc_protected_apps[pc_protected_app_count], 64, tmp);
+    pc_protected_app_count++;
+}
+
+static void pc_load_protected_apps(void)
+{
+    pc_protected_app_count = 0;
+    const char *env = getenv("MEMREDUCT_PROTECT_APPS");
+    if (env != NULL && env[0] != '\0') {
+        char buf[1024];
+        pc_copy(buf, sizeof buf, env);
+        char *save = NULL;
+        for (char *tok = strtok_r(buf, ",", &save); tok != NULL;
+             tok = strtok_r(NULL, ",", &save))
+            pc_add_protected_app(tok);
+    }
+    char path[512];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg != NULL && xdg[0] == '/') {
+        snprintf(path, sizeof path, "%s/memreduct-zamak/protected-apps.conf", xdg);
+    } else {
+        const char *home = getenv("HOME");
+        if (home == NULL || home[0] != '/') return;
+        snprintf(path, sizeof path, "%s/.config/memreduct-zamak/protected-apps.conf", home);
+    }
+    FILE *f = fopen(path, "re");
+    if (f == NULL) return;
+    char line[256];
+    while (fgets(line, sizeof line, f) != NULL) {
+        char *hash = strchr(line, '#');
+        if (hash != NULL) *hash = '\0';
+        char *save = NULL;
+        for (char *tok = strtok_r(line, ",", &save); tok != NULL;
+             tok = strtok_r(NULL, ",", &save))
+            pc_add_protected_app(tok);
+    }
+    (void)fclose(f);
+}
+
+static int pc_scope_rel_from_cgroup(const char *text, char *out, size_t cap)
+{
+    if (text == NULL || out == NULL || cap == 0) return -1;
+    const char *line = strstr(text, "0::");
+    if (line == NULL) return -1;
+    line += 3;
+    const char *nl = strchr(line, '\n');
+    size_t n = nl != NULL ? (size_t)(nl - line) : strlen(line);
+    char path[512];
+    if (n >= sizeof path) n = sizeof path - 1;
+    memcpy(path, line, n);
+    path[n] = '\0';
+    const char *marker = strstr(path, "/app.slice/");
+    if (marker != NULL) marker += strlen("/app.slice/");
+    else if (path[0] == '/') marker = path + 1;
+    else marker = path;
+    if (marker[0] == '\0') return -1;
+    pc_copy(out, cap, marker);
+    return 0;
+}
+
+static int pc_read_hyprland_active_scope(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) return -1;
+    out[0] = '\0';
+    FILE *f = popen("timeout 0.25 hyprctl activewindow -j 2>/dev/null", "r");
+    if (f == NULL) return -1;
+    char text[8192];
+    size_t got = fread(text, 1, sizeof text - 1, f);
+    int failed = ferror(f);
+    (void)pclose(f);
+    if (failed || got == 0) return -1;
+    text[got] = '\0';
+    const char *p = strstr(text, "\"pid\"");
+    if (p == NULL) return -1;
+    p = strchr(p, ':');
+    if (p == NULL) return -1;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    long pid = strtol(p, NULL, 10);
+    if (pid <= 0) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/cgroup", pid);
+    char cg[1024];
+    if (pc_read_text(path, cg, sizeof cg) != 0) return -1;
+    return pc_scope_rel_from_cgroup(cg, out, cap);
+}
+
+static const char *pc_active_scope(void)
+{
+    int64_t now = pc_now_ms();
+    if (pc_active_scope_ms >= 0 && now - pc_active_scope_ms < 1000)
+        return pc_active_scope_cache;
+    pc_active_scope_cache[0] = '\0';
+    (void)pc_read_hyprland_active_scope(pc_active_scope_cache,
+                                        sizeof pc_active_scope_cache);
+    pc_active_scope_ms = now;
+    return pc_active_scope_cache;
+}
+
+static int pc_name_is_desktop_or_media(const char *name)
+{
+    static const char *const names[] = {
+        "hyprland", "waybar", "swaync", "mako", "dunst", "pipewire",
+        "wireplumber", "pulseaudio", "pipewire-pulse", "xdg-desktop-portal",
+        "gnome-shell", "plasmashell", "kwin", "xwayland", "dbus-daemon",
+        "systemd", "capy", "dsh", "mrl", "memreduct", "sway", "i3",
+        "xfce4-panel", "lxqt-panel", "polkit", "gvfs", "tracker",
+        "kded", "ksmserver", "gnome-session", "mpv", "vlc", "ffplay",
+        "obs", "gstreamer", "spotify", "rhythmbox", "totem", "celluloid",
+        "audacious", "cmus", "pavucontrol", "alsamixer", NULL
+    };
+    for (int i = 0; names[i] != NULL; i++)
+        if (pc_contains_ci(name, names[i])) return 1;
+    return 0;
+}
+
+static int pc_name_is_protected_user(const char *name)
+{
+    for (int i = 0; i < pc_protected_app_count; i++)
+        if (pc_contains_ci(name, pc_protected_apps[i])) return 1;
+    return 0;
+}
+
+static int64_t pc_read_pid_write_bytes(long pid)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/io", pid);
+    char text[1024];
+    if (pc_read_text(path, text, sizeof text) != 0) return -1;
+    const char *p = strstr(text, "write_bytes:");
+    if (p == NULL) return -1;
+    p += strlen("write_bytes:");
+    while (*p == ' ' || *p == '\t') p++;
+    return strtoll(p, NULL, 10);
+}
+
+static int pc_read_pid_state(long pid, char *state)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+    char text[1024];
+    if (pc_read_text(path, text, sizeof text) != 0) return -1;
+    const char *rp = strrchr(text, ')');
+    if (rp == NULL || rp[1] != ' ') return -1;
+    *state = rp[2];
+    return 0;
+}
+
+static void pc_scan_scope_processes(struct pc_scope *s, const char *active_scope)
+{
+    s->proc_count = 0;
+    s->unknown_process = 0;
+    s->write_bytes_at_scan = 0;
+    s->scan_ms = pc_now_ms();
+    DIR *dir = opendir("/proc");
+    if (dir == NULL) {
+        s->unknown_process = 1;
+        return;
+    }
+    struct dirent *e;
+    while ((e = readdir(dir)) != NULL) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        long pid = strtol(e->d_name, NULL, 10);
+        if (pid <= 0) continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%ld/cgroup", pid);
+        char cg[1024];
+        if (pc_read_text(path, cg, sizeof cg) != 0) continue;
+        char rel[PC_PATH_MAX];
+        if (pc_scope_rel_from_cgroup(cg, rel, sizeof rel) != 0) continue;
+        if (strcmp(rel, s->rel) != 0) continue;
+        s->proc_count++;
+        if (pid == (long)getpid() || pid == (long)getppid()) {
+            if (s->protected_reason == 0) s->protected_reason = 1;
+        }
+        if (active_scope != NULL && active_scope[0] != '\0' &&
+            strcmp(active_scope, s->rel) == 0) {
+            if (s->protected_reason == 0) s->protected_reason = 7;
+        }
+        snprintf(path, sizeof path, "/proc/%ld/comm", pid);
+        char comm[128];
+        if (pc_read_text(path, comm, sizeof comm) != 0) {
+            s->unknown_process = 1;
+        } else {
+            char *nl = strchr(comm, '\n');
+            if (nl != NULL) *nl = '\0';
+            if (pc_name_is_protected_user(comm)) {
+                if (s->protected_reason == 0) s->protected_reason = 2;
+            } else if (pc_name_is_desktop_or_media(comm)) {
+                if (s->protected_reason == 0) s->protected_reason = 3;
+            }
+        }
+        char cmd[512];
+        ssize_t cmd_len = pc_read_cmdline(pid, cmd, sizeof cmd);
+        if (cmd_len > 0) {
+            for (ssize_t i = 0; i < cmd_len; i++)
+                if (cmd[i] == '\0') cmd[i] = ' ';
+            cmd[cmd_len] = '\0';
+            if (pc_name_is_protected_user(cmd)) {
+                if (s->protected_reason == 0) s->protected_reason = 2;
+            } else if (pc_name_is_desktop_or_media(cmd)) {
+                if (s->protected_reason == 0) s->protected_reason = 3;
+            }
+        }
+        char state = '?';
+        if (pc_read_pid_state(pid, &state) == 0 && state == 'D') {
+            if (s->protected_reason == 0) s->protected_reason = 6;
+        }
+        int64_t wb = pc_read_pid_write_bytes(pid);
+        if (wb > 0) s->write_bytes_at_scan += wb;
+    }
+    (void)closedir(dir);
+}
+
+static int pc_scope_write_bytes_now(const char *rel, int *dstate, int *unknown)
+{
+    *dstate = 0;
+    *unknown = 0;
+    int64_t total = 0;
+    DIR *dir = opendir("/proc");
+    if (dir == NULL) { *unknown = 1; return -1; }
+    struct dirent *e;
+    while ((e = readdir(dir)) != NULL) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        long pid = strtol(e->d_name, NULL, 10);
+        if (pid <= 0) continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%ld/cgroup", pid);
+        char cg[1024];
+        if (pc_read_text(path, cg, sizeof cg) != 0) continue;
+        char r[PC_PATH_MAX];
+        if (pc_scope_rel_from_cgroup(cg, r, sizeof r) != 0) continue;
+        if (strcmp(r, rel) != 0) continue;
+        char state = '?';
+        if (pc_read_pid_state(pid, &state) == 0 && state == 'D') *dstate = 1;
+        int64_t wb = pc_read_pid_write_bytes(pid);
+        if (wb < 0) *unknown = 1;
+        else total += wb;
+    }
+    (void)closedir(dir);
+    return total;
+}
+
+static void pc_protect_scope(struct pc_scope *s, int reason)
+{
+    if (s->protected_reason != 0) return;
+    s->protected_reason = reason;
+    pc.res.protected_scopes_skipped++;
+    if (reason == 7) { pc.protected_foreground++; pc.res.protected_foreground_scopes++; }
+    else if (reason == 2) { pc.protected_user++; pc.res.protected_user_scopes++; }
+    else if (reason == 3) { pc.protected_desktop++; pc.res.protected_desktop_scopes++; }
+    else if (reason == 6) { pc.protected_writing++; pc.res.protected_writing_scopes++; }
+    else if (reason == 8) { pc.protected_unknown++; pc.res.protected_unknown_scopes++; }
+}
+
+static void pc_scope_protection_refresh(struct pc_scope *s)
+{
+    if (s->protected_reason != 0) return;
+    const char *active = pc_active_scope();
+    if (active != NULL && active[0] != '\0' && strcmp(active, s->rel) == 0) {
+        pc_protect_scope(s, 7);
+        return;
+    }
+    int dstate = 0, unknown = 0;
+    int64_t now_bytes = pc_scope_write_bytes_now(s->rel, &dstate, &unknown);
+    if (dstate) { pc_protect_scope(s, 6); return; }
+    if (now_bytes >= 0 && s->write_bytes_at_scan >= 0 &&
+        now_bytes - s->write_bytes_at_scan > (int64_t)(1ull * MIB)) {
+        pc_protect_scope(s, 6);
+        return;
+    }
+    if ((unknown || s->unknown_process) && s->current > (int64_t)(64ull * MIB)) {
+        pc_protect_scope(s, 8);
+        return;
+    }
+}
+
+static void pc_count_protection(struct pc_scope *s)
+{
+    if (s->protected_reason == 0) return;
+    pc.res.protected_scopes_skipped++;
+    if (s->protected_reason == 7) { pc.protected_foreground++; pc.res.protected_foreground_scopes++; }
+    else if (s->protected_reason == 2) { pc.protected_user++; pc.res.protected_user_scopes++; }
+    else if (s->protected_reason == 3) { pc.protected_desktop++; pc.res.protected_desktop_scopes++; }
+    else if (s->protected_reason == 6) { pc.protected_writing++; pc.res.protected_writing_scopes++; }
+    else if (s->protected_reason == 8) { pc.protected_unknown++; pc.res.protected_unknown_scopes++; }
+}
+
 static void pc_scan_scopes(void)
 {
     pc.scope_count = 0;
+    pc_load_protected_apps();
+    const char *active_scope = pc_active_scope();
     const char *root = pc_scope_root();
     static char names[PC_MAX_SCOPES * PC_PATH_MAX];
     int64_t count = mr_bal_exec_list_scopes_tree(root, (uint32_t)getuid(),
@@ -419,18 +857,23 @@ static void pc_scan_scopes(void)
             s->refault_file = st.refault_file;
             s->refault_anon = st.refault_anon;
             s->swap_current = st.swap_current;
+            s->swapcached = st.swapcached;
             s->local_psi = st.local_psi;
             if (self_rel[0] != '\0' && strcmp(rel, self_rel) == 0) {
                 s->protected_reason = 1;
                 pc.res.self_cgroup_skipped++;
-            } else if (strstr(rel, "dsh-") != NULL ||
-                       strstr(rel, "mrl-") != NULL ||
-                       strstr(rel, "app-r9-") != NULL) {
-                s->protected_reason = 2;
                 pc.res.protected_scopes_skipped++;
             } else if (s->current < (int64_t)(16ull * MIB)) {
                 s->protected_reason = 4;
                 pc.res.protected_scopes_skipped++;
+            } else {
+                pc_scan_scope_processes(s, active_scope);
+                if (s->protected_reason == 0 &&
+                    (strstr(rel, "dsh-") != NULL ||
+                     strstr(rel, "mrl-") != NULL ||
+                     strstr(rel, "app-r9-") != NULL))
+                    s->protected_reason = 2;
+                pc_count_protection(s);
             }
         }
         pc.scope_count++;
@@ -446,14 +889,15 @@ static void pc_set_stop(const char *stop)
 
 static void pc_update_peaks(const struct pc_machine *m)
 {
-    if (m->mem_available > pc.mem_available_peak)
+    if (m->mem_available >= 0 && m->mem_available > pc.mem_available_peak)
         pc.mem_available_peak = m->mem_available;
-    if (m->psi_some_centi > pc.psi_peak)
+    if (m->psi_some_centi >= 0 && m->psi_some_centi > pc.psi_peak)
         pc.psi_peak = m->psi_some_centi;
 }
 
 static void pc_update_swap_rate(const struct pc_machine *m)
 {
+    if (m->pswpin < 0 || m->pswpout < 0) return;
     int64_t now = pc_now_ms();
     int64_t dt = now - pc.swap_sample_ms;
     if (dt < 500) return;
@@ -471,9 +915,19 @@ static void pc_update_swap_rate(const struct pc_machine *m)
 
 static int64_t pc_target_gap(const struct pc_machine *m)
 {
-    if (pc.target <= 0) return 0;
+    if (pc.target_kind == MR_PC_TARGET_NONE || pc.target <= 0) return 0;
+    if (pc.target_kind == MR_PC_TARGET_USED) {
+        if (m->mem_used < 0) return 0;
+        return m->mem_used > pc.target ? m->mem_used - pc.target : 0;
+    }
     if (m->mem_available >= pc.target) return 0;
     return pc.target - m->mem_available;
+}
+
+static int pc_target_met_now(const struct pc_machine *m)
+{
+    return pc.target_kind != MR_PC_TARGET_NONE && pc.target > 0 &&
+           pc_target_gap(m) == 0;
 }
 
 static int pc_choose_action(void)
@@ -484,15 +938,16 @@ static int pc_choose_action(void)
         pc.phase_done = 1;
         return 0;
     }
+    pc.res.telemetry_valid = m.valid_mask;
     pc_update_peaks(&m);
     pc_update_swap_rate(&m);
-    if (pc.target > 0 && m.mem_available >= pc.target) {
+    if (pc_target_met_now(&m)) {
         pc.res.target_met = 1;
         pc_set_stop("target_met");
         pc.phase_done = 1;
         return 0;
     }
-    if (m.psi_some_centi >= 2500) {
+    if ((m.valid_mask & MR_PC_TELEMETRY_PSI) && m.psi_some_centi >= 2500) {
         pc_set_stop("pressure_baseline");
         pc.phase_done = 1;
         return 0;
@@ -502,7 +957,7 @@ static int pc_choose_action(void)
         pc.phase_done = 1;
         return 0;
     }
-    if ((int64_t)pc.res.requested_bytes >= pc.max_request) {
+    if (pc.max_request <= 0 || (int64_t)pc.res.requested_bytes >= pc.max_request) {
         pc_set_stop("budget_spent");
         pc.phase_done = 1;
         return 0;
@@ -511,7 +966,8 @@ static int pc_choose_action(void)
     int64_t min_file = pc.cfg.mode == MR_PC_DEEP ? 4 * (int64_t)MIB : 8 * (int64_t)MIB;
     int64_t min_anon = pc.cfg.mode == MR_PC_DEEP ? 8 * (int64_t)MIB : 16 * (int64_t)MIB;
 
-    /* File phase: cold inactive file pages first. */
+    /* File phase: cold inactive file pages first.  This path degrades when
+     * PSI/vmstat/swaps/zram are missing; only meminfo is mandatory. */
     for (;;) {
         int best = -1;
         int64_t best_score = 0;
@@ -520,6 +976,8 @@ static int pc_choose_action(void)
             if (s->protected_reason != 0 || s->file_done || s->file_batches >= 4)
                 continue;
             if (pc.enrollment_required && !s->enrolled) continue;
+            pc_scope_protection_refresh(s);
+            if (s->protected_reason != 0) continue;
             if (s->inactive_file < min_file) { s->file_done = 1; continue; }
             if (s->active_file > 0 && s->inactive_file < s->active_file / 8)
                 continue;
@@ -534,8 +992,11 @@ static int pc_choose_action(void)
         int64_t remaining_max = pc.max_request - (int64_t)pc.res.requested_bytes;
         int64_t request = s->inactive_file * 25 / 100;
         int64_t cap = 32 * (int64_t)MIB;
+        if ((m.valid_mask & MR_PC_TELEMETRY_PSI) && m.psi_some_centi >= 800)
+            cap = 16 * (int64_t)MIB;
         if (request > cap) request = cap;
-        if (gap > 0 && request > gap) request = gap;
+        if (pc.target_kind != MR_PC_TARGET_NONE && gap > 0 && request > gap)
+            request = gap;
         if (request > remaining_file) request = remaining_file;
         if (request > remaining_max) request = remaining_max;
         if (request < 8 * (int64_t)MIB) { s->file_done = 1; continue; }
@@ -555,9 +1016,19 @@ static int pc_choose_action(void)
         return 1;
     }
 
-    /* Anonymous phase: only when the mode allows it and the ZRAM pool is
-     * healthy enough to accept compressed pages. */
+    /* Anonymous phase: fail closed when any required telemetry is missing. */
     if (!pc.allow_anon || pc.anon_blocked) return 0;
+    int anon_need = MR_PC_TELEMETRY_PSI | MR_PC_TELEMETRY_VMSTAT |
+                    MR_PC_TELEMETRY_SWAPS | MR_PC_TELEMETRY_ZRAM;
+    if ((m.valid_mask & anon_need) != anon_need) {
+        pc.anon_blocked = 1;
+        pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason, "telemetry_missing");
+        if (pc.res.batches == 0) {
+            pc_set_stop("telemetry_missing");
+            pc.phase_done = 1;
+        }
+        return 0;
+    }
     if (m.psi_some_centi >= 1300) {
         pc.anon_blocked = 1;
         pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason, "psi_high");
@@ -574,10 +1045,13 @@ static int pc_choose_action(void)
                             &room_anon, &room_logical, &room_physical,
                             &room_unlimited);
     pc.res.zram_room_anon_bytes = (int64_t)room_anon;
-    pc.res.zram_ratio_centi = m.zram.healthy_ratio_centi;
+    pc.res.zram_room_physical_bytes = (int64_t)room_physical;
+    pc.res.zram_room_logical_bytes = (int64_t)room_logical;
+    pc.res.zram_unlimited = room_unlimited;
+    pc.res.zram_ratio_centi = m.zram.healthy_swap_ratio_centi;
     pc.res.zram_healthy_devices = m.zram.healthy_count;
     pc.res.zram_unhealthy_devices = m.zram.unhealthy_count;
-    if (m.zram.healthy_count == 0) {
+    if (m.zram.healthy_swap_count == 0 || m.zram.unhealthy_swap_count > 0) {
         pc.anon_blocked = 1;
         pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason, "zram_unhealthy");
         return 0;
@@ -595,11 +1069,16 @@ static int pc_choose_action(void)
             if (s->protected_reason != 0 || s->anon_done || s->anon_batches >= 4)
                 continue;
             if (pc.enrollment_required && !s->enrolled) continue;
+            pc_scope_protection_refresh(s);
+            if (s->protected_reason != 0) continue;
             if (s->inactive_anon < min_anon) { s->anon_done = 1; continue; }
             if (s->active_anon > 0 && s->inactive_anon < s->active_anon / 8)
                 continue;
             if (s->local_psi >= 1500) continue;
             int64_t score = s->inactive_anon;
+            /* SwapCached is a hint that some resident anon pages already have
+             * a swap slot; it is never added to the reclaimable estimate. */
+            if (s->swapcached > 0) score += s->swapcached / 8;
             if (s->local_psi > 800) score /= 2;
             if (score > best_score) { best_score = score; best = i; }
         }
@@ -609,9 +1088,11 @@ static int pc_choose_action(void)
         int64_t remaining_max = pc.max_request - (int64_t)pc.res.requested_bytes;
         int64_t request = s->inactive_anon * 25 / 100;
         int64_t cap = 32 * (int64_t)MIB;
-        if (pc.swap_in_rate > 3000 || m.zram.unhealthy_count > 0) cap = 16 * (int64_t)MIB;
+        if (pc.swap_in_rate > 3000 || m.zram.unhealthy_swap_count > 0) cap = 16 * (int64_t)MIB;
+        if (m.zram.unhealthy_swap_count > 0 && room_anon < 256ull * MIB) cap = 8 * (int64_t)MIB;
         if (request > cap) request = cap;
-        if (gap > 0 && request > gap) request = gap;
+        if (pc.target_kind != MR_PC_TARGET_NONE && gap > 0 && request > gap)
+            request = gap;
         if (request > remaining_anon) request = remaining_anon;
         if (request > remaining_max) request = remaining_max;
         if ((uint64_t)request > room_anon) request = (int64_t)room_anon;
@@ -675,6 +1156,7 @@ static int pc_execute_action(const struct mr_pc_action *a)
         return 0;
     }
     int64_t requested = 0, accepted = 0, observed_file = 0, observed_anon = 0;
+    int64_t partial_observed = 0;
     int64_t zram_orig_d = -1, zram_compr_d = -1, zram_used_d = -1;
     int64_t disk_delta = -1, swap_in_d = -1, swap_out_d = -1;
     int64_t refault_anon_d = -1, refault_file_d = -1;
@@ -707,7 +1189,9 @@ static int pc_execute_action(const struct mr_pc_action *a)
         if (rc == 0 && er.batches_attempted > 0) {
             action_ok = 1;
             requested = (int64_t)er.requested_bytes;
-            accepted = (int64_t)(er.accepted_bytes + er.observed_on_reject_bytes);
+            accepted = (int64_t)er.accepted_bytes;
+            partial_observed = (int64_t)er.observed_on_reject_bytes;
+            pc.res.batches_rejected += er.batches_rejected;
             if (er.scope_file_before >= 0 && er.scope_file_after >= 0 &&
                 er.scope_file_before > er.scope_file_after)
                 observed_file = er.scope_file_before - er.scope_file_after;
@@ -731,7 +1215,18 @@ static int pc_execute_action(const struct mr_pc_action *a)
                 er.stop_reason == MR_BAL_EXEC_STOP_UNKNOWN)
                 pc.phase_done = 1;
         } else if (rc == 0) {
-            if (er.status == MR_BAL_EXEC_NOT_DELEGATED)
+            if (er.stop_reason != MR_BAL_EXEC_STOP_NONE &&
+                er.stop_reason != MR_BAL_EXEC_STOP_ERROR) {
+                pc_set_stop(pc_map_exec_stop(er.stop_reason));
+                if (er.stop_reason == MR_BAL_EXEC_STOP_STALL ||
+                    er.stop_reason == MR_BAL_EXEC_STOP_GLOBAL_PSI_ABSOLUTE ||
+                    er.stop_reason == MR_BAL_EXEC_STOP_LOCAL_PSI_UNAVAILABLE ||
+                    er.stop_reason == MR_BAL_EXEC_STOP_ZRAM_COST ||
+                    er.stop_reason == MR_BAL_EXEC_STOP_SWAP_IO ||
+                    er.stop_reason == MR_BAL_EXEC_STOP_MEASUREMENT_UNAVAILABLE ||
+                    er.stop_reason == MR_BAL_EXEC_STOP_UNKNOWN)
+                    pc.phase_done = 1;
+            } else if (er.status == MR_BAL_EXEC_NOT_DELEGATED)
                 pc_set_stop("not_delegated");
             else if (er.status == MR_BAL_EXEC_WRONG_OWNER)
                 pc_set_stop("wrong_owner");
@@ -744,6 +1239,16 @@ static int pc_execute_action(const struct mr_pc_action *a)
             pc_set_stop("error");
         }
     } else if (a->kind == MR_PC_ACTION_ANON) {
+        int need = MR_PC_TELEMETRY_PSI | MR_PC_TELEMETRY_VMSTAT |
+                   MR_PC_TELEMETRY_SWAPS | MR_PC_TELEMETRY_ZRAM;
+        if ((m_before.valid_mask & need) != need) {
+            pc_set_stop("telemetry_missing");
+            pc.anon_blocked = 1;
+            pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason,
+                    "telemetry_missing");
+            (void)close(fd);
+            return 0;
+        }
         struct mr_anon_config ac;
         mr_anon_config_default(&ac);
         ac.budget_bytes = a->request_bytes;
@@ -770,6 +1275,7 @@ static int pc_execute_action(const struct mr_pc_action *a)
             action_ok = 1;
             requested = (int64_t)ar.requested_bytes;
             accepted = (int64_t)ar.accepted_bytes;
+            pc.res.batches_rejected += ar.batches_rejected;
             if (ar.scope_anon_drop_bytes > 0)
                 observed_anon = ar.scope_anon_drop_bytes;
             if (ar.scope_file_drop_bytes > 0)
@@ -871,21 +1377,23 @@ static int pc_execute_action(const struct mr_pc_action *a)
                 pc_set_stop("disk_swap_active");
                 pc.phase_done = 1;
             }
-            if (psi_after >= pc.psi_before + 300) {
+            if (psi_after >= 0 && pc.psi_before >= 0 &&
+                psi_after >= pc.psi_before + 300) {
                 pc.anon_blocked = 1;
                 pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason,
                         "psi_rose");
                 pc_set_stop("psi_rose");
                 pc.phase_done = 1;
             }
-            if (refault_anon_d > (int64_t)(32ull * MIB)) {
+            if (refault_anon_d > 0 &&
+                (uint64_t)refault_anon_d * (uint64_t)mr_pc_page_size() > 32ull * MIB) {
                 pc.anon_blocked = 1;
                 pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason,
                         "refault");
                 pc_set_stop("refault");
                 pc.phase_done = 1;
             }
-            if (swap_out_d > (requested / (int64_t)PAGE_BYTES) * 2 + 1000) {
+            if (swap_out_d > (requested / mr_pc_page_size()) * 2 + 1000) {
                 pc.anon_blocked = 1;
                 pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason,
                         "swap_io");
@@ -899,15 +1407,18 @@ static int pc_execute_action(const struct mr_pc_action *a)
                 pc_set_stop("no_anon");
                 pc.phase_done = 1;
             }
-        } else if (refault_file_d > (int64_t)(32ull * MIB)) {
+        } else if (refault_file_d > 0 &&
+                   (uint64_t)refault_file_d * (uint64_t)mr_pc_page_size() > 32ull * MIB) {
             pc_set_stop("refault");
             pc.phase_done = 1;
         }
-        if (psi_after >= 2500 || psi_after >= pc.psi_before + 800) {
+        if (psi_after >= 0 &&
+            (psi_after >= 2500 ||
+             (pc.psi_before >= 0 && psi_after >= pc.psi_before + 800))) {
             pc_set_stop("pressure_worse");
             pc.phase_done = 1;
         }
-        if (pc.target > 0 && m_after.mem_available >= pc.target) {
+        if (pc_target_met_now(&m_after)) {
             pc.res.target_met = 1;
             pc_set_stop("target_met");
             pc.phase_done = 1;
@@ -944,13 +1455,17 @@ static int pc_execute_action(const struct mr_pc_action *a)
     }
     pc.res.requested_bytes += (uint64_t)requested;
     pc.res.accepted_bytes += (uint64_t)accepted;
+    pc.res.partial_observed_bytes += (uint64_t)partial_observed;
     pc.res.observed_file_bytes += (uint64_t)observed_file;
     pc.res.observed_anon_bytes += (uint64_t)observed_anon;
     pc.res.batches++;
-    if (psi_before > pc.res.psi_before_centi || pc.res.psi_before_centi == 0)
+    if (psi_before >= 0 &&
+        (psi_before > pc.res.psi_before_centi || pc.res.psi_before_centi < 0))
         pc.res.psi_before_centi = psi_before;
-    if (psi_after > pc.res.psi_after_centi) pc.res.psi_after_centi = psi_after;
-    if (psi_peak > pc.res.psi_peak_centi) pc.res.psi_peak_centi = psi_peak;
+    if (psi_after >= 0 && psi_after > pc.res.psi_after_centi)
+        pc.res.psi_after_centi = psi_after;
+    if (psi_peak >= 0 && psi_peak > pc.res.psi_peak_centi)
+        pc.res.psi_peak_centi = psi_peak;
     if (swap_in_d > 0) pc.res.swap_in_pages += swap_in_d;
     if (swap_out_d > 0) pc.res.swap_out_pages += swap_out_d;
     if (refault_anon_d > 0) pc.res.refault_anon_pages += refault_anon_d;
@@ -998,14 +1513,15 @@ static int pc_should_continue(void)
         pc.phase_done = 1;
         return 0;
     }
+    pc.res.telemetry_valid = m.valid_mask;
     pc_update_peaks(&m);
-    if (pc.target > 0 && m.mem_available >= pc.target) {
+    if (pc_target_met_now(&m)) {
         pc.res.target_met = 1;
         pc_set_stop("target_met");
         pc.phase_done = 1;
         return 0;
     }
-    if (m.psi_some_centi >= 2500) {
+    if ((m.valid_mask & MR_PC_TELEMETRY_PSI) && m.psi_some_centi >= 2500) {
         pc_set_stop("pressure_worse");
         pc.phase_done = 1;
         return 0;
@@ -1015,7 +1531,7 @@ static int pc_should_continue(void)
         pc.phase_done = 1;
         return 0;
     }
-    if ((int64_t)pc.res.requested_bytes >= pc.max_request) {
+    if (pc.max_request <= 0 || (int64_t)pc.res.requested_bytes >= pc.max_request) {
         pc_set_stop("budget_spent");
         pc.phase_done = 1;
         return 0;
@@ -1031,22 +1547,26 @@ static void pc_settle(struct pc_machine *m)
     int64_t end = start + (int64_t)settle_ms;
     int done30 = 0, done60 = 0, done300 = 0;
     int64_t last_avail = m->mem_available;
+    int64_t last_used = m->mem_used;
     for (;;) {
         int64_t now = pc_now_ms();
         int64_t elapsed = now - start;
         if (elapsed >= 30000 && !done30) {
             pc.res.mem_available_30s = last_avail;
-            pc.res.settled_30s_delta = last_avail - pc.mem_available_before;
+            pc.res.mem_used_30s = last_used;
+            pc.res.settled_30s_delta = last_avail >= 0 ? last_avail - pc.mem_available_before : -1;
             done30 = 1;
         }
         if (elapsed >= 60000 && !done60) {
             pc.res.mem_available_60s = last_avail;
-            pc.res.settled_60s_delta = last_avail - pc.mem_available_before;
+            pc.res.mem_used_60s = last_used;
+            pc.res.settled_60s_delta = last_avail >= 0 ? last_avail - pc.mem_available_before : -1;
             done60 = 1;
         }
         if (elapsed >= 300000 && !done300) {
             pc.res.mem_available_300s = last_avail;
-            pc.res.settled_300s_delta = last_avail - pc.mem_available_before;
+            pc.res.mem_used_300s = last_used;
+            pc.res.settled_300s_delta = last_avail >= 0 ? last_avail - pc.mem_available_before : -1;
             done300 = 1;
         }
         if (now >= end) break;
@@ -1055,66 +1575,178 @@ static void pc_settle(struct pc_machine *m)
         struct pc_machine sample;
         if (pc_read_machine(&sample) == 0) {
             last_avail = sample.mem_available;
+            last_used = sample.mem_used;
             pc_update_peaks(&sample);
-            if (sample.psi_some_centi > pc.psi_peak)
-                pc.psi_peak = sample.psi_some_centi;
         }
     }
     pc.res.mem_available_settled = last_avail;
-    pc.res.mem_available_settled_delta = last_avail - pc.mem_available_before;
+    pc.res.mem_used_settled = last_used;
+    pc.res.mem_available_settled_delta =
+        last_avail >= 0 ? last_avail - pc.mem_available_before : -1;
     pc.res.settle_ms_observed = pc_now_ms() - start;
+}
+
+static const char *pc_outcome_name_for(int outcome)
+{
+    switch (outcome) {
+    case MR_PC_OUTCOME_TARGET_MET: return "target_met";
+    case MR_PC_OUTCOME_PARTIAL_GAIN: return "partial_gain";
+    case MR_PC_OUTCOME_NO_MEASURED_GAIN: return "no_measured_gain";
+    case MR_PC_OUTCOME_REFUSED: return "refused";
+    case MR_PC_OUTCOME_CANCELLED: return "cancelled";
+    case MR_PC_OUTCOME_ERROR: return "error";
+    case MR_PC_OUTCOME_TELEMETRY_MISSING: return "telemetry_missing";
+    default: return "none";
+    }
 }
 
 static int pc_finish(struct mr_pc_result *out)
 {
     struct pc_machine m;
-    if (pc_read_machine(&m) == 0) {
+    int have_after = pc_read_machine(&m) == 0;
+    if (have_after) {
         pc_update_peaks(&m);
+        pc.res.telemetry_valid |= m.valid_mask;
         pc.res.mem_available_after = m.mem_available;
         pc.res.mem_free_after = m.mem_free;
         pc.res.cached_after = m.cached;
         pc.res.anon_pages_after = m.anon_pages;
         pc.res.swap_free_after = m.swap_free;
-        pc.res.zram_orig_after = m.zram.total_orig;
-        pc.res.zram_compr_after = m.zram.total_compr;
-        pc.res.zram_used_after = m.zram.total_used;
-        pc.res.disk_swap_used_after = m.disk_swap_used_bytes;
-        pc.res.psi_after_centi = m.psi_some_centi;
-        if (m.psi_some_centi > pc.res.psi_peak_centi)
+        pc.res.mem_used_after = m.mem_used;
+        pc.res.swap_cached_after = m.swap_cached;
+        if (m.zram.any_readable) {
+            pc.res.zram_orig_after = m.zram.total_orig;
+            pc.res.zram_compr_after = m.zram.total_compr;
+            pc.res.zram_used_after = m.zram.total_used;
+            pc.res.zram_ratio_centi = m.zram.healthy_swap_compr > 0
+                                          ? m.zram.healthy_swap_ratio_centi : -1;
+        } else {
+            pc.res.zram_orig_after = pc.res.zram_compr_after = pc.res.zram_used_after = -1;
+            pc.res.zram_ratio_centi = -1;
+        }
+        pc.res.zram_swap_used_after = m.zram.swaps_readable ? m.zram_swap_used_bytes : -1;
+        pc.res.disk_swap_used_after = m.zram.swaps_readable ? m.disk_swap_used_bytes : -1;
+        if (m.psi_some_centi >= 0) pc.res.psi_after_centi = m.psi_some_centi;
+        if (m.psi_some_centi >= 0 && m.psi_some_centi > pc.res.psi_peak_centi)
             pc.res.psi_peak_centi = m.psi_some_centi;
-        pc.res.zram_room_anon_bytes = m.zram.healthy_room_anon;
-        pc.res.zram_ratio_centi = m.zram.healthy_ratio_centi;
+        uint64_t room_anon = 0, room_logical = 0, room_physical = 0;
+        int room_unlimited = 0;
+        (void)mr_zram_pool_room(&m.zram, 256ull * MIB, 120,
+                                &room_anon, &room_logical, &room_physical,
+                                &room_unlimited);
+        if (m.zram.any_readable) {
+            pc.res.zram_room_anon_bytes = (int64_t)room_anon;
+            pc.res.zram_room_physical_bytes = (int64_t)room_physical;
+            pc.res.zram_room_logical_bytes = (int64_t)room_logical;
+            pc.res.zram_unlimited = room_unlimited;
+        } else {
+            pc.res.zram_room_anon_bytes = -1;
+            pc.res.zram_room_physical_bytes = -1;
+            pc.res.zram_room_logical_bytes = -1;
+            pc.res.zram_unlimited = 0;
+        }
         pc.res.zram_healthy_devices = m.zram.healthy_count;
         pc.res.zram_unhealthy_devices = m.zram.unhealthy_count;
+        pc.res.target_gap_after = pc_target_gap(&m);
+        if (pc_target_met_now(&m)) pc.res.target_met = 1;
     }
+    if (have_after && pc.res.zram_orig_before >= 0 && pc.res.zram_orig_after >= 0)
+        pc.res.zram_orig_delta = pc.res.zram_orig_after - pc.res.zram_orig_before;
+    else pc.res.zram_orig_delta = -1;
+    if (have_after && pc.res.zram_compr_before >= 0 && pc.res.zram_compr_after >= 0)
+        pc.res.zram_compr_delta = pc.res.zram_compr_after - pc.res.zram_compr_before;
+    else pc.res.zram_compr_delta = -1;
+    if (have_after && pc.res.zram_used_before >= 0 && pc.res.zram_used_after >= 0)
+        pc.res.zram_used_delta = pc.res.zram_used_after - pc.res.zram_used_before;
+    else pc.res.zram_used_delta = -1;
+    if (have_after && pc.res.disk_swap_used_before >= 0 && pc.res.disk_swap_used_after >= 0)
+        pc.res.disk_swap_used_delta = pc.res.disk_swap_used_after - pc.res.disk_swap_used_before;
+    else pc.res.disk_swap_used_delta = -1;
+    if (have_after && pc.res.zram_swap_used_before >= 0 && pc.res.zram_swap_used_after >= 0)
+        pc.res.zram_swap_used_delta = pc.res.zram_swap_used_after - pc.res.zram_swap_used_before;
+    else pc.res.zram_swap_used_delta = -1;
+    if (have_after && pc.res.swap_cached_before >= 0 && pc.res.swap_cached_after >= 0)
+        pc.res.swap_cached_delta = pc.res.swap_cached_after - pc.res.swap_cached_before;
+    else pc.res.swap_cached_delta = -1;
+    {
+        const char *root = pc_scope_root();
+        int64_t sum = 0;
+        int any = 0;
+        for (int i = 0; i < pc.scope_count; i++) {
+            struct pc_scope_stats st;
+            if (pc_read_scope_stats(root, pc.scopes[i].rel, &st) == 0 &&
+                st.swapcached >= 0) {
+                sum += st.swapcached;
+                any = 1;
+            }
+        }
+        pc.res.scope_swapcached_after = any ? sum : 0;
+    }
+    if (pc.res.observed_anon_bytes > 0 && pc.res.zram_used_delta != -1)
+        pc.res.anon_net_estimate_bytes = (int64_t)pc.res.observed_anon_bytes - pc.res.zram_used_delta;
+    if (pc.res.zram_used_delta != -1)
+        pc.res.total_net_estimate_bytes = (int64_t)(pc.res.observed_file_bytes + pc.res.observed_anon_bytes) - pc.res.zram_used_delta;
+    if (pc.cfg.settle_ms > 0 && !pc.cancelled && have_after)
+        pc_settle(&m);
     pc.res.mem_available_peak = pc.mem_available_peak;
     pc.res.psi_peak_centi = pc.psi_peak;
-    pc.res.mem_available_delta = pc.res.mem_available_after - pc.mem_available_before;
-    pc.res.mem_available_peak_delta = pc.mem_available_peak - pc.mem_available_before;
-    pc.res.zram_orig_delta = pc.res.zram_orig_after - pc.res.zram_orig_before;
-    pc.res.zram_compr_delta = pc.res.zram_compr_after - pc.res.zram_compr_before;
-    pc.res.zram_used_delta = pc.res.zram_used_after - pc.res.zram_used_before;
-    pc.res.disk_swap_used_delta = pc.res.disk_swap_used_after - pc.res.disk_swap_used_before;
-    if (pc.res.observed_anon_bytes > 0 && pc.res.zram_used_delta >= 0)
-        pc.res.anon_net_estimate_bytes = (int64_t)pc.res.observed_anon_bytes - pc.res.zram_used_delta;
-    if (pc.res.zram_used_delta >= 0)
-        pc.res.total_net_estimate_bytes = (int64_t)(pc.res.observed_file_bytes + pc.res.observed_anon_bytes) - pc.res.zram_used_delta;
-    if (pc.cfg.settle_ms > 0 && !pc.cancelled)
-        pc_settle(&m);
+    if (have_after && pc.res.mem_available_before >= 0 && pc.res.mem_available_after >= 0) {
+        pc.res.mem_available_delta = pc.res.mem_available_after - pc.res.mem_available_before;
+        pc.res.mem_available_peak_delta = pc.mem_available_peak - pc.res.mem_available_before;
+    } else {
+        pc.res.mem_available_delta = -1;
+        pc.res.mem_available_peak_delta = -1;
+    }
     pc.res.duration_ms = pc_now_ms() - pc.start_ms;
     if (pc.res.stop[0] == '\0') {
         if (pc.res.batches == 0) pc_set_stop("no_target");
         else pc_set_stop("none");
     }
-    if (pc.cancelled) pc.res.status = MR_PC_STOPPED;
-    else if (pc.res.batches == 0) pc.res.status = MR_PC_REFUSED;
-    else if (strcmp(pc.res.stop, "error") == 0) pc.res.status = MR_PC_ERROR;
-    else if (pc.res.target_met || strcmp(pc.res.stop, "none") == 0 ||
-             strcmp(pc.res.stop, "budget_spent") == 0 ||
-             strcmp(pc.res.stop, "no_target") == 0)
+    if (pc.res.target_gap_after < 0) pc.res.target_gap_after = pc.res.target_gap_before;
+    pc.res.target_gap_bytes = (uint64_t)(pc.res.target_gap_after > 0 ? pc.res.target_gap_after : 0);
+    int64_t measured = (int64_t)(pc.res.observed_file_bytes + pc.res.observed_anon_bytes);
+    int stop_error = strcmp(pc.res.stop, "error") == 0 ||
+                     strcmp(pc.res.stop, "scope_open_failed") == 0;
+    int stop_early = strcmp(pc.res.stop, "pressure_worse") == 0 ||
+                     strcmp(pc.res.stop, "pressure_baseline") == 0 ||
+                     strcmp(pc.res.stop, "refault") == 0 ||
+                     strcmp(pc.res.stop, "swap_io") == 0 ||
+                     strcmp(pc.res.stop, "disk_swap_active") == 0 ||
+                     strcmp(pc.res.stop, "zram_unhealthy") == 0 ||
+                     strcmp(pc.res.stop, "zram_cost") == 0 ||
+                     strcmp(pc.res.stop, "no_gain") == 0 ||
+                     strcmp(pc.res.stop, "no_anon") == 0 ||
+                     strcmp(pc.res.stop, "psi_rose") == 0 ||
+                     strcmp(pc.res.stop, "telemetry_missing") == 0;
+    if (pc.cancelled) {
+        pc.res.status = MR_PC_STOPPED;
+        pc.res.outcome = MR_PC_OUTCOME_CANCELLED;
+    } else if (stop_error) {
+        pc.res.status = MR_PC_ERROR;
+        pc.res.outcome = MR_PC_OUTCOME_ERROR;
+    } else if (pc.res.target_met) {
         pc.res.status = MR_PC_OK;
-    else pc.res.status = MR_PC_PARTIAL;
+        pc.res.outcome = MR_PC_OUTCOME_TARGET_MET;
+    } else if (pc.res.batches == 0) {
+        pc.res.status = MR_PC_REFUSED;
+        pc.res.outcome = strcmp(pc.res.stop, "telemetry_missing") == 0
+                             ? MR_PC_OUTCOME_TELEMETRY_MISSING
+                             : MR_PC_OUTCOME_REFUSED;
+    } else if (measured > 0) {
+        pc.res.outcome = MR_PC_OUTCOME_PARTIAL_GAIN;
+        if (pc.target_kind == MR_PC_TARGET_NONE && !stop_early &&
+            (strcmp(pc.res.stop, "none") == 0 || strcmp(pc.res.stop, "budget_spent") == 0))
+            pc.res.status = MR_PC_OK;
+        else
+            pc.res.status = MR_PC_PARTIAL;
+    } else {
+        pc.res.status = MR_PC_PARTIAL;
+        pc.res.outcome = MR_PC_OUTCOME_NO_MEASURED_GAIN;
+    }
+    pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name,
+            pc_outcome_name_for(pc.res.outcome));
     pc.finished = 1;
+    pc_lock_release();
     if (out != NULL) *out = pc.res;
     return 0;
 }
@@ -1130,64 +1762,101 @@ void mr_pc_config_default(struct mr_pc_config *cfg)
     cfg->settle_ms = 0;
     cfg->allow_anon = -1;
     cfg->include_self = 0;
+    cfg->target_kind = MR_PC_TARGET_NONE;
+    cfg->reserve_percent = 0;
+}
+
+static void pc_result_init_unknown(struct mr_pc_result *r)
+{
+    memset(r, 0, sizeof *r);
+    r->mem_total_before = r->mem_available_before = r->mem_free_before = -1;
+    r->cached_before = r->anon_pages_before = r->swap_free_before = -1;
+    r->mem_available_after = r->mem_free_after = r->cached_after = -1;
+    r->anon_pages_after = r->swap_free_after = -1;
+    r->mem_available_peak = r->mem_available_settled = -1;
+    r->mem_available_30s = r->mem_available_60s = r->mem_available_300s = -1;
+    r->mem_available_delta = r->mem_available_peak_delta = -1;
+    r->mem_available_settled_delta = -1;
+    r->settled_30s_delta = r->settled_60s_delta = r->settled_300s_delta = -1;
+    r->zram_orig_before = r->zram_compr_before = r->zram_used_before = -1;
+    r->zram_orig_after = r->zram_compr_after = r->zram_used_after = -1;
+    r->zram_orig_delta = r->zram_compr_delta = r->zram_used_delta = -1;
+    r->disk_swap_used_before = r->disk_swap_used_after = r->disk_swap_used_delta = -1;
+    r->psi_before_centi = r->psi_after_centi = r->psi_peak_centi = -1;
+    r->settle_ms_observed = -1;
+    r->zram_room_anon_bytes = r->zram_ratio_centi = -1;
+    r->zram_healthy_devices = r->zram_unhealthy_devices = -1;
+    r->anon_net_estimate_bytes = r->total_net_estimate_bytes = -1;
+    r->mem_used_before = r->mem_used_after = r->mem_used_settled = -1;
+    r->mem_used_30s = r->mem_used_60s = r->mem_used_300s = -1;
+    r->target_gap_before = r->target_gap_after = -1;
+    r->swap_cached_before = r->swap_cached_after = r->swap_cached_delta = -1;
+    r->scope_swapcached_before = r->scope_swapcached_after = -1;
+    r->zram_room_physical_bytes = r->zram_room_logical_bytes = -1;
+    r->zram_swap_used_before = r->zram_swap_used_after = r->zram_swap_used_delta = -1;
+    r->dynamic_budget_bytes = r->candidate_file_bytes = r->candidate_anon_bytes = -1;
 }
 
 int mr_pc_begin(const struct mr_pc_config *cfg)
 {
+    if (pc_lock_acquire() != 0) {
+        if (!pc.active || pc.finished) {
+            memset(&pc, 0, sizeof pc);
+            pc_result_init_unknown(&pc.res);
+            pc.res.status = MR_PC_REFUSED;
+            pc.res.outcome = MR_PC_OUTCOME_REFUSED;
+            pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name, "refused");
+            pc_set_stop("busy");
+            pc.finished = 1;
+        }
+        return -1;
+    }
     memset(&pc, 0, sizeof pc);
+    pc_result_init_unknown(&pc.res);
     mr_pc_config_default(&pc.cfg);
     if (cfg != NULL) pc.cfg = *cfg;
     if (pc.cfg.mode < MR_PC_QUICK || pc.cfg.mode > MR_PC_DEEP)
         pc.cfg.mode = MR_PC_SMART;
+    pc.target_kind = pc.cfg.target_kind;
+    if (pc.target_kind < MR_PC_TARGET_NONE || pc.target_kind > MR_PC_TARGET_AVAILABLE)
+        pc.target_kind = MR_PC_TARGET_NONE;
+    if (pc.target_kind == MR_PC_TARGET_NONE && pc.cfg.target_bytes > 0)
+        pc.target_kind = MR_PC_TARGET_AVAILABLE;
+    if (pc.target_kind == MR_PC_TARGET_NONE && pc.cfg.target_bytes == 0) {
+        if (pc.cfg.mode == MR_PC_SMART) {
+            pc.target_kind = MR_PC_TARGET_USED;
+            pc.cfg.target_bytes = 9ull * GIB;
+        } else if (pc.cfg.mode == MR_PC_DEEP) {
+            pc.target_kind = MR_PC_TARGET_USED;
+            pc.cfg.target_bytes = 8ull * GIB;
+        }
+    }
+    if (pc.target_kind != MR_PC_TARGET_NONE && pc.cfg.target_bytes == 0) {
+        pc.cfg.target_bytes = pc.cfg.mode == MR_PC_DEEP ? 8ull * GIB : 9ull * GIB;
+    }
     pc.target = (int64_t)pc.cfg.target_bytes;
     pc.max_request = (int64_t)pc.cfg.max_request_bytes;
     pc.max_batches = pc.cfg.max_batches;
     pc.allow_anon = pc.cfg.allow_anon;
-    if (pc.cfg.mode == MR_PC_QUICK) {
-        if (pc.target == 0) pc.target = 0;
-        if (pc.max_request == 0) pc.max_request = 512 * (int64_t)MIB;
-        if (pc.max_batches == 0) pc.max_batches = 16;
-        if (pc.allow_anon < 0) pc.allow_anon = 0;
-        pc.file_budget = 512 * (int64_t)MIB;
-        pc.anon_budget = 0;
-    } else if (pc.cfg.mode == MR_PC_SMART) {
-        if (pc.target == 0) pc.target = 9 * (int64_t)GIB;
-        if (pc.max_request == 0) pc.max_request = 2 * (int64_t)GIB;
-        if (pc.max_batches == 0) pc.max_batches = 64;
-        if (pc.allow_anon < 0) pc.allow_anon = 1;
-        pc.file_budget = 1 * (int64_t)GIB;
-        pc.anon_budget = 1 * (int64_t)GIB;
-    } else {
-        if (pc.target == 0) pc.target = 8 * (int64_t)GIB;
-        if (pc.max_request == 0) pc.max_request = 4 * (int64_t)GIB;
-        if (pc.max_batches == 0) pc.max_batches = 128;
-        if (pc.allow_anon < 0) pc.allow_anon = 1;
-        pc.file_budget = 2 * (int64_t)GIB;
-        pc.anon_budget = 2 * (int64_t)GIB;
-    }
+    if (pc.allow_anon < 0)
+        pc.allow_anon = pc.cfg.mode == MR_PC_QUICK ? 0 : 1;
+    if (pc.cfg.mode == MR_PC_QUICK) pc.allow_anon = 0;
     pc.res.mode = pc.cfg.mode;
+    pc.res.target_kind = pc.target_kind;
     pc.res.target_bytes = (uint64_t)(pc.target > 0 ? pc.target : 0);
-    pc.res.mem_available_30s = -1;
-    pc.res.mem_available_60s = -1;
-    pc.res.mem_available_300s = -1;
-    pc.res.settled_30s_delta = -1;
-    pc.res.settled_60s_delta = -1;
-    pc.res.settled_300s_delta = -1;
-    pc.res.mem_available_settled = -1;
-    pc.res.mem_available_settled_delta = -1;
-    pc.res.anon_net_estimate_bytes = -1;
-    pc.res.total_net_estimate_bytes = -1;
-    pc.res.psi_before_centi = 0;
-    pc.res.psi_after_centi = 0;
-    pc.res.psi_peak_centi = 0;
     pc.start_ms = pc_now_ms();
     struct pc_machine m;
     if (pc_read_machine(&m) != 0) {
         pc_set_stop("telemetry_missing");
+        pc.res.outcome = MR_PC_OUTCOME_TELEMETRY_MISSING;
+        pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name, "telemetry_missing");
+        pc.res.status = MR_PC_REFUSED;
         pc.phase_done = 1;
-        pc.active = 1;
+        pc.finished = 1;
+        pc_lock_release();
         return -1;
     }
+    pc.res.telemetry_valid = m.valid_mask;
     pc.psi_before = m.psi_some_centi;
     pc.psi_peak = m.psi_some_centi;
     pc.mem_available_before = m.mem_available;
@@ -1203,17 +1872,89 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
     pc.res.cached_before = m.cached;
     pc.res.anon_pages_before = m.anon_pages;
     pc.res.swap_free_before = m.swap_free;
-    pc.res.zram_orig_before = m.zram.total_orig;
-    pc.res.zram_compr_before = m.zram.total_compr;
-    pc.res.zram_used_before = m.zram.total_used;
-    pc.res.disk_swap_used_before = m.disk_swap_used_bytes;
+    pc.res.mem_used_before = m.mem_used;
+    pc.res.swap_cached_before = m.swap_cached;
+    if (m.zram.any_readable) {
+        pc.res.zram_orig_before = m.zram.total_orig;
+        pc.res.zram_compr_before = m.zram.total_compr;
+        pc.res.zram_used_before = m.zram.total_used;
+        pc.res.zram_ratio_centi = m.zram.healthy_swap_compr > 0
+                                      ? m.zram.healthy_swap_ratio_centi : -1;
+    } else {
+        pc.res.zram_orig_before = pc.res.zram_compr_before = pc.res.zram_used_before = -1;
+        pc.res.zram_ratio_centi = -1;
+    }
+    pc.res.zram_swap_used_before = m.zram.swaps_readable ? m.zram_swap_used_bytes : -1;
+    pc.res.disk_swap_used_before = m.zram.swaps_readable ? m.disk_swap_used_bytes : -1;
     pc.res.psi_before_centi = m.psi_some_centi;
     pc.res.psi_peak_centi = m.psi_some_centi;
-    pc.res.zram_room_anon_bytes = m.zram.healthy_room_anon;
-    pc.res.zram_ratio_centi = m.zram.healthy_ratio_centi;
     pc.res.zram_healthy_devices = m.zram.healthy_count;
     pc.res.zram_unhealthy_devices = m.zram.unhealthy_count;
+    pc.res.target_gap_before = pc_target_gap(&m);
     pc_scan_scopes();
+    pc.res.scope_swapcached_before = 0;
+    for (int i = 0; i < pc.scope_count; i++)
+        if (pc.scopes[i].swapcached > 0)
+            pc.res.scope_swapcached_before += pc.scopes[i].swapcached;
+    /* R18 adaptive budget: derive the round ceiling from real candidate
+     * capacity, target gap, ZRAM room and the single-round hard safety cap.
+     * The old fixed 512 MiB / 2 GiB / 4 GiB mode caps are gone. */
+    int64_t cand_file = 0, cand_anon = 0;
+    for (int i = 0; i < pc.scope_count; i++) {
+        struct pc_scope *s = &pc.scopes[i];
+        if (s->protected_reason != 0) continue;
+        if (pc.enrollment_required && !s->enrolled) continue;
+        if (s->inactive_file > 0) cand_file += s->inactive_file;
+        if (pc.allow_anon && s->inactive_anon > 0) cand_anon += s->inactive_anon;
+    }
+    uint64_t room_anon = 0, room_logical = 0, room_physical = 0;
+    int room_unlimited = 0;
+    (void)mr_zram_pool_room(&m.zram, 256ull * MIB, 120,
+                            &room_anon, &room_logical, &room_physical,
+                            &room_unlimited);
+    if (m.zram.any_readable) {
+        pc.res.zram_room_anon_bytes = (int64_t)room_anon;
+        pc.res.zram_room_physical_bytes = (int64_t)room_physical;
+        pc.res.zram_room_logical_bytes = (int64_t)room_logical;
+        pc.res.zram_unlimited = room_unlimited;
+    } else {
+        pc.res.zram_room_anon_bytes = -1;
+        pc.res.zram_room_physical_bytes = -1;
+        pc.res.zram_room_logical_bytes = -1;
+        pc.res.zram_unlimited = 0;
+    }
+    int64_t cand_total = cand_file;
+    if (pc.allow_anon) {
+        int64_t anon_room = (int64_t)room_anon;
+        int64_t anon_cap = cand_anon < anon_room ? cand_anon : anon_room;
+        cand_total += anon_cap;
+    }
+    int64_t hard = (int64_t)PC_HARD_MAX_REQUEST_BYTES;
+    int64_t dynamic = cand_total;
+    int64_t gap = pc_target_gap(&m);
+    if (pc.target_kind != MR_PC_TARGET_NONE && gap > 0 && dynamic > gap)
+        dynamic = gap;
+    if (dynamic > hard) dynamic = hard;
+    if (pc.cfg.max_request_bytes > 0) {
+        int64_t user_max = (int64_t)pc.cfg.max_request_bytes;
+        if (user_max > hard) user_max = hard;
+        if (dynamic > user_max) dynamic = user_max;
+    }
+    if (dynamic < 0) dynamic = 0;
+    pc.max_request = dynamic;
+    pc.file_budget = pc.allow_anon ? (cand_file < dynamic ? cand_file : dynamic) : dynamic;
+    pc.anon_budget = pc.allow_anon ? (cand_anon < dynamic ? cand_anon : dynamic) : 0;
+    if (pc.max_batches == 0) {
+        int64_t need = (dynamic + (int64_t)(32ull * MIB) - 1) / (int64_t)(32ull * MIB) + 4;
+        if (need < 16) need = 16;
+        if (need > (int64_t)PC_HARD_MAX_BATCHES) need = (int64_t)PC_HARD_MAX_BATCHES;
+        pc.max_batches = (uint32_t)need;
+    } else if (pc.max_batches > PC_HARD_MAX_BATCHES) {
+        pc.max_batches = PC_HARD_MAX_BATCHES;
+    }
+    pc.res.dynamic_budget_bytes = pc.max_request;
+    pc.res.candidate_file_bytes = cand_file;
+    pc.res.candidate_anon_bytes = cand_anon;
     pc.active = 1;
     return 0;
 }
@@ -1255,7 +1996,7 @@ int mr_pc_next_action(struct mr_pc_action *out)
     if (!pc.active || pc.finished) return 0;
     int rc = pc_choose_action();
     if (rc == 0 && (pc.stop[0] == '\0' || strcmp(pc.stop, "none") == 0))
-        pc_set_stop("no_target");
+        pc_set_stop(pc.res.batches == 0 ? "no_target" : "none");
     if (rc == 1 && out != NULL) *out = pc.action;
     return rc;
 }
@@ -1282,14 +2023,31 @@ int mr_pc_finish(struct mr_pc_result *out)
     return pc_finish(out);
 }
 
-void mr_pc_cancel(void) { pc.cancelled = 1; }
-int mr_pc_busy(void) { return pc.active && !pc.finished; }
+void mr_pc_cancel(void) { if (pc.active && !pc.finished) pc.cancelled = 1; }
+int mr_pc_busy(void)
+{
+    return pc_inproc_busy || (pc.active && !pc.finished);
+}
 const struct mr_pc_result *mr_pc_last(void) { return &pc.res; }
 
 const char *mr_pc_stop_name(const struct mr_pc_result *r)
 {
     if (r == NULL || r->stop[0] == '\0') return "none";
     return r->stop;
+}
+
+const char *mr_pc_outcome_name(const struct mr_pc_result *r)
+{
+    if (r == NULL) return "none";
+    if (r->outcome_name[0] != '\0') return r->outcome_name;
+    return pc_outcome_name_for(r->outcome);
+}
+
+const char *mr_pc_target_kind_name(int kind)
+{
+    if (kind == MR_PC_TARGET_USED) return "used";
+    if (kind == MR_PC_TARGET_AVAILABLE) return "available";
+    return "none";
 }
 
 int mr_pc_run_enrolled(const struct mr_pc_config *cfg,

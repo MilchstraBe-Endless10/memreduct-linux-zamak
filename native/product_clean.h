@@ -34,6 +34,37 @@ enum mr_pc_action_kind {
     MR_PC_ACTION_ANON = 2
 };
 
+/* R18 target semantics.  The R17 field target_bytes was always a
+ * MemAvailable target; that meaning is kept for callers that set only
+ * target_bytes (legacy CLI --target).  New callers set target_kind
+ * explicitly: smart/deep default to USED (MemTotal - MemAvailable) 9/8 GiB,
+ * quick defaults to NONE. */
+enum mr_pc_target_kind {
+    MR_PC_TARGET_NONE = 0,
+    MR_PC_TARGET_USED = 1,
+    MR_PC_TARGET_AVAILABLE = 2
+};
+
+enum mr_pc_outcome {
+    MR_PC_OUTCOME_NONE = 0,
+    MR_PC_OUTCOME_TARGET_MET = 1,
+    MR_PC_OUTCOME_PARTIAL_GAIN = 2,
+    MR_PC_OUTCOME_NO_MEASURED_GAIN = 3,
+    MR_PC_OUTCOME_REFUSED = 4,
+    MR_PC_OUTCOME_CANCELLED = 5,
+    MR_PC_OUTCOME_ERROR = 6,
+    MR_PC_OUTCOME_TELEMETRY_MISSING = 7
+};
+
+enum mr_pc_telemetry_bit {
+    MR_PC_TELEMETRY_MEMINFO = 1u << 0,
+    MR_PC_TELEMETRY_PSI = 1u << 1,
+    MR_PC_TELEMETRY_VMSTAT = 1u << 2,
+    MR_PC_TELEMETRY_SWAPS = 1u << 3,
+    MR_PC_TELEMETRY_ZRAM = 1u << 4,
+    MR_PC_TELEMETRY_CGROUP = 1u << 5
+};
+
 struct mr_pc_config {
     int mode;                 /* enum mr_pc_mode */
     uint64_t target_bytes;    /* 0 = mode default (smart 9 GiB, deep 8 GiB) */
@@ -42,6 +73,12 @@ struct mr_pc_config {
     uint64_t settle_ms;       /* synchronous observation window */
     int allow_anon;           /* -1 = mode default */
     int include_self;         /* 0 = never reclaim the caller's own cgroup */
+    /* R18 appended fields.  target_kind = NONE with target_bytes > 0 keeps
+     * the R17 MemAvailable meaning; target_kind = NONE with target_bytes = 0
+     * selects the mode default (smart 9 GiB used, deep 8 GiB used, quick
+     * none). */
+    int target_kind;          /* enum mr_pc_target_kind */
+    int reserve_percent;      /* 0 = default; reserved headroom for used target */
 };
 
 struct mr_pc_action {
@@ -126,6 +163,40 @@ struct mr_pc_result {
     int64_t total_net_estimate_bytes;
     char stop[64];
     char message[256];
+    /* R18 appended fields.  Unknown measurements are -1, never 0. */
+    int target_kind;          /* enum mr_pc_target_kind */
+    int outcome;              /* enum mr_pc_outcome */
+    char outcome_name[32];
+    int telemetry_valid;      /* bitmask of mr_pc_telemetry_bit */
+    int64_t mem_used_before;
+    int64_t mem_used_after;
+    int64_t mem_used_settled;
+    int64_t mem_used_30s;
+    int64_t mem_used_60s;
+    int64_t mem_used_300s;
+    int64_t target_gap_before;
+    int64_t target_gap_after;
+    uint64_t partial_observed_bytes; /* observed on a rejected/partial batch */
+    int64_t swap_cached_before;
+    int64_t swap_cached_after;
+    int64_t swap_cached_delta;
+    int64_t scope_swapcached_before;
+    int64_t scope_swapcached_after;
+    int64_t zram_room_physical_bytes;
+    int64_t zram_room_logical_bytes;
+    int zram_unlimited;
+    int64_t zram_swap_used_before;
+    int64_t zram_swap_used_after;
+    int64_t zram_swap_used_delta;
+    int64_t dynamic_budget_bytes;
+    int64_t candidate_file_bytes;
+    int64_t candidate_anon_bytes;
+    int64_t protected_foreground_scopes;
+    int64_t protected_user_scopes;
+    int64_t protected_desktop_scopes;
+    int64_t protected_writing_scopes;
+    int64_t protected_unknown_scopes;
+    int64_t batches_rejected;
 };
 
 void mr_pc_config_default(struct mr_pc_config *cfg);
@@ -157,5 +228,10 @@ const struct mr_pc_result *mr_pc_last(void);
 
 /* Human-readable stop name for the current/last result. */
 const char *mr_pc_stop_name(const struct mr_pc_result *r);
+const char *mr_pc_outcome_name(const struct mr_pc_result *r);
+const char *mr_pc_target_kind_name(int kind);
+
+/* R18: page size used for page-count conversions (sysconf(_SC_PAGESIZE)). */
+int64_t mr_pc_page_size(void);
 
 #endif /* MEMREDUCT_PRODUCT_CLEAN_H */

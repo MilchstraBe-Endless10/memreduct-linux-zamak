@@ -20,6 +20,10 @@
 use std/fs
 use std/string
 
+extern fn mr_zram_gui_mm_stat_summary() -> string
+extern fn mr_zram_gui_pool_disksize() -> i64
+extern fn mr_zram_gui_pool_algorithm() -> string
+
 # Reclaimability classes, matching scripts/mem_composition.py's scales.
 pub fn class_safe() -> i64: 0        # safe_file_first
 pub fn class_partial() -> i64: 1     # partial_risk
@@ -255,10 +259,10 @@ pub fn sample() -> Data!string:
     let meminfo = fs.read("/proc/meminfo")?
     let vmstat = fs.read("/proc/vmstat") catch e: ""
     let pressure = fs.read("/proc/pressure/memory") catch e: ""
-    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    let mm_stat = mr_zram_gui_mm_stat_summary()
     let swaps = fs.read("/proc/swaps") catch e: ""
-    let comp_algorithm = fs.read("/sys/block/zram0/comp_algorithm") catch e: ""
-    let disksize = fs.read("/sys/block/zram0/disksize") catch e: ""
+    let comp_algorithm = mr_zram_gui_pool_algorithm()
+    let disksize = f"{mr_zram_gui_pool_disksize()}\n"
     parse(&meminfo, &vmstat, &pressure, &mm_stat, &swaps, &comp_algorithm, &disksize)
 
 # ---- panel rows -----------------------------------------------------------
@@ -349,8 +353,8 @@ pub fn zram_detail_line(data: &Data, zh: bool) -> string:
     let compr = if data.zram_compr < 0: "-" else: f"{mib(data.zram_compr)} MiB"
     let ratio = zram_ratio_text(data.zram_orig, data.zram_compr)
     detail_label(zh,
-        f"ZRAM zram0: {algo} · disk {disk} · {orig} -> {compr} ({ratio}x)",
-        f"ZRAM zram0：{algo} · 磁盘 {disk} · {orig} -> {compr}（{ratio}x）")
+        f"ZRAM pool: {algo} · disk {disk} · {orig} -> {compr} ({ratio}x)",
+        f"ZRAM 池：{algo} · 磁盘 {disk} · {orig} -> {compr}（{ratio}x）")
 
 pub fn zram_memory_detail_line(data: &Data, zh: bool) -> string:
     if data.zram_used < 0:
