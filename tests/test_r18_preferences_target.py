@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULTS = b'schema=1\nlanguage=en\ntheme=light\n'
+DEFAULTS = b'schema=1\nlanguage=zh-CN\ntheme=light\n'
 COMMITTED_DURABLE = 0
 INVALID_ARGUMENT = 6
 
@@ -45,26 +45,26 @@ class CleanTargetPreferenceTest(unittest.TestCase):
         self.app = self.root / 'memreduct-zamak'
         self.config = self.app / 'preferences.conf'
 
-    def test_default_is_sparse_33_bytes_and_zero_tenths(self):
+    def test_default_is_sparse_36_bytes_and_zero_tenths(self):
         self.assertIn(self.lib.mr_preferences_load(), (0, 1))
         self.assertEqual(self.lib.mr_preferences_clean_target_tenths(), 0)
         self.assertFalse(self.config.exists())
         # Creating the file with the default value stays byte-identical to
-        # schema 1 (33 bytes).
+        # schema 1 (36 bytes).
         self.assertEqual(self.lib.mr_preferences_set_clean_target_tenths(0), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(), DEFAULTS)
-        self.assertEqual(len(self.config.read_bytes()), 33)
+        self.assertEqual(len(self.config.read_bytes()), 36)
 
-    def test_set_persists_sparse_field_and_reset_returns_to_33_bytes(self):
+    def test_set_persists_sparse_field_and_reset_returns_to_36_bytes(self):
         self.assertIn(self.lib.mr_preferences_load(), (0, 1))
         self.assertEqual(self.lib.mr_preferences_set_clean_target_tenths(90), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_clean_target_tenths(), 90)
         self.assertEqual(self.config.read_bytes(),
-                         b'schema=2\nlanguage=en\ntheme=light\nclean_target_tenths=90\n')
+                         b'schema=2\nlanguage=zh-CN\ntheme=light\nclean_target_tenths=90\n')
         # A fresh load in the same process keeps the value.
         self.assertEqual(self.lib.mr_preferences_load(), 1)
         self.assertEqual(self.lib.mr_preferences_clean_target_tenths(), 90)
-        # Zero clears the extension and returns to the canonical 33 bytes.
+        # Zero clears the extension and returns to the canonical 36 bytes.
         self.assertEqual(self.lib.mr_preferences_set_clean_target_tenths(0), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_clean_target_tenths(), 0)
         self.assertEqual(self.config.read_bytes(), DEFAULTS)

@@ -61,7 +61,7 @@ struct preferences {
 /* F-05 optional automatic mode. The defaults are the whole point of the
    feature: it is off, it runs at a high threshold, and it never runs more
    often than every 30 minutes. A file holding only these values carries no
-   extension line, which is why the canonical 33-byte file is unchanged. */
+   extension line, which is why the canonical 36-byte file is unchanged. */
 #define MR_AUTO_ENABLED_DEFAULT 0
 #define MR_AUTO_THRESHOLD_DEFAULT 90
 #define MR_AUTO_COOLDOWN_MIN_DEFAULT 30
@@ -88,8 +88,8 @@ struct preferences {
 #define MR_CLEAN_TARGET_TENTHS_MAX 160
 
 /* R10 system tray opt-in. The default is off so that a file holding only
-   default values still serializes byte-identical to schema 1 (33 bytes,
-   a641d3ad...), the same invariant the F-05 fields carry. */
+   default values still serializes byte-identical to schema 1 (36 bytes,
+   96f98721...), the same invariant the F-05 fields carry. */
 #define MR_TRAY_ENABLED_DEFAULT 0
 
 struct config_snapshot {
@@ -111,7 +111,7 @@ struct store_state {
 };
 
 static struct store_state state = {
-    .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+    .value = {MR_PREFERENCES_ZH_CN, MR_PREFERENCES_LIGHT,
               MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
               MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT, MR_AUTO_COOLDOWN_MIN_DEFAULT,
               MR_TRAY_ENABLED_DEFAULT, MR_AUTO_HYSTERESIS_DEFAULT, MR_AUTO_INTERVAL_ENABLE_DEFAULT,
@@ -562,7 +562,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_clean_target_tenths = 0;
     int future_schema = 0;
     int invalid_known_fields = 0;
-    int64_t language = MR_PREFERENCES_EN;
+    int64_t language = MR_PREFERENCES_ZH_CN;
     int64_t theme = MR_PREFERENCES_LIGHT;
     int64_t always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
     int64_t confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -871,7 +871,7 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
     const char *theme = value->theme == MR_PREFERENCES_DARK ? "dark" : "light";
     /* Sparse write: extension lines appear only when they differ from the
        upstream default. A file holding only default values therefore stays
-       byte-identical to schema 1 (33 bytes, a641d3ad...), which is what the
+       byte-identical to schema 1 (36 bytes, 96f98721...), which is what the
        ABI leg asserts. Schema 2 is emitted only when it actually carries an
        extension, so an older build reading a default file sees nothing new. */
     int extended = value->always_on_top != MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT ||
@@ -1088,7 +1088,7 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.values_known = 1;
         state.can_save = allow_save;
     } else if (snapshot->status == MR_PREFERENCES_ABSENT) {
-        state.value.language = MR_PREFERENCES_EN;
+        state.value.language = MR_PREFERENCES_ZH_CN;
         state.value.theme = MR_PREFERENCES_LIGHT;
         state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
         state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -1195,7 +1195,7 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         goto done;
     }
 
-    struct preferences candidate = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+    struct preferences candidate = {MR_PREFERENCES_ZH_CN, MR_PREFERENCES_LIGHT,
                                     MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                     MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                     MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
@@ -1206,7 +1206,7 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                                     MR_CLEAN_TARGET_TENTHS_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
-        candidate.language = MR_PREFERENCES_EN;
+        candidate.language = MR_PREFERENCES_ZH_CN;
         candidate.theme = MR_PREFERENCES_LIGHT;
         candidate.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
         candidate.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -1407,7 +1407,7 @@ done:
 }
 
 static void adopt_absent_defaults(int allow_save) {
-    state.value.language = MR_PREFERENCES_EN;
+    state.value.language = MR_PREFERENCES_ZH_CN;
     state.value.theme = MR_PREFERENCES_LIGHT;
     state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
     state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -1659,7 +1659,7 @@ int64_t mr_preferences_recover(void) {
     }
 
     /* Defaults transaction: same primitives and ordering as a normal save. */
-    struct preferences defaults = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+    struct preferences defaults = {MR_PREFERENCES_ZH_CN, MR_PREFERENCES_LIGHT,
                                    MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                    MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,

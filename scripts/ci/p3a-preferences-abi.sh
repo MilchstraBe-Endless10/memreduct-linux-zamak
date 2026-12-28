@@ -427,7 +427,7 @@ expect_value "$artifact_dir/abi-read-round.log" VALUESKNOWN 1
 expect_value "$artifact_dir/abi-read-round.log" CANSAVE 1
 
 # ---------------------------------------------------------------------------
-# 复位：reset() 必须把文件改回默认值（en + light），且失败要暴露
+# 复位：reset() 必须把文件改回默认值（zh-CN + light），且失败要暴露
 # ---------------------------------------------------------------------------
 reset_round() {
   local script="$work/reset.gdb"
@@ -460,7 +460,7 @@ reset_round >/dev/null
 expect_value "$artifact_dir/abi-reset-round.log" RESET 0
 expect_value "$artifact_dir/abi-reset-round.log" RESET_STAGE 14
 expect_value "$artifact_dir/abi-reset-round.log" RESET_ERR 0
-expect_value "$artifact_dir/abi-reset-round.log" AFTER_LANG 0
+expect_value "$artifact_dir/abi-reset-round.log" AFTER_LANG 1
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_THEME 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_AOT 0
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_CC 1
@@ -470,7 +470,7 @@ expect_value "$artifact_dir/abi-reset-round.log" AFTER_INTMIN 30
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_PSI 4000
 expect_value "$artifact_dir/abi-reset-round.log" AFTER_MASK 1
 
-printf 'schema=1\nlanguage=en\ntheme=light\n' >"$expected_file"
+printf 'schema=1\nlanguage=zh-CN\ntheme=light\n' >"$expected_file"
 cmp -s "$expected_file" "$config_file" || {
   printf 'reset() did not restore the canonical default bytes.\n' >&2
   od -c "$config_file" >&2 || true
@@ -481,13 +481,13 @@ cmp -s "$expected_file" "$config_file" || {
   exit 1
 }
 # Reset writes defaults sparsely: no extension line is present, so the file is
-# the canonical 33-byte schema=1 form with the pinned hash, not a schema=2 file
+# the canonical 36-byte schema=1 form with the pinned hash, not a schema=2 file
 # carrying default-valued extension lines.
 reset_size="$(stat -c '%s' "$config_file")"
 reset_sha="$(sha256sum "$config_file" | awk '{print $1}')"
-EXPECTED_DEFAULT_SHA=a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d
-[[ "$reset_size" == 33 ]] || {
-  printf 'reset() produced %s bytes; default file must stay 33 bytes\n' "$reset_size" >&2
+EXPECTED_DEFAULT_SHA=96f987215740804c91cf5b1f685b6e53cc43a863f5bfb479ce8b72840c5809e8
+[[ "$reset_size" == 36 ]] || {
+  printf 'reset() produced %s bytes; default file must stay 36 bytes\n' "$reset_size" >&2
   od -c "$config_file" >&2 || true
   exit 1
 }

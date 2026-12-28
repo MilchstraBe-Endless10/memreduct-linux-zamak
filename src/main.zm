@@ -1294,6 +1294,94 @@ fn populate_auto_result(s: &mut MainWindow):
     s.auto_product_last_mem_used_300s = mr_bal_bridge_product_mem_used_300s()
     s.auto_product_last_outcome_name = mr_bal_bridge_product_outcome_name()
 
+fn populate_auto_smart_result(s: &mut MainWindow):
+    s.smart_mode = 4
+    s.smart_outcome = s.auto_product_last_outcome
+    s.smart_stop = s.auto_product_last_stop
+    s.smart_requested = s.auto_product_last_requested
+    s.smart_accepted = s.auto_product_last_accepted
+    s.smart_observed_file = s.auto_product_last_observed_file
+    s.smart_observed_anon = s.auto_product_last_observed_anon
+    if s.auto_product_last_observed_file >= 0 and s.auto_product_last_observed_anon >= 0:
+        s.smart_total_net = s.auto_product_last_observed_file + s.auto_product_last_observed_anon
+    else:
+        s.smart_total_net = -1
+    s.smart_zram_used_delta = s.auto_product_last_zram_used_delta
+    s.smart_zram_compr_delta = mr_bal_bridge_product_zram_compr_delta_bytes()
+    s.smart_zram_healthy = s.auto_product_last_zram_healthy
+    s.smart_zram_unhealthy = s.auto_product_last_zram_unhealthy
+    s.smart_target_kind = s.auto_product_last_target_kind
+    s.smart_target_bytes = s.auto_product_last_target_bytes
+    s.smart_target_met = s.auto_product_last_target_met
+    s.smart_mem_used_before = s.auto_product_last_mem_used_before
+    s.smart_mem_used_after = s.auto_product_last_mem_used_after
+    s.smart_mem_used_settled = s.auto_product_last_mem_used_settled
+    s.smart_target_gap_before = s.auto_product_last_target_gap_before
+    s.smart_target_gap_after = s.auto_product_last_target_gap_after
+    s.smart_partial_observed = -1
+    s.smart_swap_cached_before = s.auto_product_last_swap_cached_before
+    s.smart_swap_cached_after = s.auto_product_last_swap_cached_after
+    s.smart_swap_cached_delta = s.auto_product_last_swap_cached_delta
+    s.smart_scope_swapcached_before = s.auto_product_last_scope_swapcached_before
+    s.smart_scope_swapcached_after = s.auto_product_last_scope_swapcached_after
+    s.smart_zram_room_physical = s.auto_product_last_zram_room_physical
+    s.smart_zram_room_logical = s.auto_product_last_zram_room_logical
+    s.smart_zram_unlimited = s.auto_product_last_zram_unlimited
+    s.smart_zram_swap_used_before = s.auto_product_last_zram_swap_used_before
+    s.smart_zram_swap_used_after = s.auto_product_last_zram_swap_used_after
+    s.smart_zram_swap_used_delta = s.auto_product_last_zram_swap_used_delta
+    s.smart_dynamic_budget = s.auto_product_last_dynamic_budget
+    s.smart_candidate_file = s.auto_product_last_candidate_file
+    s.smart_candidate_anon = s.auto_product_last_candidate_anon
+    s.smart_protected_foreground = s.auto_product_last_protected_foreground
+    s.smart_protected_user = s.auto_product_last_protected_user
+    s.smart_protected_desktop = s.auto_product_last_protected_desktop
+    s.smart_protected_writing = s.auto_product_last_protected_writing
+    s.smart_protected_unknown = s.auto_product_last_protected_unknown
+    s.smart_batches = s.auto_product_last_batches
+    s.smart_batches_rejected = s.auto_product_last_batches_rejected
+    s.smart_duration_ms = s.auto_product_last_duration_ms
+    s.smart_telemetry_valid = s.auto_product_last_telemetry_valid
+    s.smart_mem_available_before = s.auto_product_last_mem_available_before
+    s.smart_mem_available_after = s.auto_product_last_mem_available_after
+    s.smart_peak_delta = s.auto_product_last_peak_delta
+    s.smart_settled_delta = s.auto_product_last_settled_delta
+    s.smart_zram_ratio_centi = s.auto_product_last_zram_ratio_centi
+    s.smart_zram_room_anon = s.auto_product_last_zram_room_anon
+    s.smart_self_cgroup_skipped = s.auto_product_last_self_cgroup_skipped
+    s.smart_pre_available = s.auto_product_last_mem_available_before
+    s.smart_pre_psi_centi = -1
+    s.smart_pre_refault_pages = -1
+    s.smart_pre_zram_compr_kib = -1
+    s.smart_settle_ticks = 0
+    s.smart_done30 = s.auto_product_last_mem_used_30s >= 0
+    s.smart_done60 = s.auto_product_last_mem_used_60s >= 0
+    s.smart_done300 = s.auto_product_last_mem_used_300s >= 0
+    s.smart_settled30 = -1
+    s.smart_settled60 = -1
+    s.smart_settled300 = -1
+    if s.smart_done30 and s.auto_product_last_mem_used_before >= 0:
+        s.smart_settled30 = s.auto_product_last_mem_used_before - s.auto_product_last_mem_used_30s
+    if s.smart_done60 and s.auto_product_last_mem_used_before >= 0:
+        s.smart_settled60 = s.auto_product_last_mem_used_before - s.auto_product_last_mem_used_60s
+    if s.smart_done300 and s.auto_product_last_mem_used_before >= 0:
+        s.smart_settled300 = s.auto_product_last_mem_used_before - s.auto_product_last_mem_used_300s
+    if s.smart_mem_used_settled < 0 and s.smart_done30 and s.smart_settled30 >= 0 and s.auto_product_last_mem_used_before >= 0:
+        s.smart_mem_used_settled = s.auto_product_last_mem_used_before - s.smart_settled30
+    s.smart_folded = true
+    s.smart_adv_view = 0
+    s.smart_cancel_requested = false
+    s.smart_verdict = "auto"
+    s.smart_estimate_bytes = -1
+
+fn open_auto_result(s: &mut MainWindow):
+    populate_auto_smart_result(s)
+    s.smart_view = 1
+    s.smart_phase = smart_clean_ui.PHASE_RESULT
+    s.smart_adv_view = 0
+    s.smart_folded = true
+    s.canvas.redraw()
+
 fn finish_auto_product(s: &mut MainWindow):
     s.auto_product_active = false
     populate_auto_result(s)
@@ -1308,6 +1396,8 @@ fn finish_auto_product(s: &mut MainWindow):
         f"自动清理：{s.auto_product_last_outcome}，{bal_mib_short(observed)}，停止 {s.auto_product_last_stop}")
     if s.test_mode:
         mr_runtime_emit(f"CI_AUTO_RUN decision=trigger status=product accepted_bytes={s.auto_product_last_accepted} observed_file={s.auto_product_last_observed_file} observed_anon={s.auto_product_last_observed_anon} stop={s.auto_product_last_stop} outcome={s.auto_product_last_outcome} swapcached_delta={s.auto_product_last_swap_cached_delta} zram_used_delta={s.auto_product_last_zram_used_delta} protected_total={s.auto_product_last_protected_total} batches={s.auto_product_last_batches} auto_runs={mr_self_reclaim_auto_runs()} elevated_requests=0 no_privilege=true")
+    if s.smart_view == 0 and s.xproc_view == 0 and s.bal_view == 0 and s.clean_state == 0:
+        open_auto_result(s)
     s.canvas.redraw()
 
 fn auto_mode_tick(s: &mut MainWindow):
@@ -1344,7 +1434,7 @@ fn auto_mode_tick(s: &mut MainWindow):
         used_centi, psi_centi, trigger_source, now_ms, snapshot.available * 1024)
     let decision_name = auto_decision_name(mr_auto_gui_last_decision())
     if rv == 1:
-        if s.smart_phase == smart_clean_ui.PHASE_EXECUTING or s.deep_pressure_active or s.pulse_running:
+        if s.smart_phase == smart_clean_ui.PHASE_EXECUTING or s.deep_pressure_active or s.pulse_running or s.smart_view == 1:
             s.auto_last_reason = "manual-busy"
             mr_self_reclaim_auto_note(0)
             if s.test_mode: mr_runtime_emit(f"CI_AUTO_TICK decision=manual-busy trigger_source={trigger_source} auto_runs={mr_self_reclaim_auto_runs()} auto_refusals={mr_self_reclaim_auto_refusals()} elevated_requests=0")
@@ -2576,12 +2666,17 @@ fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
     # behind it. Only the close button answers while it is open.
     if s.smart_view == 1:
         # The smart panel is modal too; only its own controls answer.
-        if s.smart_phase == smart_clean_ui.PHASE_RESULT:
+        if s.smart_phase == smart_clean_ui.PHASE_RESULT or s.smart_phase == smart_clean_ui.PHASE_DECLINED:
             let result_panel = ui_geometry.result_panel_rect(s.width, s.height)
+            if s.smart_adv_view == 1:
+                if smart_adv_picker_rect(&result_panel).contains(x, y): return 964.0
+                if smart_adv_back_rect(&result_panel).contains(x, y): return 963.0
+                if ui_geometry.pulse_close_rect(&result_panel).contains(x, y): return 960.0
+                return 0.0
+            if ui_geometry.result_top_close_rect(&result_panel).contains(x, y): return 960.0
             if ui_geometry.result_close_rect(&result_panel).contains(x, y): return 960.0
             if ui_geometry.result_details_rect(&result_panel).contains(x, y): return 961.0
-            if s.smart_mode != 3 and smart_target_minus_rect(&result_panel, 5).contains(x, y): return 968.0
-            if s.smart_mode != 3 and smart_target_plus_rect(&result_panel, 5).contains(x, y): return 969.0
+            if not s.smart_folded and smart_adv_entry_visible(s) and ui_geometry.result_adv_entry_rect(&result_panel).contains(x, y): return 962.0
             return 0.0
         let smart_panel = if s.smart_phase == smart_clean_ui.PHASE_CONFIRM: smart_confirm_panel_rect(s) else: ui_geometry.pulse_panel_rect(s.width, s.height)
         if ui_geometry.pulse_close_rect(&smart_panel).contains(x, y): return 960.0
@@ -2872,8 +2967,9 @@ fn xproc_button(p: &ui.Painter, rect: &ui.Rect, text: string, focused: bool, ena
     if focused and enabled: p.fill_rect(rect, hot)
     else: p.fill_rect(rect, surface)
     draw_outline(p, rect, border)
-    if enabled: p.text(rect.x + 8.0, rect.y + 6.0, text, fg, size=8.0)
-    else: p.text(rect.x + 8.0, rect.y + 6.0, text, disabled, size=8.0)
+    let text_y = rect.y + max(0.0, (rect.h - 13.0) / 2.0)
+    if enabled: p.text(rect.x + 8.0, text_y, text, fg, size=8.0)
+    else: p.text(rect.x + 8.0, text_y, text, disabled, size=8.0)
 
 fn draw_xproc(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     if s.bal_view == 1:
@@ -3402,6 +3498,7 @@ fn smart_target_bytes_for(s: &MainWindow) -> i64:
 
 fn smart_target_kind_for(s: &MainWindow) -> i64:
     if s.smart_mode == 3: return 0
+    if s.smart_mode == 4: return 0
     1
 
 fn smart_apply_target(s: &MainWindow):
@@ -3411,6 +3508,7 @@ fn smart_apply_target(s: &MainWindow):
 
 fn smart_target_text(s: &MainWindow) -> string:
     if s.smart_mode == 3: return label(s.zh, "Target: none (quick file-only)", "目标：无（快速仅文件页）")
+    if s.smart_mode == 4: return label(s.zh, "Target: none (auto file-only)", "目标：无（自动仅文件页）")
     if s.smart_target_tenths > 0:
         let tenths = s.smart_target_tenths
         let whole = tenths // 10
@@ -3420,7 +3518,7 @@ fn smart_target_text(s: &MainWindow) -> string:
     label(s.zh, "Target used: default 9.0 GiB", "目标已用：默认 9.0 GiB")
 
 fn smart_target_adjust(s: &mut MainWindow, delta_tenths: i64):
-    if s.smart_mode == 3: return
+    if s.smart_mode == 3 or s.smart_mode == 4: return
     let mut current = s.smart_target_tenths
     if current <= 0:
         current = if s.smart_mode == 2: 80 else: 90
@@ -3669,9 +3767,26 @@ fn smart_decline(s: &mut MainWindow, reason: string):
     let marker = f"CI_SMART_RESULT outcome=declined reason={reason} requested=0 accepted=0 reclaimed_nothing=true"
     s.smart_phase = smart_clean_ui.PHASE_DECLINED
     s.smart_stop = reason
+    s.smart_outcome = "declined"
     s.smart_requested = 0
     s.smart_accepted = 0
     s.smart_target_delta = 0
+    s.smart_folded = true
+    s.smart_adv_view = 0
+    let used = (s.smart_sys.memtotal_kib - s.smart_sys.memavailable_kib) * 1024
+    if used > 0:
+        s.smart_mem_used_before = used
+        s.smart_mem_used_after = used
+        s.smart_mem_used_settled = used
+    s.smart_target_kind = smart_target_kind_for(s)
+    if s.smart_target_kind != 0:
+        s.smart_target_bytes = smart_target_bytes_for(s)
+        if used > 0:
+            let mut gap = used - s.smart_target_bytes
+            if gap < 0: gap = 0
+            s.smart_target_gap_before = gap
+            s.smart_target_gap_after = gap
+            s.smart_target_met = if gap == 0: 1 else: 0
     s.status = label(s.zh, "Smart clean: nothing worth doing.", "智能清理：无需清理。")
     if s.test_mode:
         mr_runtime_emit(marker)
@@ -3823,6 +3938,8 @@ fn smart_open_result(s: &mut MainWindow):
         s.status = label(s.zh, "Quick clean: round finished; observing for 300 s.", "快速清理：本轮结束，观测 300 秒中。")
     elif s.smart_mode == 2:
         s.status = label(s.zh, "Deep clean: round finished; observing for 300 s.", "深度清理：本轮结束，观测 300 秒中。")
+    elif s.smart_mode == 4:
+        s.status = label(s.zh, "Auto clean: round finished; observing for 300 s.", "自动清理：本轮结束，观测 300 秒中。")
     else:
         s.status = label(s.zh, "Smart clean: round finished; observing for 300 s.", "智能清理：本轮结束，观测 300 秒中。")
     s.canvas.redraw()
@@ -3840,7 +3957,7 @@ fn smart_settle_step(s: &mut MainWindow):
         s.smart_settled_delta = s.smart_settled30
         if s.smart_mem_used_before >= 0 and s.smart_settled30 != -1:
             s.smart_mem_used_settled = s.smart_mem_used_before - s.smart_settled30
-        smart_write_telemetry(s)
+        if s.smart_mode != 4: smart_write_telemetry(s)
         if s.test_mode:
             mr_runtime_emit(f"CI_SMART_SETTLE t=30 available_delta={s.smart_settled30} observation=true")
         s.canvas.redraw()
@@ -3854,7 +3971,7 @@ fn smart_settle_step(s: &mut MainWindow):
         s.smart_settled_delta = s.smart_settled60
         if s.smart_mem_used_before >= 0 and s.smart_settled60 != -1:
             s.smart_mem_used_settled = s.smart_mem_used_before - s.smart_settled60
-        smart_write_telemetry(s)
+        if s.smart_mode != 4: smart_write_telemetry(s)
         if s.test_mode:
             mr_runtime_emit(f"CI_SMART_SETTLE t=60 available_delta={s.smart_settled60} observation=true")
         s.canvas.redraw()
@@ -3868,7 +3985,7 @@ fn smart_settle_step(s: &mut MainWindow):
         s.smart_settled_delta = s.smart_settled300
         if s.smart_mem_used_before >= 0 and s.smart_settled300 != -1:
             s.smart_mem_used_settled = s.smart_mem_used_before - s.smart_settled300
-        smart_write_telemetry(s)
+        if s.smart_mode != 4: smart_write_telemetry(s)
         if s.test_mode:
             mr_runtime_emit(f"CI_SMART_SETTLE t=300 available_delta={s.smart_settled300} observation=true")
         if s.smart_view == 0:
@@ -4063,6 +4180,7 @@ fn smart_phase_title(s: &MainWindow, phase: i64) -> string:
 fn smart_mode_title(s: &MainWindow) -> string:
     if s.smart_mode == 3: return label(s.zh, "Quick clean", "快速清理")
     if s.smart_mode == 2: return label(s.zh, "Deep clean", "深度清理")
+    if s.smart_mode == 4: return label(s.zh, "Auto clean", "自动清理")
     label(s.zh, "Smart clean", "智能清理")
 
 fn smart_target_minus_rect(panel: &ui.Rect, row: i64) -> ui.Rect:
@@ -4075,7 +4193,7 @@ fn draw_smart_step_button(p: &ui.Painter, rect: &ui.Rect, text: string, fg: &ui.
     p.fill_rect(rect, surface)
     draw_outline(p, rect, border)
     let tw = ui.text_width(text, size=8.0)
-    p.text(rect.x + (rect.w - tw) / 2.0, rect.y + 4.0, text, fg, size=8.0)
+    p.text(rect.x + (rect.w - tw) / 2.0, rect.y + max(0.0, (rect.h - 13.0) / 2.0), text, fg, size=8.0)
 
 fn smart_confirm_panel_rect(s: &MainWindow) -> ui.Rect:
     ui_geometry.result_panel_rect(s.width, s.height)
@@ -4140,7 +4258,13 @@ fn draw_wrapped_text(p: &ui.Painter, x: f64, y: f64, text: string, max_width: f6
     yy
 
 fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
-    if s.smart_phase == smart_clean_ui.PHASE_RESULT:
+    if s.smart_phase == smart_clean_ui.PHASE_RESULT or s.smart_phase == smart_clean_ui.PHASE_DECLINED:
+        if s.smart_adv_view == 1:
+            let panel = smart_confirm_panel_rect(s)
+            p.fill_rect(&panel, surface)
+            draw_outline(p, &panel, border)
+            draw_smart_adv_page(s, p, &panel, fg, secondary, disabled, border, surface, hot)
+            return
         smart_draw_result_panel(s, p, fg, secondary, border, surface, hot)
         return
     # The confirmation page uses the full-height panel so its scope, target
@@ -4282,60 +4406,280 @@ fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
         let entry = label(s.zh, "Advanced: working-set recycle (one process)…", "高级：工作集回收（单进程）…")
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 11), smart_fit(s, entry, &panel), fg, size=7.0)
 
+fn result_gib2(bytes: i64) -> string:
+    if bytes < 0: return "—"
+    let whole = bytes // 1073741824
+    let frac = (bytes % 1073741824) * 100 // 1073741824
+    if frac < 10: return f"{whole}.0{frac} GiB"
+    f"{whole}.{frac} GiB"
+
+fn result_mib_or_dash(bytes: i64) -> string:
+    if bytes < 0: return "—"
+    bal_mib_short(bytes)
+
+fn result_fit(text: string, max_width: f64, size: f64, bold: bool) -> string:
+    if text == "": return ""
+    if ui.text_width(text, size=size, bold=bold) <= max_width: return text
+    let mut out = ""
+    for ch in text.chars():
+        let candidate = out + ch
+        if ui.text_width(candidate + "...", size=size, bold=bold) > max_width: break
+        out = candidate
+    out + "..."
+
+fn result_button(p: &ui.Painter, rect: &ui.Rect, text: string, fg: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    p.fill_rect(rect, surface)
+    draw_outline(p, rect, border)
+    let tw = ui.text_width(text, size=8.5, bold=false)
+    let tx = rect.x + max(0.0, (rect.w - tw) / 2.0)
+    let ty = rect.y + max(0.0, (rect.h - 13.0) / 2.0)
+    p.text(tx, ty, text, fg, size=8.5)
+
+fn result_status_phrase(s: &MainWindow) -> string:
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "no cleanup needed", "无需清理")
+    if s.smart_stop == "cancelled": return label(s.zh, "cancelled", "已取消")
+    if s.smart_stop == "target_met": return label(s.zh, "target met", "已达成目标")
+    if s.smart_stop == "none": return label(s.zh, "finished", "已完成")
+    if s.smart_stop == "budget_spent": return label(s.zh, "budget spent", "预算已用完")
+    label(s.zh, "stopped early", "提前结束")
+
+fn result_stop_box_text(s: &MainWindow) -> string:
+    let n = s.smart_stop
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED:
+        return smart_clean_ui.stop_reason_text(&n, s.zh)
+    if n == "disk_swap_active" or n == "pressure_peak" or n == "pressure_worse" or n == "psi_rose":
+        return label(s.zh, "Memory pressure rose during cleanup; further reclaim was stopped.", "清理期间系统内存压力升高，已停止进一步回收。")
+    if n == "swap_io" or n == "swapping":
+        return label(s.zh, "Disk swap activity rose during cleanup; further reclaim was stopped.", "清理期间磁盘 Swap 活动升高，已停止进一步回收。")
+    if n == "refault":
+        return label(s.zh, "Page refaults rose; further reclaim was stopped.", "检测到页面回读增加，已停止进一步回收。")
+    if n == "budget_spent":
+        return label(s.zh, "The round budget was spent; further reclaim was stopped.", "本轮预算已用完，已停止进一步回收。")
+    if n == "cancelled":
+        return label(s.zh, "Cancelled by the user; further reclaim was stopped.", "已按用户请求取消，停止进一步回收。")
+    if n == "target_met":
+        return label(s.zh, "The target memory usage was reached.", "已达成目标内存占用。")
+    if n == "none":
+        return label(s.zh, "The round finished normally.", "本轮已正常完成。")
+    if n == "measurement_unavailable":
+        return label(s.zh, "A required counter became unreadable; further reclaim was stopped.", "关键计数不可读，已停止进一步回收。")
+    if n == "eagain_ask_unmet" or n == "eagain_partial_reclaimed" or n == "eagain_unverifiable" or n == "eagain":
+        return label(s.zh, "The kernel did not accept more reclaim requests; stopped.", "内核暂未接受更多回收请求，已停止。")
+    if n == "no_cold_pages":
+        return label(s.zh, "No cold pages were left to reclaim; stopped.", "没有可回收的冷页，已停止。")
+    if n == "cooldown":
+        return label(s.zh, "Not run: the previous round is still cooling down.", "冷却期内未执行。")
+    if n == "": return label(s.zh, "No stop reason was recorded.", "没有记录停止原因。")
+    label(s.zh, "Stop reason: " + n, "停止原因：" + n)
+
+fn result_headline_label(s: &MainWindow) -> string:
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "No cleanup was executed", "未执行清理")
+    if s.smart_done300:
+        if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change after 300 s", "自动清理后300秒可用内存变化")
+        return label(s.zh, "MemAvailable change after 300 s", "清理后300秒可用内存变化")
+    if s.smart_done60:
+        if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change after 60 s", "自动清理后60秒可用内存变化")
+        return label(s.zh, "MemAvailable change after 60 s", "清理后60秒可用内存变化")
+    if s.smart_done30:
+        if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change after 30 s", "自动清理后30秒可用内存变化")
+        return label(s.zh, "MemAvailable change after 30 s", "清理后30秒可用内存变化")
+    if s.smart_mode == 4: return label(s.zh, "Auto clean: MemAvailable change (immediate)", "自动清理后可用内存变化（即时）")
+    label(s.zh, "MemAvailable change after cleanup (observing)", "清理后可用内存变化（观测中）")
+
+fn result_headline_value(s: &MainWindow) -> i64:
+    if s.smart_done300: return s.smart_settled300
+    if s.smart_done60: return s.smart_settled60
+    if s.smart_done30: return s.smart_settled30
+    if s.smart_mode == 4: return s.smart_peak_delta
+    -2
+
+fn result_used_after_label(s: &MainWindow) -> string:
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Used now", "当前已用内存")
+    if s.smart_done300: return label(s.zh, "Used after 300 s", "300秒后已用内存")
+    if s.smart_done60: return label(s.zh, "Used after 60 s", "60秒后已用内存")
+    if s.smart_done30: return label(s.zh, "Used after 30 s", "30秒后已用内存")
+    label(s.zh, "Used after cleanup", "清理后已用内存")
+
+fn result_used_after_value(s: &MainWindow) -> i64:
+    if s.smart_done300 or s.smart_done60 or s.smart_done30:
+        if s.smart_mem_used_settled >= 0: return s.smart_mem_used_settled
+    s.smart_mem_used_after
+
+fn result_target_percent(s: &MainWindow) -> i64:
+    if s.smart_target_kind == 0: return -1
+    if s.smart_target_met == 1: return 100
+    if s.smart_target_gap_before <= 0 or s.smart_target_gap_after < 0: return -1
+    let reduction = s.smart_target_gap_before - s.smart_target_gap_after
+    if reduction <= 0: return 0
+    let pct = reduction * 100 // s.smart_target_gap_before
+    if pct > 100: return 100
+    pct
+
+fn result_target_percent_text(s: &MainWindow) -> string:
+    if s.smart_target_kind == 0: return "—"
+    if s.smart_target_met == 1: return label(s.zh, "met", "已达成")
+    let pct = result_target_percent(s)
+    if pct < 0: return "—"
+    label(s.zh, f"about {pct}%", f"约{pct}%")
+
+fn result_target_gap_text(s: &MainWindow) -> string:
+    if s.smart_target_kind == 0: return label(s.zh, "no target", "无目标")
+    if s.smart_target_met == 1: return "0.00 GiB"
+    if s.smart_target_gap_after < 0: return "—"
+    result_gib2(s.smart_target_gap_after)
+
+fn result_target_value_text(s: &MainWindow) -> string:
+    if s.smart_target_kind == 0: return label(s.zh, "no target", "无目标")
+    result_gib2(s.smart_target_bytes)
+
+fn result_batches_text(s: &MainWindow) -> string:
+    if s.smart_batches < 0: return "—"
+    f"{s.smart_batches}"
+
+fn draw_result_row(p: &ui.Painter, x: f64, y: f64, w: f64, label_text: string, value_text: string, fg: &ui.Color, secondary: &ui.Color):
+    let value_w = ui.text_width(value_text, size=8.5, bold=true)
+    let value_x = x + w - value_w
+    let label_max = value_x - x - 8.0
+    p.text(x, y, result_fit(label_text, label_max, 8.5, false), secondary, size=8.5)
+    p.text(value_x, y, value_text, fg, size=8.5, bold=true)
+
+fn draw_result_buttons(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    let mut details_label = label(s.zh, "Details ∨", "详细信息 ∨")
+    if not s.smart_folded: details_label = label(s.zh, "Collapse ∧", "收起 ∧")
+    result_button(p, &ui_geometry.result_details_rect(panel), details_label, fg, border, surface, hot)
+    result_button(p, &ui_geometry.result_close_rect(panel), label(s.zh, "Close", "关闭"), fg, border, surface, hot)
+
+fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    let x = panel.x + 14.0
+    let w = panel.w - 28.0
+    let right = panel.right() - 14.0
+    let status = smart_mode_title(s) + " · " + result_status_phrase(s)
+    p.text(x, panel.y + 38.0, result_fit(status, w, 8.5, false), secondary, size=8.5)
+    let headline_label = result_headline_label(s)
+    let hl_w = ui.text_width(headline_label, size=8.0, bold=false)
+    p.text(panel.x + (panel.w - hl_w) / 2.0, panel.y + 54.0, headline_label, secondary, size=8.0)
+    let declined = s.smart_phase == smart_clean_ui.PHASE_DECLINED
+    let hv = result_headline_value(s)
+    let mut hv_text = "—"
+    let mut hv_color = ui.rgb(0x000000)
+    let mut big_size = 24.0
+    if s.dark: hv_color = ui.rgb(0xe9e9e9)
+    if declined:
+        hv_text = label(s.zh, "No cleanup needed", "无需清理")
+        hv_color = fg
+        big_size = 18.0
+    elif hv == -2:
+        hv_text = "—"
+        hv_color = fg
+    elif hv >= 0:
+        hv_text = "+" + bal_mib_short(hv)
+        hv_color = ui.rgb(0x1a7f37)
+        if s.dark: hv_color = ui.rgb(0x4ade80)
+    elif hv < 0:
+        hv_text = "-" + bal_mib_short(-hv)
+        hv_color = ui.rgb(0xc62828)
+        if s.dark: hv_color = ui.rgb(0xf87171)
+    let big_w = ui.text_width(hv_text, size=big_size, bold=true)
+    p.text(panel.x + (panel.w - big_w) / 2.0, panel.y + 66.0, hv_text, hv_color, size=big_size, bold=true)
+    let mut note = label(s.zh, "System observation; natural fluctuation not excluded", "系统观测值，尚未排除自然波动")
+    if declined: note = label(s.zh, "Nothing was reclaimed; readings are current values", "未执行任何回收；以下为当前读数")
+    let note_w = ui.text_width(note, size=7.5, bold=false)
+    p.text(panel.x + (panel.w - note_w) / 2.0, panel.y + 102.0, note, secondary, size=7.5)
+    p.line(x, panel.y + 120.0, right, panel.y + 120.0, border)
+    draw_result_row(p, x, panel.y + 128.0, w, label(s.zh, "Used before cleanup", "清理前已用内存"), result_gib2(s.smart_mem_used_before), fg, secondary)
+    draw_result_row(p, x, panel.y + 147.0, w, result_used_after_label(s), result_gib2(result_used_after_value(s)), fg, secondary)
+    draw_result_row(p, x, panel.y + 166.0, w, label(s.zh, "Target memory usage", "目标内存占用"), result_target_value_text(s), fg, secondary)
+    let pct = result_target_percent(s)
+    draw_result_row(p, x, panel.y + 185.0, w, label(s.zh, "Target gap reduction (observed)", "本次目标差距缩减比例（观测）"), result_target_percent_text(s), fg, secondary)
+    let bar_y = panel.y + 203.0
+    let bar_h = 5.0
+    let mut bar_bg = ui.rgb(0xe5e7eb)
+    let mut bar_fill = ui.rgb(0x2563eb)
+    if s.dark:
+        bar_bg = ui.rgb(0x3a3a3a)
+        bar_fill = ui.rgb(0x60a5fa)
+    p.fill_rect(&ui.rect(x, bar_y, w, bar_h), &bar_bg)
+    if pct > 0:
+        let fill_w = w * f64(pct) / 100.0
+        p.fill_rect(&ui.rect(x, bar_y, fill_w, bar_h), &bar_fill)
+    draw_result_row(p, x, panel.y + 213.0, w, label(s.zh, "Still short of target", "距离目标仍差"), result_target_gap_text(s), fg, secondary)
+    p.line(x, panel.y + 230.0, right, panel.y + 230.0, border)
+    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "File pages reduced", "文件页下降"), result_mib_or_dash(s.smart_observed_file), fg, secondary)
+    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Anonymous pages reduced", "匿名页下降"), result_mib_or_dash(s.smart_observed_anon), fg, secondary)
+    draw_result_row(p, x, panel.y + 275.0, w, label(s.zh, "Batches executed", "执行批次"), result_batches_text(s), fg, secondary)
+    let box_y = panel.y + 294.0
+    let box_h = 26.0
+    let mut box_bg = ui.rgb(0xf3f4f6)
+    if s.dark: box_bg = ui.rgb(0x2f2f2f)
+    let box = ui.rect(x, box_y, w, box_h)
+    p.fill_rect(&box, &box_bg)
+    draw_outline(p, &box, border)
+    let stop_prefix = if declined: label(s.zh, "Reason: ", "原因：") else: label(s.zh, "Stop reason: ", "停止原因：")
+    let stop_text = stop_prefix + result_stop_box_text(s)
+    draw_wrapped_text(p, x + 6.0, box_y + 5.0, stop_text, w - 12.0, fg, 7.5, 2)
+    draw_result_buttons(s, p, panel, fg, border, surface, hot)
+
+fn draw_detail_block(p: &ui.Painter, x: f64, y: f64, max_y: f64, text: string, max_width: f64, color: &ui.Color) -> f64:
+    if y >= max_y: return y
+    let remaining = i64((max_y - y) / 12.5)
+    if remaining <= 0: return y
+    let lines = min(2, remaining)
+    draw_wrapped_text(p, x, y, text, max_width, color, 7.5, lines)
+
+fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    let x = panel.x + 14.0
+    let w = panel.w - 28.0
+    p.text(x, panel.y + 38.0, label(s.zh, "Details", "详细信息"), fg, size=9.0, bold=true)
+    let mut y = panel.y + 56.0
+    let max_y = panel.bottom() - 64.0
+    let outcome = if s.smart_outcome != "": s.smart_outcome else: "none"
+    y = draw_detail_block(p, x, y, max_y, label(s.zh, "Outcome: ", "结果：") + outcome + label(s.zh, " · Stop: ", " · 停止：") + result_stop_box_text(s), w, secondary)
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED:
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Nothing was executed; no reclaim request was sent.", "未执行任何清理；未提交任何回收请求。"), w, secondary)
+        for line in s.smart_plan.rationale:
+            y = draw_detail_block(p, x, y, max_y, "· " + line, w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Requested 0 · accepted 0 · batches 0", "请求 0 · 已接受 0 · 批次 0"), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Telemetry: ", "遥测：") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
+    else:
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + label(s.zh, " · accepted ", " · 已接受 ") + bal_mib_short(s.smart_accepted) + label(s.zh, " · partial ", " · 部分观测 ") + bal_mib_short(s.smart_partial_observed) + label(s.zh, " · batches ", " · 批次 ") + result_batches_text(s) + label(s.zh, " · rejected ", " · 拒绝 ") + f"{s.smart_batches_rejected}", w, secondary)
+    if s.smart_phase != smart_clean_ui.PHASE_DECLINED:
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Observed file ", "观测文件 ") + result_mib_or_dash(s.smart_observed_file) + label(s.zh, " · anon ", " · 匿名 ") + result_mib_or_dash(s.smart_observed_anon) + label(s.zh, " · net estimate ", " · 净收益估算 ") + bal_mib_short(s.smart_total_net), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Settled MemAvailable: +30s ", "稳态可用内存：+30秒 ") + pulse_measured_text(s.smart_settled30) + " · +60s " + pulse_measured_text(s.smart_settled60) + " · +300s " + pulse_measured_text(s.smart_settled300), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM physical cost: used delta ", "ZRAM 物理代价：占用变化 ") + pulse_measured_text(s.smart_zram_used_delta) + label(s.zh, " · compr delta ", " · 压缩变化 ") + pulse_measured_text(s.smart_zram_compr_delta) + label(s.zh, " · swap used delta ", " · Swap 槽位变化 ") + pulse_measured_text(s.smart_zram_swap_used_delta), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM room physical/logical ", "ZRAM 余量 物理/逻辑 ") + bal_mib_short(s.smart_zram_room_physical) + " / " + bal_mib_short(s.smart_zram_room_logical) + label(s.zh, " · unlimited ", " · 无限制 ") + f"{s.smart_zram_unlimited}" + label(s.zh, " · healthy/unhealthy ", " · 健康/异常 ") + f"{s.smart_zram_healthy}/{s.smart_zram_unhealthy}" + label(s.zh, " · ratio centi ", " · 压缩比 ") + f"{s.smart_zram_ratio_centi}", w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "SwapCached before/after/delta: ", "SwapCached 前/后/变化：") + bal_mib_short(s.smart_swap_cached_before) + " -> " + bal_mib_short(s.smart_swap_cached_after) + " (" + pulse_measured_text(s.smart_swap_cached_delta) + label(s.zh, ") · scope ", ") · 范围 ") + bal_mib_short(s.smart_scope_swapcached_before) + " -> " + bal_mib_short(s.smart_scope_swapcached_after), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Protected scopes: foreground ", "保护范围：前台 ") + f"{s.smart_protected_foreground}" + label(s.zh, " · user ", " · 用户指定 ") + f"{s.smart_protected_user}" + label(s.zh, " · desktop ", " · 桌面 ") + f"{s.smart_protected_desktop}" + label(s.zh, " · writing ", " · 写入中 ") + f"{s.smart_protected_writing}" + label(s.zh, " · unknown ", " · 未知 ") + f"{s.smart_protected_unknown}" + label(s.zh, " · self skipped ", " · 跳过自身 ") + f"{s.smart_self_cgroup_skipped}", w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Dynamic budget ", "动态预算 ") + bal_mib_short(s.smart_dynamic_budget) + label(s.zh, " · candidates file/anon ", " · 候选 文件/匿名 ") + bal_mib_short(s.smart_candidate_file) + " / " + bal_mib_short(s.smart_candidate_anon) + label(s.zh, " · telemetry mask ", " · 遥测掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · duration ", " · 耗时 ") + f"{s.smart_duration_ms} ms", w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Target kind ", "目标类型 ") + f"{s.smart_target_kind}" + label(s.zh, " · target bytes ", " · 目标字节 ") + f"{s.smart_target_bytes}" + label(s.zh, " · used settled ", " · 稳态已用 ") + bal_mib_short(s.smart_mem_used_settled), w, secondary)
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Telemetry: ", "遥测：") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
+    if smart_adv_entry_visible(s):
+        let adv = ui_geometry.result_adv_entry_rect(panel)
+        p.fill_rect(&adv, surface)
+        draw_outline(p, &adv, border)
+        let adv_text = label(s.zh, "Advanced: working-set recycle (one process)…", "高级：工作集回收（单进程）…")
+        p.text(adv.x + 6.0, adv.y + max(0.0, (adv.h - 13.0) / 2.0), result_fit(adv_text, adv.w - 12.0, 8.5, false), fg, size=8.5)
+    draw_result_buttons(s, p, panel, fg, border, surface, hot)
+
 fn smart_draw_result_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     let panel = ui_geometry.result_panel_rect(s.width, s.height)
     p.fill_rect(&panel, surface)
     draw_outline(p, &panel, border)
-    let max_w = panel.w - 18.0
-    let x = panel.x + 9.0
-    let title = smart_mode_title(s) + label(s.zh, " — result", " — 结果")
-    p.text(x, ui_geometry.flow_row_y(&panel, 0), smart_fit(s, title, &panel), fg, size=8.0)
+    let x = panel.x + 14.0
+    let w = panel.w - 28.0
+    let header = label(s.zh, "Mem Reduct — Cleanup result", "Mem Reduct — 清理结果")
+    p.text(x, panel.y + 7.0, result_fit(header, w - 36.0, 9.0, true), fg, size=9.0, bold=true)
+    let top_close = ui_geometry.result_top_close_rect(&panel)
+    let cw = ui.text_width("×", size=12.0, bold=true)
+    p.text(top_close.x + (top_close.w - cw) / 2.0, top_close.y + 3.0, "×", secondary, size=12.0, bold=true)
+    p.line(panel.x, panel.y + 30.0, panel.right(), panel.y + 30.0, border)
+    if s.smart_folded:
+        draw_result_summary(s, p, &panel, fg, secondary, border, surface, hot)
+    else:
+        draw_result_details(s, p, &panel, fg, secondary, border, surface, hot)
     let outcome = if s.smart_outcome != "": s.smart_outcome else: "none"
-    let stop_text = smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh)
-    p.text(x, ui_geometry.flow_row_y(&panel, 1), smart_fit(s, label(s.zh, "Outcome: ", "结果：") + outcome + " · " + stop_text, &panel), fg, size=7.0)
     let mut net = -1
     if s.smart_observed_file >= 0 and s.smart_observed_anon >= 0:
         net = s.smart_observed_file + s.smart_observed_anon
-    let net_text = if net >= 0: bal_mib_short(net) else: label(s.zh, "not measured", "未测量")
-    let target_met_text = if s.smart_target_kind == 0: label(s.zh, "no target", "无目标") elif s.smart_target_met == 1: label(s.zh, "target met", "已达成目标") else: label(s.zh, "target not met", "未达成目标")
-    p.text(x, ui_geometry.flow_row_y(&panel, 2), smart_fit(s, label(s.zh, "Observed file+anon: ", "观测文件+匿名：") + net_text + " · " + target_met_text, &panel), fg, size=8.0)
-    let avail_line = label(s.zh, "MemAvailable: ", "可用内存：") + bal_mib_short(s.smart_mem_available_before) + " -> " + bal_mib_short(s.smart_mem_available_after) + label(s.zh, "  immediate delta ", "  即时变化 ") + pulse_measured_text(s.smart_peak_delta)
-    p.text(x, ui_geometry.flow_row_y(&panel, 3), smart_fit(s, avail_line, &panel), secondary, size=7.0)
-    let mut used_line = label(s.zh, "Used: ", "已用：") + bal_mib_short(s.smart_mem_used_before) + " -> " + bal_mib_short(s.smart_mem_used_after)
-    if s.smart_target_kind != 0:
-        used_line = used_line + label(s.zh, "  target gap ", "  目标差距 ") + bal_mib_short(s.smart_target_gap_before) + " -> " + bal_mib_short(s.smart_target_gap_after)
-    p.text(x, ui_geometry.flow_row_y(&panel, 4), smart_fit(s, used_line, &panel), secondary, size=7.0)
-    let minus_rect = smart_target_minus_rect(&panel, 5)
-    let plus_rect = smart_target_plus_rect(&panel, 5)
-    let target_max_w = minus_rect.x - x - 6.0
-    p.text(x, ui_geometry.flow_row_y(&panel, 5), fit_auto_line(smart_target_text(s), target_max_w), fg, size=7.0)
-    if s.smart_mode != 3:
-        draw_smart_step_button(p, &minus_rect, "-", fg, border, surface)
-        draw_smart_step_button(p, &plus_rect, "+", fg, border, surface)
-    let mut y = ui_geometry.flow_row_y(&panel, 6)
-    let bottom_limit = panel.bottom() - 28.0
-    let settled_line = label(s.zh, "Settled MemAvailable: +30s ", "稳态可用内存：+30秒 ") + pulse_measured_text(s.smart_settled30) + " · +60s " + pulse_measured_text(s.smart_settled60) + " · +300s " + pulse_measured_text(s.smart_settled300)
-    y = draw_wrapped_text(p, x, y, settled_line, max_w, secondary, 7.0, 3)
-    let counts = label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + label(s.zh, " · accepted ", " · 已接受 ") + bal_mib_short(s.smart_accepted) + label(s.zh, " · partial observed ", " · 部分观测 ") + bal_mib_short(s.smart_partial_observed) + label(s.zh, " · batches ", " · 批次 ") + f"{s.smart_batches}" + label(s.zh, " · rejected ", " · 拒绝 ") + f"{s.smart_batches_rejected}"
-    y = draw_wrapped_text(p, x, y, counts, max_w, secondary, 7.0, 3)
-    let components = label(s.zh, "Observed file ", "观测文件 ") + bal_mib_short(s.smart_observed_file) + label(s.zh, " · anon ", " · 匿名 ") + bal_mib_short(s.smart_observed_anon) + label(s.zh, " · net estimate ", " · 净收益估算 ") + bal_mib_short(s.smart_total_net)
-    y = draw_wrapped_text(p, x, y, components, max_w, secondary, 7.0, 3)
-    let zram_line = label(s.zh, "ZRAM physical cost: used delta ", "ZRAM 物理代价：占用变化 ") + pulse_measured_text(s.smart_zram_used_delta) + label(s.zh, " · compr delta ", " · 压缩变化 ") + pulse_measured_text(s.smart_zram_compr_delta) + label(s.zh, " · swap used delta ", " · Swap 槽位变化 ") + pulse_measured_text(s.smart_zram_swap_used_delta) + label(s.zh, " · room physical/logical ", " · 物理/逻辑余量 ") + bal_mib_short(s.smart_zram_room_physical) + " / " + bal_mib_short(s.smart_zram_room_logical) + label(s.zh, " · unlimited ", " · 无限制 ") + f"{s.smart_zram_unlimited}"
-    y = draw_wrapped_text(p, x, y, zram_line, max_w, secondary, 7.0, 4)
-    let swapcached_line = label(s.zh, "SwapCached before/after/delta: ", "SwapCached 前/后/变化：") + bal_mib_short(s.smart_swap_cached_before) + " -> " + bal_mib_short(s.smart_swap_cached_after) + " (" + pulse_measured_text(s.smart_swap_cached_delta) + label(s.zh, ") · scope swapcached ", ") · 范围 swapcached ") + bal_mib_short(s.smart_scope_swapcached_before) + " -> " + bal_mib_short(s.smart_scope_swapcached_after)
-    y = draw_wrapped_text(p, x, y, swapcached_line, max_w, secondary, 7.0, 3)
-    let protected_line = label(s.zh, "Protected scopes: foreground ", "保护范围：前台 ") + f"{s.smart_protected_foreground}" + label(s.zh, " · user ", " · 用户指定 ") + f"{s.smart_protected_user}" + label(s.zh, " · desktop ", " · 桌面 ") + f"{s.smart_protected_desktop}" + label(s.zh, " · writing ", " · 写入中 ") + f"{s.smart_protected_writing}" + label(s.zh, " · unknown ", " · 未知 ") + f"{s.smart_protected_unknown}" + label(s.zh, " · self skipped ", " · 跳过自身 ") + f"{s.smart_self_cgroup_skipped}"
-    y = draw_wrapped_text(p, x, y, protected_line, max_w, secondary, 7.0, 3)
-    let budget_line = label(s.zh, "Dynamic budget ", "动态预算 ") + bal_mib_short(s.smart_dynamic_budget) + label(s.zh, " · candidates file/anon ", " · 候选 文件/匿名 ") + bal_mib_short(s.smart_candidate_file) + " / " + bal_mib_short(s.smart_candidate_anon) + label(s.zh, " · telemetry mask ", " · 遥测掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · duration ", " · 耗时 ") + f"{s.smart_duration_ms} ms"
-    y = draw_wrapped_text(p, x, y, budget_line, max_w, secondary, 7.0, 3)
-    y = draw_wrapped_text(p, x, y, label(s.zh, "Stop: ", "停止：") + stop_text, max_w, fg, 7.0, 3)
-    if not s.smart_folded and y < bottom_limit:
-        let details = label(s.zh, "Details: ", "详细信息：") + label(s.zh, "target kind ", "目标类型 ") + f"{s.smart_target_kind}" + label(s.zh, " · target bytes ", " · 目标字节 ") + f"{s.smart_target_bytes}" + label(s.zh, " · zram ratio centi ", " · ZRAM 压缩比 ") + f"{s.smart_zram_ratio_centi}" + label(s.zh, " · zram room anon ", " · ZRAM 匿名余量 ") + bal_mib_short(s.smart_zram_room_anon) + label(s.zh, " · zram swap before/after ", " · ZRAM Swap 前/后 ") + bal_mib_short(s.smart_zram_swap_used_before) + " -> " + bal_mib_short(s.smart_zram_swap_used_after) + label(s.zh, " · zram healthy/unhealthy ", " · ZRAM 健康/异常 ") + f"{s.smart_zram_healthy}/{s.smart_zram_unhealthy}" + label(s.zh, " · used settled ", " · 稳态已用 ") + bal_mib_short(s.smart_mem_used_settled)
-        y = draw_wrapped_text(p, x, y, details, max_w, secondary, 7.0, 6)
-    let mut fold_label = label(s.zh, "Details v", "详细信息 v")
-    if s.smart_folded: fold_label = label(s.zh, "Details >", "详细信息 >")
-    xproc_button(p, ui_geometry.result_details_rect(&panel), fold_label, false, true, fg, fg, border, surface, hot)
-    xproc_button(p, ui_geometry.result_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
     if s.test_mode:
         mr_runtime_emit(f"CI_SMART_RESULT_PANEL open=true mode={s.smart_mode} outcome={outcome} stop={s.smart_stop} target_met={s.smart_target_met} net_observed={net} swapcached_delta={s.smart_swap_cached_delta} protected_total={s.smart_protected_foreground + s.smart_protected_user + s.smart_protected_desktop + s.smart_protected_writing + s.smart_protected_unknown}")
 
@@ -6041,7 +6385,7 @@ fn main():
         mr_runtime_emit("CI_PRODUCTION_ENTRY")
     let deep_scope_ack_init = 0
     let preferences_status = mr_preferences_load()
-    let mut initial_zh = false
+    let mut initial_zh = true
     let mut initial_dark = false
     let mut initial_always_on_top = false
     let mut initial_confirm_clear = true

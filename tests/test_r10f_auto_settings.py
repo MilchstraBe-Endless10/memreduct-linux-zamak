@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULTS = b'schema=1\nlanguage=en\ntheme=light\n'
+DEFAULTS = b'schema=1\nlanguage=zh-CN\ntheme=light\n'
 
 COMMITTED_DURABLE = 0
 INVALID_ARGUMENT = 6
@@ -40,7 +40,7 @@ DEFAULTS_KNOBS = (10, 0, 30, 4000, 1)
 
 # Non-canonical payload after setting all five knobs away from default.
 EXPECTED_EXTENDED = (
-    b'schema=2\nlanguage=en\ntheme=light\n'
+    b'schema=2\nlanguage=zh-CN\ntheme=light\n'
     b'auto_hysteresis=12\n'
     b'auto_interval_enable=1\n'
     b'auto_interval_min=45\n'
@@ -188,7 +188,7 @@ class TestAutoRuleKnobs(unittest.TestCase):
         for (setter, _), value in zip(SETTERS, ui_values):
             self.assertEqual(getattr(lib, setter)(value), COMMITTED_DURABLE)
         expected = (
-            b'schema=2\nlanguage=en\ntheme=light\n'
+            b'schema=2\nlanguage=zh-CN\ntheme=light\n'
             b'auto_hysteresis=15\n'
             b'auto_interval_enable=1\n'
             b'auto_interval_min=60\n'
