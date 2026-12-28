@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -917,4 +918,201 @@ const char *mr_bal_exec_scope_name(int64_t index)
 {
     if (index < 0 || index >= listed_count) return "";
     return listed_names[index];
+}
+
+/* ---- R17: recursive leaf-scope discovery -------------------------------
+ *
+ * The original list only looked at direct app-*.scope children of app.slice.
+ * Real desktops also put applications under app-graphical.slice and under
+ * per-application slices (memguard-*.slice), and those are exactly the
+ * scopes a user expects a memory cleaner to see.  This walker returns leaf
+ * cgroups only (no child cgroups), so a parent slice and its children are
+ * never both offered and never double-counted.  The caller's own cgroup and
+ * the harness plumbing are excluded: a cleaner must not reclaim the memory
+ * of the process running it.
+ */
+#define MAX_TREE_SCOPES 128
+#define MR_BAL_TREE_NAME_MAX 256
+
+static char tree_names[MAX_TREE_SCOPES][MR_BAL_TREE_NAME_MAX];
+static int tree_count;
+
+static int tree_name_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static int read_self_cgroup_rel(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) return -1;
+    out[0] = '\0';
+    FILE *fp = fopen("/proc/self/cgroup", "r");
+    if (fp == NULL) return -1;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        if (strncmp(line, "0::", 3) != 0) continue;
+        char *nl = strchr(line, '\n');
+        if (nl != NULL) *nl = '\0';
+        const char *rel = line + 3;
+        const char *marker = strstr(rel, "/app.slice/");
+        if (marker != NULL) rel = marker + strlen("/app.slice/");
+        else if (rel[0] == '/') rel++;
+        size_t rel_len = strlen(rel);
+        if (rel_len >= cap) rel_len = cap - 1;
+        memcpy(out, rel, rel_len);
+        out[rel_len] = '\0';
+        break;
+    }
+    (void)fclose(fp);
+    return out[0] ? 0 : -1;
+}
+
+static int tree_has_child_cgroup(const char *dir_path)
+{
+    DIR *d = opendir(dir_path);
+    if (d == NULL) return 0;
+    struct dirent *e;
+    int found = 0;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        char child[PATH_MAX];
+        if (snprintf(child, sizeof(child), "%s/%s", dir_path, e->d_name) >=
+            (int)sizeof(child))
+            continue;
+        struct stat st;
+        if (lstat(child, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        char probe[PATH_MAX];
+        if (snprintf(probe, sizeof(probe), "%s/memory.current", child) >=
+            (int)sizeof(probe))
+            continue;
+        if (access(probe, F_OK) == 0) { found = 1; break; }
+    }
+    (void)closedir(d);
+    return found;
+}
+
+static void tree_walk(const char *root, const char *rel, uint32_t uid,
+                      const char *self_rel, int depth)
+{
+    if (depth > 4 || tree_count >= MAX_TREE_SCOPES) return;
+    char dir_path[PATH_MAX];
+    if (rel[0] == '\0')
+        snprintf(dir_path, sizeof(dir_path), "%s", root);
+    else
+        snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel);
+    DIR *d = opendir(dir_path);
+    if (d == NULL) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && tree_count < MAX_TREE_SCOPES) {
+        if (e->d_name[0] == '.') continue;
+        if (strncmp(e->d_name, "dsh-", 4) == 0) continue;
+        if (strncmp(e->d_name, "mrl-", 4) == 0) continue;
+        if (strncmp(e->d_name, "app-r9-", 7) == 0) continue;
+        char child_rel[MR_BAL_TREE_NAME_MAX];
+        size_t rel_len = strlen(rel);
+        size_t name_len = strlen(e->d_name);
+        if (rel_len == 0) {
+            if (name_len >= sizeof(child_rel)) continue;
+            memcpy(child_rel, e->d_name, name_len + 1);
+        } else {
+            if (rel_len + 1 + name_len >= sizeof(child_rel)) continue;
+            memcpy(child_rel, rel, rel_len);
+            child_rel[rel_len] = '/';
+            memcpy(child_rel + rel_len + 1, e->d_name, name_len + 1);
+        }
+        if (self_rel != NULL && self_rel[0] != '\0' &&
+            strcmp(child_rel, self_rel) == 0)
+            continue;
+        char child_path[PATH_MAX];
+        if (snprintf(child_path, sizeof(child_path), "%s/%s", root, child_rel) >=
+            (int)sizeof(child_path))
+            continue;
+        struct stat st;
+        if (lstat(child_path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if ((uint32_t)st.st_uid != uid) continue;
+        char reclaim[PATH_MAX];
+        if (snprintf(reclaim, sizeof(reclaim), "%s/memory.reclaim", child_path) >=
+            (int)sizeof(reclaim))
+            continue;
+        struct stat rst;
+        int has_reclaim = (lstat(reclaim, &rst) == 0 &&
+                           S_ISREG(rst.st_mode) &&
+                           (uint32_t)rst.st_uid == uid);
+        int has_child = tree_has_child_cgroup(child_path);
+        if (has_reclaim && !has_child) {
+            snprintf(tree_names[tree_count], MR_BAL_TREE_NAME_MAX, "%s",
+                     child_rel);
+            tree_count++;
+        } else if (has_child) {
+            tree_walk(root, child_rel, uid, self_rel, depth + 1);
+        }
+    }
+    (void)closedir(d);
+}
+
+int64_t mr_bal_exec_list_scopes_tree(const char *scope_root,
+                                     uint32_t expected_uid,
+                                     char *names, uint32_t cap)
+{
+    tree_count = 0;
+    if (scope_root == NULL || names == NULL || cap == 0) return 0;
+    char self_rel[MR_BAL_TREE_NAME_MAX];
+    self_rel[0] = '\0';
+    (void)read_self_cgroup_rel(self_rel, sizeof(self_rel));
+    tree_walk(scope_root, "", expected_uid, self_rel, 0);
+    if (tree_count > 1)
+        qsort(tree_names, (size_t)tree_count, sizeof(tree_names[0]),
+              tree_name_cmp);
+    uint32_t offset = 0;
+    for (int i = 0; i < tree_count && offset < cap; i++) {
+        size_t length = strlen(tree_names[i]) + 1;
+        if (offset + length > cap) break;
+        memcpy(names + offset, tree_names[i], length);
+        offset += (uint32_t)length;
+    }
+    return tree_count;
+}
+
+const char *mr_bal_exec_tree_scope_name(int64_t index)
+{
+    if (index < 0 || index >= tree_count) return "";
+    return tree_names[index];
+}
+
+int mr_bal_exec_open_scope_rel(const char *scope_root, const char *rel)
+{
+    if (scope_root == NULL || rel == NULL || rel[0] == '\0' ||
+        rel[0] == '/') {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open(scope_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    const char *p = rel;
+    while (*p != '\0') {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if (len == 0 || (len == 2 && p[0] == '.' && p[1] == '.')) {
+            (void)close(fd);
+            errno = EINVAL;
+            return -1;
+        }
+        char component[MR_BAL_TREE_NAME_MAX];
+        if (len >= sizeof(component)) {
+            (void)close(fd);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        memcpy(component, p, len);
+        component[len] = '\0';
+        int next = openat(fd, component,
+                          O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        int saved = errno;
+        (void)close(fd);
+        if (next < 0) { errno = saved; return -1; }
+        fd = next;
+        if (slash == NULL) break;
+        p = slash + 1;
+    }
+    return fd;
 }

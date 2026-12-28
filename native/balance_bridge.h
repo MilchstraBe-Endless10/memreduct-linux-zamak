@@ -49,6 +49,41 @@ const char *mr_bal_bridge_result_observed(int64_t zh);
 int64_t mr_bal_bridge_result_meaningful(void);
 
 /* The stable state/action names, for the audit line. Never NULL. */
+/* ---- R17 product clean mode -------------------------------------------
+ * 0 = legacy file-only policy (default; existing tests and callers keep
+ *     their exact behaviour).
+ * 1 = smart product engine (file + cold anonymous pages, multi-ZRAM aware).
+ * 2 = deep product engine (same engine, deeper budgets).
+ * The GUI sets this once at startup outside test mode; the CLI sets it
+ * explicitly.  The policy_* entry points below then drive product_clean.c
+ * while keeping the same scalar call sequence the GUI already uses. */
+void mr_bal_bridge_set_product_mode(int64_t mode);
+int64_t mr_bal_bridge_product_mode(void);
+
+/* Product-mode measurements of the last/current round.  -1 means not
+ * measured, never a fabricated zero. */
+int64_t mr_bal_bridge_product_observed_file_bytes(void);
+int64_t mr_bal_bridge_product_observed_anon_bytes(void);
+int64_t mr_bal_bridge_product_accepted_bytes(void);
+int64_t mr_bal_bridge_product_zram_used_delta_bytes(void);
+int64_t mr_bal_bridge_product_zram_compr_delta_bytes(void);
+int64_t mr_bal_bridge_product_anon_net_estimate_bytes(void);
+int64_t mr_bal_bridge_product_total_net_estimate_bytes(void);
+int64_t mr_bal_bridge_product_zram_healthy_devices(void);
+int64_t mr_bal_bridge_product_zram_unhealthy_devices(void);
+int64_t mr_bal_bridge_product_mem_available_delta_bytes(void);
+int64_t mr_bal_bridge_product_mem_available_30s_delta(void);
+int64_t mr_bal_bridge_product_mem_available_60s_delta(void);
+int64_t mr_bal_bridge_product_mem_available_300s_delta(void);
+int64_t mr_bal_bridge_product_batches(void);
+int64_t mr_bal_bridge_product_scopes_used(void);
+int64_t mr_bal_bridge_product_scopes_scanned(void);
+const char *mr_bal_bridge_product_stop_name(void);
+
+/* Cancel the current product round (the GUI's cancel button).  Legacy mode
+ * keeps its existing cancel path; product mode forwards to mr_pc_cancel(). */
+void mr_bal_bridge_policy_cancel(void);
+
 /* ---- execute path ---------------------------------------------------- */
 /* The scope root for this user's session, or "" when it cannot be derived. */
 const char *mr_bal_bridge_scope_root(void);

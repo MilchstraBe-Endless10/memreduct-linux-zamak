@@ -126,6 +126,15 @@ struct mr_anon_config {
     const char *psi_path;          /* NULL -> /proc/pressure/memory */
     const char *vmstat_path;       /* NULL -> /proc/vmstat */
     const char *swaps_path;        /* NULL -> /proc/swaps */
+    /* R17 product mode.  Default 0 keeps the R13 fail-closed contract for
+     * every existing caller and test.  When set, an idle preflight (no swap
+     * activity observed in the window) is treated as LOW risk only when a
+     * healthy ZRAM pool has room; the first batch then observes the actual
+     * backend and stops if it is disk/mixed/unhealthy. */
+    int allow_idle_preflight;
+    /* R17: cap the request by inactive_anon (the cold estimate) instead of
+     * the whole resident anon charge.  Default 0 preserves the old cap. */
+    int use_inactive_anon_cap;
 };
 
 struct mr_anon_preflight {
@@ -140,6 +149,8 @@ struct mr_anon_preflight {
     int64_t scope_swap_current_delta_bytes;
     int64_t psi_some_avg10_centi;
     int zram_healthy;
+    int64_t zram_failed_writes_delta;
+    int zram_unhealthy_grew;
     int backend_observed; /* enum mr_anon_backend */
     int risk;             /* enum mr_anon_backend_risk */
     int64_t pswpout_pages_per_s;
@@ -206,6 +217,13 @@ struct mr_anon_result {
     int disk_swap_receiving;
     int scope_swap_observed;      /* scope memory.swap.current grew */
     int zram_only_observed;       /* observation only; not a causal guarantee */
+    /* R17 multi-device accounting.  Aggregate over every readable ZRAM
+     * device; healthy_room is the room on healthy devices only. */
+    int64_t zram_failed_writes_delta;
+    int zram_unhealthy_grew;
+    int64_t zram_healthy_room_bytes;
+    int zram_healthy_devices;
+    int zram_unhealthy_devices;
 };
 
 void mr_anon_config_default(struct mr_anon_config *cfg);
