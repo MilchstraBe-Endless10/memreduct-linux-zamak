@@ -86,6 +86,8 @@ void mr_bal_bridge_set_product_target(int64_t kind, int64_t bytes);
 int64_t mr_bal_bridge_product_target_kind(void);
 int64_t mr_bal_bridge_product_target_bytes(void);
 int64_t mr_bal_bridge_product_target_met(void);
+/* Legacy R17/R18 outcome API (enum mr_pc_outcome).  Deprecated; new code
+ * must use mr_bal_bridge_product_execution_outcome_code/name(). */
 int64_t mr_bal_bridge_product_outcome_code(void);
 const char *mr_bal_bridge_product_outcome_name(void);
 int64_t mr_bal_bridge_product_telemetry_valid(void);

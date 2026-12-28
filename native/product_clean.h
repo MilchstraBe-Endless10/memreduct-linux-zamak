@@ -49,6 +49,20 @@ enum mr_pc_target_kind {
     MR_PC_TARGET_AVAILABLE = 2
 };
 
+/* Legacy R17/R18 outcome enum.  Kept with its original numeric values and
+ * names for existing callers; new code must use mr_ra_exec_outcome /
+ * execution_outcome instead. */
+enum mr_pc_outcome {
+    MR_PC_OUTCOME_NONE = 0,
+    MR_PC_OUTCOME_TARGET_MET = 1,
+    MR_PC_OUTCOME_PARTIAL_GAIN = 2,
+    MR_PC_OUTCOME_NO_MEASURED_GAIN = 3,
+    MR_PC_OUTCOME_REFUSED = 4,
+    MR_PC_OUTCOME_CANCELLED = 5,
+    MR_PC_OUTCOME_ERROR = 6,
+    MR_PC_OUTCOME_TELEMETRY_MISSING = 7
+};
+
 enum mr_pc_telemetry_bit {
     MR_PC_TELEMETRY_MEMINFO = 1u << 0,
     MR_PC_TELEMETRY_PSI = 1u << 1,
@@ -161,10 +175,10 @@ struct mr_pc_result {
     char message[256];
     /* R18 appended fields.  Unknown measurements are -1, never 0. */
     int target_kind;          /* enum mr_pc_target_kind */
-    /* R19-A: execution-only outcome (enum mr_ra_exec_outcome).  It never
-     * encodes scope or host deltas and never claims a net gain. */
-    int execution_outcome;
-    char execution_outcome_name[32];
+    /* Legacy R17/R18 outcome fields, kept at their original offsets and
+     * semantics for old callers.  New code reads execution_outcome below. */
+    int outcome;              /* enum mr_pc_outcome */
+    char outcome_name[32];
     int telemetry_valid;      /* bitmask of mr_pc_telemetry_bit */
     int64_t mem_used_before;
     int64_t mem_used_after;
@@ -217,6 +231,10 @@ struct mr_pc_result {
     int causal_attribution_possible;
     int zram_device_count;
     struct mr_ra_zram_dev_obs zram_devices[MR_PC_MAX_ZRAM_DEVICES];
+    /* R19-A: execution-only outcome (enum mr_ra_exec_outcome).  Appended at
+     * the end so the legacy outcome fields above keep their old offsets. */
+    int execution_outcome;
+    char execution_outcome_name[32];
 };
 
 void mr_pc_config_default(struct mr_pc_config *cfg);
@@ -248,8 +266,11 @@ const struct mr_pc_result *mr_pc_last(void);
 
 /* Human-readable stop name for the current/last result. */
 const char *mr_pc_stop_name(const struct mr_pc_result *r);
-/* R19-A: execution-only outcome name (kept under the old symbol for callers). */
+/* Legacy R17/R18 outcome name (enum mr_pc_outcome).  Deprecated; new code
+ * should use mr_pc_execution_outcome_name(). */
 const char *mr_pc_outcome_name(const struct mr_pc_result *r);
+/* R19-A: execution-only outcome name (enum mr_ra_exec_outcome). */
+const char *mr_pc_execution_outcome_name(const struct mr_pc_result *r);
 const char *mr_pc_target_kind_name(int kind);
 
 /* R18: page size used for page-count conversions (sysconf(_SC_PAGESIZE)). */

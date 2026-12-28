@@ -241,10 +241,18 @@ pub fn bytes_text(bytes: i64) -> string:
         return f"{tenths // 10}.{tenths % 10} MiB"
     f"{mib} MiB"
 
-pub fn delta_text(bytes: i64) -> string:
-    if bytes == -1: return "—"
+pub fn delta_text_valid(bytes: i64, valid: bool) -> string:
+    if not valid: return "—"
+    if bytes == 0: return "+0.0 MiB"
+    if bytes > -1048576 and bytes < 1048576:
+        if bytes < 0: return f"-{-bytes} B"
+        return f"+{bytes} B"
     if bytes < 0: return "-" + bytes_text(-bytes)
     "+" + bytes_text(bytes)
+
+pub fn delta_text(bytes: i64) -> string:
+    if bytes == -1: return "—"
+    delta_text_valid(bytes, true)
 
 # 30/60/300 s observations: not reached yet -> observing; reached but
 # unreadable -> —; negative values are real observations, not unknown.
@@ -390,8 +398,8 @@ pub struct RunRecord:
     host_swap_cached_delta: i64
     host_psi_before_centi: i64
     host_psi_after_centi: i64
-    host_pswpin_pages: i64
-    host_pswpout_pages: i64
+    host_swap_in_pages: i64
+    host_swap_out_pages: i64
     host_refault_anon_pages: i64
     host_refault_file_pages: i64
     host_settled_30s_delta: i64
@@ -447,8 +455,8 @@ pub fn empty_record() -> RunRecord:
               host_mem_free_after: -1, host_mem_free_delta: -1,
               host_swap_cached_before: -1, host_swap_cached_after: -1,
               host_swap_cached_delta: -1, host_psi_before_centi: -1,
-              host_psi_after_centi: -1, host_pswpin_pages: -1,
-              host_pswpout_pages: -1, host_refault_anon_pages: -1,
+              host_psi_after_centi: -1, host_swap_in_pages: -1,
+              host_swap_out_pages: -1, host_refault_anon_pages: -1,
               host_refault_file_pages: -1, host_settled_30s_delta: -1,
               host_settled_60s_delta: -1, host_settled_300s_delta: -1,
               host_observation_source: "", host_observation_window: "",
@@ -601,6 +609,7 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     let d60 = if r.done_60: 1 else: 0
     let mut out = json_open_brace()
     out += f"\"schema\":2,"
+    out += f"\"format\":\"memreduct-gui-smart-clean\","
     out += f"\"timestamp_unix\":{ts_unix},"
     out += f"\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"],"
     out += f"\"execution_outcome_name\":\"{json_escape(&r.execution_outcome_name)}\","
@@ -694,8 +703,8 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"host_swap_cached_delta\":{r.host_swap_cached_delta},"
     out += f"\"host_psi_before_centi\":{r.host_psi_before_centi},"
     out += f"\"host_psi_after_centi\":{r.host_psi_after_centi},"
-    out += f"\"host_pswpin_pages\":{r.host_pswpin_pages},"
-    out += f"\"host_pswpout_pages\":{r.host_pswpout_pages},"
+    out += f"\"host_swap_in_pages\":{r.host_swap_in_pages},"
+    out += f"\"host_swap_out_pages\":{r.host_swap_out_pages},"
     out += f"\"host_refault_anon_pages\":{r.host_refault_anon_pages},"
     out += f"\"host_refault_file_pages\":{r.host_refault_file_pages},"
     out += f"\"host_settled_30s_delta\":{r.host_settled_30s_delta},"
@@ -808,6 +817,8 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.target_bytes = json_num(text, "target_bytes")
     r.target_met = json_num(text, "target_met")
     r.execution_outcome_name = json_str(text, "execution_outcome_name")
+    if r.execution_outcome_name == "" and text.find("\"execution_outcome\":") >= 0:
+        r.execution_outcome_name = json_str(text, "execution_outcome")
     r.execution_outcome_code = json_num(text, "execution_outcome_code")
     r.legacy_outcome_name = json_str(text, "outcome_name")
     r.telemetry_valid = json_num(text, "telemetry_valid")
@@ -872,8 +883,12 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.host_swap_cached_delta = json_num(text, "host_swap_cached_delta")
     r.host_psi_before_centi = json_num(text, "host_psi_before_centi")
     r.host_psi_after_centi = json_num(text, "host_psi_after_centi")
-    r.host_pswpin_pages = json_num(text, "host_pswpin_pages")
-    r.host_pswpout_pages = json_num(text, "host_pswpout_pages")
+    r.host_swap_in_pages = json_num(text, "host_swap_in_pages")
+    if text.find("\"host_swap_in_pages\":") < 0:
+        r.host_swap_in_pages = json_num(text, "host_pswpin_pages")
+    r.host_swap_out_pages = json_num(text, "host_swap_out_pages")
+    if text.find("\"host_swap_out_pages\":") < 0:
+        r.host_swap_out_pages = json_num(text, "host_pswpout_pages")
     r.host_refault_anon_pages = json_num(text, "host_refault_anon_pages")
     r.host_refault_file_pages = json_num(text, "host_refault_file_pages")
     r.host_settled_30s_delta = json_num(text, "host_settled_30s_delta")
@@ -1241,6 +1256,8 @@ fn test_r19_observation_text_distinguishes_states():
     assert observation_text(true, 92 * 1024 * 1024, false) == "+92 MiB"
     assert observation_text(true, -29 * 1024 * 1024, false) == "-29 MiB"
     assert delta_text(-1) == "—"
+    assert delta_text_valid(-1, true) == "-1 B"
+    assert delta_text_valid(-1, false) == "—"
     assert bytes_text(-1) == "—"
     assert observation_valid_text(1, false) == "observed"
     assert observation_valid_text(0, false) == "unavailable"
@@ -1291,8 +1308,8 @@ fn test_r19_telemetry_schema2_round_trip():
     r.host_swap_cached_delta = -140
     r.host_psi_before_centi = 10
     r.host_psi_after_centi = 12
-    r.host_pswpin_pages = 1
-    r.host_pswpout_pages = 2
+    r.host_swap_in_pages = 1
+    r.host_swap_out_pages = 2
     r.host_refault_anon_pages = 3
     r.host_refault_file_pages = 4
     r.host_settled_30s_delta = 92
@@ -1302,7 +1319,10 @@ fn test_r19_telemetry_schema2_round_trip():
     r.host_observation_window = "round_before_after;+30s;+60s;+300s"
     r.causal_attribution_possible = 0
     r.zram_device_count = 2
-    r.zram_devices_json = "[{{\"name\":\"zram0\",\"used_delta\":-1024}},{{\"name\":\"zram1\",\"used_delta\":2048}}]"
+    let ob = json_open_brace()
+    let cb = close_brace_char()
+    let zsample = "[" + ob + "\"name\":\"zram0\",\"used_delta\":-1024" + cb + "," + ob + "\"name\":\"zram1\",\"used_delta\":2048" + cb + "]"
+    r.zram_devices_json = zsample
     let text = telemetry_json(&r, 1700000000)
     assert "\"schema\":2" in text
     assert "\"deprecated_fields\"" in text
@@ -1311,7 +1331,7 @@ fn test_r19_telemetry_schema2_round_trip():
     assert "\"anon_net_estimate_bytes\":-1" in text
     assert "\"total_net_estimate_bytes\":-1" in text
     assert "\"outcome_name\":\"partial_gain\"" not in text
-    assert "\"zram_devices\":[{{\"name\":\"zram0\",\"used_delta\":-1024}},{{\"name\":\"zram1\",\"used_delta\":2048}}]" in text
+    assert "\"zram_devices\":" + r.zram_devices_json in text
     let back = parse_telemetry(&text)
     assert back.schema == 2
     assert back.execution_outcome_name == "accepted"
@@ -1376,7 +1396,7 @@ fn test_r19_unknown_stays_minus_one():
     assert r.host_mem_free_delta == -1
     assert r.host_swap_cached_delta == -1
     assert r.host_psi_before_centi == -1
-    assert r.host_pswpin_pages == -1
+    assert r.host_swap_in_pages == -1
     assert r.host_settled_30s_delta == -1
     assert r.host_settled_60s_delta == -1
     assert r.host_settled_300s_delta == -1

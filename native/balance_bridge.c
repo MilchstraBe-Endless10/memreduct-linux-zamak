@@ -2016,7 +2016,7 @@ int64_t mr_bal_bridge_product_target_met(void)
 int64_t mr_bal_bridge_product_outcome_code(void)
 {
     const struct mr_pc_result *r = mr_pc_last();
-    return r != NULL ? r->execution_outcome : -1;
+    return r != NULL ? r->outcome : -1;
 }
 const char *mr_bal_bridge_product_outcome_name(void)
 {
@@ -2216,7 +2216,7 @@ int64_t mr_bal_bridge_product_execution_outcome_code(void)
 }
 const char *mr_bal_bridge_product_execution_outcome_name(void)
 {
-    return mr_pc_outcome_name(mr_pc_last());
+    return mr_pc_execution_outcome_name(mr_pc_last());
 }
 int64_t mr_bal_bridge_product_scope_observation_valid(void)
 {
@@ -2365,7 +2365,7 @@ int64_t mr_bal_bridge_product_zram_device_count(void)
 }
 const char *mr_bal_bridge_product_zram_devices_json(void)
 {
-    static char buf[8192];
+    static char buf[32768];
     const struct mr_pc_result *r = mr_pc_last();
     if (r == NULL) return "[]";
     if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
@@ -2375,7 +2375,7 @@ const char *mr_bal_bridge_product_zram_devices_json(void)
 }
 const char *mr_bal_bridge_product_zram_devices_text(void)
 {
-    static char buf[4096];
+    static char buf[32768];
     const struct mr_pc_result *r = mr_pc_last();
     if (r == NULL) return "";
     if (mr_ra_zram_devices_text(r->zram_devices, r->zram_device_count,

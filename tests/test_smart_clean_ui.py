@@ -17,6 +17,7 @@ Nothing in this file reads /proc, writes a cgroup, or touches a window:
 it is safe to run in any CI container.
 """
 
+import json
 import os
 import re
 import shutil
@@ -469,8 +470,8 @@ class TestR19ResultAttributionUi(unittest.TestCase):
             "scope_observation_source", "scope_observation_window",
             "host_observation_valid", "host_mem_available_delta",
             "host_mem_free_delta", "host_swap_cached_delta",
-            "host_psi_before_centi", "host_pswpin_pages",
-            "host_pswpout_pages", "host_refault_anon_pages",
+            "host_psi_before_centi", "host_swap_in_pages",
+            "host_swap_out_pages", "host_refault_anon_pages",
             "host_refault_file_pages", "host_settled_30s_delta",
             "host_settled_60s_delta", "host_settled_300s_delta",
             "host_observation_source", "host_observation_window",
@@ -480,12 +481,35 @@ class TestR19ResultAttributionUi(unittest.TestCase):
             self.assertIn(key, self.smart)
         writer = self.smart.split("pub fn telemetry_json(")[1].split("fn json_num(")[0]
         self.assertIn('\\"schema\\":2', writer)
+        self.assertIn('\\"format\\":\\"memreduct-gui-smart-clean\\"', writer)
         self.assertIn('\\"deprecated_fields\\"', writer)
         self.assertIn('\\"anon_net_estimate_bytes\\":-1', writer)
         self.assertIn('\\"total_net_estimate_bytes\\":-1', writer)
         self.assertNotIn('\\"outcome_name\\":', writer)
         self.assertIn("test_r19_telemetry_schema2_round_trip", self.smart)
         self.assertIn("test_r19_schema1_legacy_outcome_is_preserved", self.smart)
+
+    def test_schema2_zram_sample_is_valid_json(self):
+        block = self.smart.split("fn test_r19_telemetry_schema2_round_trip")[1].split("fn test_r19_schema1")[0]
+        self.assertNotIn("{{", block)
+        line = next((l for l in block.splitlines() if "let zsample =" in l), None)
+        self.assertIsNotNone(line)
+        expr = line.split("=", 1)[1].strip()
+        parts = []
+        for token in expr.split("+"):
+            token = token.strip()
+            if token == "ob":
+                parts.append("{")
+            elif token == "cb":
+                parts.append("}")
+            elif token.startswith('"') and token.endswith('"'):
+                parts.append(json.loads(token))
+            else:
+                self.fail(f"unexpected zsample token: {token!r}")
+        sample = "".join(parts)
+        parsed = json.loads(sample)
+        self.assertEqual([d["name"] for d in parsed], ["zram0", "zram1"])
+        self.assertEqual([d["used_delta"] for d in parsed], [-1024, 2048])
 
     def test_main_result_card_keeps_r18_layout_and_removes_net_estimate(self):
         summary = self.main.split("fn draw_result_summary(")[1].split("fn draw_detail_block(")[0]
@@ -517,6 +541,7 @@ class TestR19ResultAttributionUi(unittest.TestCase):
             self.assertNotIn(banned, details)
         self.assertIn("smart_zram_devices_text", details)
         self.assertIn("ZRAM per-device: ", details)
+        self.assertIn("draw_detail_block_lines", details)
         self.assertIn("result_observation(s.smart_done30, s.smart_settled30, s.zh)", details)
         self.assertIn("result_observation(s.smart_done60, s.smart_settled60, s.zh)", details)
         self.assertIn("result_observation(s.smart_done300, s.smart_settled300, s.zh)", details)

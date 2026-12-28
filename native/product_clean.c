@@ -179,6 +179,10 @@ struct pc_state {
     int64_t last_action_scope_psi_after;
     int64_t last_action_scope_psi_peak;
     struct mr_zram_pool zram_before;
+    struct mr_ra_counter_accum host_swap_in;
+    struct mr_ra_counter_accum host_swap_out;
+    struct mr_ra_counter_accum host_refault_anon;
+    struct mr_ra_counter_accum host_refault_file;
 };
 
 static struct pc_state pc;
@@ -911,11 +915,12 @@ static void pc_update_peaks(const struct pc_machine *m)
         pc.psi_peak = m->psi_some_centi;
 }
 
-static void pc_add_host_delta(int64_t *acc, int64_t delta)
+static void pc_init_host_accumulators(void)
 {
-    if (acc == NULL || delta < 0) return;
-    if (*acc < 0) *acc = 0;
-    *acc += delta;
+    mr_ra_counter_accum_init(&pc.host_swap_in);
+    mr_ra_counter_accum_init(&pc.host_swap_out);
+    mr_ra_counter_accum_init(&pc.host_refault_anon);
+    mr_ra_counter_accum_init(&pc.host_refault_file);
 }
 
 static void pc_update_swap_rate(const struct pc_machine *m)
@@ -1490,10 +1495,10 @@ static int pc_execute_action(const struct mr_pc_action *a)
         pc.res.psi_after_centi = psi_after;
     if (psi_peak >= 0 && psi_peak > pc.res.psi_peak_centi)
         pc.res.psi_peak_centi = psi_peak;
-    pc_add_host_delta(&pc.res.swap_in_pages, swap_in_d);
-    pc_add_host_delta(&pc.res.swap_out_pages, swap_out_d);
-    pc_add_host_delta(&pc.res.refault_anon_pages, refault_anon_d);
-    pc_add_host_delta(&pc.res.refault_file_pages, refault_file_d);
+    mr_ra_counter_accum_add(&pc.host_swap_in, swap_in_d);
+    mr_ra_counter_accum_add(&pc.host_swap_out, swap_out_d);
+    mr_ra_counter_accum_add(&pc.host_refault_anon, refault_anon_d);
+    mr_ra_counter_accum_add(&pc.host_refault_file, refault_file_d);
     pc.last_action_kind = a->kind;
     pc.last_action_scope = a->scope_index;
     pc.last_action_requested = requested;
@@ -1614,7 +1619,8 @@ static void pc_finish_scope_observation(void)
 {
     const char *root = pc_scope_root();
     int used = 0;
-    int file_ok = 1, anon_ok = 1, swap_ok = 1, refault_ok = 1;
+    int file_ok = 1, anon_ok = 1, swap_ok = 1;
+    int refault_file_ok = 1, refault_anon_ok = 1;
     int64_t file_b = 0, file_a = 0, anon_b = 0, anon_a = 0;
     int64_t swap_b = 0, swap_a = 0, refault_file = 0, refault_anon = 0;
     for (int i = 0; i < pc.scope_count; i++) {
@@ -1622,12 +1628,14 @@ static void pc_finish_scope_observation(void)
         if (!s->used_file && !s->used_anon) continue;
         used++;
         if (!s->initial_readable) {
-            file_ok = anon_ok = swap_ok = refault_ok = 0;
+            file_ok = anon_ok = swap_ok = 0;
+            refault_file_ok = refault_anon_ok = 0;
             continue;
         }
         struct pc_scope_stats st;
         if (pc_read_scope_stats(root, s->rel, &st) != 0) {
-            file_ok = anon_ok = swap_ok = refault_ok = 0;
+            file_ok = anon_ok = swap_ok = 0;
+            refault_file_ok = refault_anon_ok = 0;
             continue;
         }
         if (s->initial_file >= 0 && st.file >= 0) {
@@ -1648,17 +1656,25 @@ static void pc_finish_scope_observation(void)
         } else {
             swap_ok = 0;
         }
-        if (s->initial_refault_file >= 0 && st.refault_file >= 0 &&
-            s->initial_refault_anon >= 0 && st.refault_anon >= 0) {
-            refault_file += st.refault_file - s->initial_refault_file;
-            refault_anon += st.refault_anon - s->initial_refault_anon;
-        } else {
-            refault_ok = 0;
-        }
+        int64_t rf_delta = -1, ra_delta = -1;
+        if (mr_ra_counter_delta(s->initial_refault_file, st.refault_file,
+                                &rf_delta))
+            refault_file += rf_delta;
+        else
+            refault_file_ok = 0;
+        if (mr_ra_counter_delta(s->initial_refault_anon, st.refault_anon,
+                                &ra_delta))
+            refault_anon += ra_delta;
+        else
+            refault_anon_ok = 0;
     }
-    if (used == 0) file_ok = anon_ok = swap_ok = refault_ok = 0;
+    if (used == 0) {
+        file_ok = anon_ok = swap_ok = 0;
+        refault_file_ok = refault_anon_ok = 0;
+    }
     pc.res.scope_observation_valid =
-        (file_ok || anon_ok || swap_ok || refault_ok) ? 1 : 0;
+        (file_ok || anon_ok || swap_ok || refault_file_ok || refault_anon_ok)
+            ? 1 : 0;
     if (file_ok) {
         pc.res.scope_file_before_bytes = file_b;
         pc.res.scope_file_after_bytes = file_a;
@@ -1686,13 +1702,14 @@ static void pc_finish_scope_observation(void)
         pc.res.scope_swap_after_bytes = -1;
         pc.res.scope_swap_delta_bytes = -1;
     }
-    if (refault_ok) {
+    if (refault_file_ok)
         pc.res.scope_refault_file_pages = refault_file;
-        pc.res.scope_refault_anon_pages = refault_anon;
-    } else {
+    else
         pc.res.scope_refault_file_pages = -1;
+    if (refault_anon_ok)
+        pc.res.scope_refault_anon_pages = refault_anon;
+    else
         pc.res.scope_refault_anon_pages = -1;
-    }
 }
 
 static void pc_finish_zram_devices(const struct mr_zram_pool *after)
@@ -1720,6 +1737,20 @@ static void pc_finish_zram_devices(const struct mr_zram_pool *after)
         }
     }
     pc.res.zram_device_count = count;
+}
+
+static const char *pc_legacy_outcome_name_for(int outcome)
+{
+    switch (outcome) {
+    case MR_PC_OUTCOME_TARGET_MET: return "target_met";
+    case MR_PC_OUTCOME_PARTIAL_GAIN: return "partial_gain";
+    case MR_PC_OUTCOME_NO_MEASURED_GAIN: return "no_measured_gain";
+    case MR_PC_OUTCOME_REFUSED: return "refused";
+    case MR_PC_OUTCOME_CANCELLED: return "cancelled";
+    case MR_PC_OUTCOME_ERROR: return "error";
+    case MR_PC_OUTCOME_TELEMETRY_MISSING: return "telemetry_missing";
+    default: return "none";
+    }
 }
 
 static int pc_finish(struct mr_pc_result *out)
@@ -1829,6 +1860,10 @@ static int pc_finish(struct mr_pc_result *out)
         pc.res.mem_available_delta = -1;
         pc.res.mem_available_peak_delta = -1;
     }
+    pc.res.swap_in_pages = mr_ra_counter_accum_result(&pc.host_swap_in);
+    pc.res.swap_out_pages = mr_ra_counter_accum_result(&pc.host_swap_out);
+    pc.res.refault_anon_pages = mr_ra_counter_accum_result(&pc.host_refault_anon);
+    pc.res.refault_file_pages = mr_ra_counter_accum_result(&pc.host_refault_file);
     pc.res.duration_ms = pc_now_ms() - pc.start_ms;
     if (pc.res.stop[0] == '\0') {
         if (pc.res.batches == 0) pc_set_stop("no_target");
@@ -1865,6 +1900,24 @@ static int pc_finish(struct mr_pc_result *out)
     pc.res.execution_outcome = mr_ra_classify_execution(&facts);
     pc_copy(pc.res.execution_outcome_name, sizeof pc.res.execution_outcome_name,
             mr_ra_exec_outcome_name(pc.res.execution_outcome));
+    int64_t measured = (int64_t)(pc.res.observed_file_bytes +
+                                 pc.res.observed_anon_bytes);
+    if (pc.cancelled)
+        pc.res.outcome = MR_PC_OUTCOME_CANCELLED;
+    else if (stop_error)
+        pc.res.outcome = MR_PC_OUTCOME_ERROR;
+    else if (pc.res.target_met)
+        pc.res.outcome = MR_PC_OUTCOME_TARGET_MET;
+    else if (pc.res.batches == 0)
+        pc.res.outcome = strcmp(pc.res.stop, "telemetry_missing") == 0
+                             ? MR_PC_OUTCOME_TELEMETRY_MISSING
+                             : MR_PC_OUTCOME_REFUSED;
+    else if (measured > 0)
+        pc.res.outcome = MR_PC_OUTCOME_PARTIAL_GAIN;
+    else
+        pc.res.outcome = MR_PC_OUTCOME_NO_MEASURED_GAIN;
+    pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name,
+            pc_legacy_outcome_name_for(pc.res.outcome));
     if (pc.cancelled) {
         pc.res.status = MR_PC_STOPPED;
     } else if (stop_error) {
@@ -1931,6 +1984,8 @@ static void pc_result_init_unknown(struct mr_pc_result *r)
     r->zram_room_physical_bytes = r->zram_room_logical_bytes = -1;
     r->zram_swap_used_before = r->zram_swap_used_after = r->zram_swap_used_delta = -1;
     r->dynamic_budget_bytes = r->candidate_file_bytes = r->candidate_anon_bytes = -1;
+    r->outcome = MR_PC_OUTCOME_NONE;
+    pc_copy(r->outcome_name, sizeof r->outcome_name, "none");
     r->execution_outcome = MR_RA_EXEC_NONE;
     pc_copy(r->execution_outcome_name, sizeof r->execution_outcome_name, "none");
     r->scope_observation_valid = 0;
@@ -1959,7 +2014,10 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
         if (!pc.active || pc.finished) {
             memset(&pc, 0, sizeof pc);
             pc_result_init_unknown(&pc.res);
+            pc_init_host_accumulators();
             pc.res.status = MR_PC_REFUSED;
+            pc.res.outcome = MR_PC_OUTCOME_REFUSED;
+            pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name, "refused");
             pc.res.execution_outcome = MR_RA_EXEC_REFUSED;
             pc_copy(pc.res.execution_outcome_name,
                     sizeof pc.res.execution_outcome_name, "refused");
@@ -1970,6 +2028,7 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
     }
     memset(&pc, 0, sizeof pc);
     pc_result_init_unknown(&pc.res);
+    pc_init_host_accumulators();
     mr_pc_config_default(&pc.cfg);
     if (cfg != NULL) pc.cfg = *cfg;
     if (pc.cfg.mode < MR_PC_QUICK || pc.cfg.mode > MR_PC_DEEP)
@@ -2005,6 +2064,9 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
     struct pc_machine m;
     if (pc_read_machine(&m) != 0) {
         pc_set_stop("telemetry_missing");
+        pc.res.outcome = MR_PC_OUTCOME_TELEMETRY_MISSING;
+        pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name,
+                "telemetry_missing");
         pc.res.execution_outcome = MR_RA_EXEC_TELEMETRY_MISSING;
         pc_copy(pc.res.execution_outcome_name,
                 sizeof pc.res.execution_outcome_name, "telemetry_missing");
@@ -2203,6 +2265,13 @@ const char *mr_pc_stop_name(const struct mr_pc_result *r)
 }
 
 const char *mr_pc_outcome_name(const struct mr_pc_result *r)
+{
+    if (r == NULL) return "none";
+    if (r->outcome_name[0] != '\0') return r->outcome_name;
+    return pc_legacy_outcome_name_for(r->outcome);
+}
+
+const char *mr_pc_execution_outcome_name(const struct mr_pc_result *r)
 {
     if (r == NULL) return "none";
     if (r->execution_outcome_name[0] != '\0')

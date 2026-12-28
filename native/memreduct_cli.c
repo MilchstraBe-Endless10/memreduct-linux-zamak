@@ -306,13 +306,14 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     (void)fchmod(fileno(f), 0600);
     fprintf(f, "{\n");
     fprintf(f, "  \"schema\": 2,\n");
+    fprintf(f, "  \"format\": \"memreduct-cli-last-clean\",\n");
     fprintf(f, "  \"timestamp_unix\": %lld,\n", (long long)time(NULL));
     fprintf(f, "  \"mode\": \"%s\",\n", mode_name);
     fprintf(f, "  \"status\": %d,\n", r->status);
     fprintf(f, "  \"stop\": \"%s\",\n", r->stop);
-    fprintf(f, "  \"execution_outcome\": \"%s\",\n", mr_pc_outcome_name(r));
+    fprintf(f, "  \"execution_outcome_name\": \"%s\",\n", mr_pc_execution_outcome_name(r));
     fprintf(f, "  \"execution_outcome_code\": %d,\n", r->execution_outcome);
-    fprintf(f, "  \"deprecated_fields\": [\"anon_net_estimate_bytes\", \"total_net_estimate_bytes\", \"outcome\"],\n");
+    fprintf(f, "  \"deprecated_fields\": [\"anon_net_estimate_bytes\", \"total_net_estimate_bytes\", \"outcome_name\"],\n");
     fprintf(f, "  \"scope_observation_valid\": %d,\n", r->scope_observation_valid);
     fprintf(f, "  \"scope_file_before_bytes\": %" PRId64 ",\n", r->scope_file_before_bytes);
     fprintf(f, "  \"scope_file_after_bytes\": %" PRId64 ",\n", r->scope_file_after_bytes);
@@ -352,7 +353,7 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     fprintf(f, "  \"causal_attribution_possible\": %d,\n", r->causal_attribution_possible);
     fprintf(f, "  \"zram_device_count\": %d,\n", r->zram_device_count);
     {
-        char zdev[8192];
+        char zdev[32768];
         if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
                                     zdev, sizeof zdev) == 0)
             fprintf(f, "  \"zram_devices\": %s,\n", zdev);
@@ -449,13 +450,13 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
 static void print_result(const struct mr_pc_result *r, int json)
 {
     if (json) {
-        char zdev[8192];
+        char zdev[32768];
         if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
                                     zdev, sizeof zdev) != 0)
             snprintf(zdev, sizeof zdev, "[]");
-        printf("{\"schema\":2,\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
-               ",\"execution_outcome\":\"%s\",\"execution_outcome_code\":%d"
-               ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome\"]"
+        printf("{\"schema\":2,\"format\":\"memreduct-cli-result\",\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
+               ",\"execution_outcome_name\":\"%s\",\"execution_outcome_code\":%d"
+               ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"]"
                ",\"requested_bytes\":%" PRIu64 ",\"accepted_bytes\":%" PRIu64
                ",\"observed_file_bytes\":%" PRIu64 ",\"observed_anon_bytes\":%" PRIu64
                ",\"batches\":%" PRIu64 ",\"scopes_scanned\":%" PRIu64
@@ -499,7 +500,7 @@ static void print_result(const struct mr_pc_result *r, int json)
                ",\"protected_writing_scopes\":%" PRId64
                ",\"protected_unknown_scopes\":%" PRId64
                ",\"batches_rejected\":%" PRId64,
-               r->status, r->stop, r->target_met, mr_pc_outcome_name(r),
+               r->status, r->stop, r->target_met, mr_pc_execution_outcome_name(r),
                r->execution_outcome, r->requested_bytes, r->accepted_bytes,
                r->observed_file_bytes, r->observed_anon_bytes, r->batches,
                r->scopes_scanned, r->scopes_used, r->mem_available_before,
@@ -587,7 +588,7 @@ static void print_result(const struct mr_pc_result *r, int json)
         return;
     }
     printf("status: %d  stop: %s  execution outcome: %s  target_met: %s\n", r->status,
-           r->stop, mr_pc_outcome_name(r), r->target_met ? "yes" : "no");
+           r->stop, mr_pc_execution_outcome_name(r), r->target_met ? "yes" : "no");
     printf("target: %s  target bytes: ", mr_pc_target_kind_name(r->target_kind));
     print_mib((int64_t)r->target_bytes);
     printf("  before/after used: ");
@@ -666,7 +667,7 @@ static void print_result(const struct mr_pc_result *r, int json)
     printf("  scope swapcached before/after: "); print_mib(r->scope_swapcached_before);
     printf(" -> "); print_mib(r->scope_swapcached_after); printf("\n");
     {
-        char ztext[4096];
+        char ztext[32768];
         if (mr_ra_zram_devices_text(r->zram_devices, r->zram_device_count,
                                     ztext, sizeof ztext) != 0)
             snprintf(ztext, sizeof ztext, "none");

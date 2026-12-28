@@ -4282,8 +4282,8 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.host_swap_cached_delta = s.smart_swap_cached_delta
     r.host_psi_before_centi = s.smart_host_psi_before_centi
     r.host_psi_after_centi = s.smart_host_psi_after_centi
-    r.host_pswpin_pages = s.smart_host_swap_in_pages
-    r.host_pswpout_pages = s.smart_host_swap_out_pages
+    r.host_swap_in_pages = s.smart_host_swap_in_pages
+    r.host_swap_out_pages = s.smart_host_swap_out_pages
     r.host_refault_anon_pages = s.smart_host_refault_anon_pages
     r.host_refault_file_pages = s.smart_host_refault_file_pages
     r.host_settled_30s_delta = s.smart_settled30
@@ -4649,11 +4649,16 @@ fn result_mib_or_dash(bytes: i64) -> string:
 fn result_signed(bytes: i64) -> string:
     smart_clean_ui.delta_text(bytes)
 
+fn result_signed_valid(bytes: i64, valid: bool) -> string:
+    smart_clean_ui.delta_text_valid(bytes, valid)
+
 fn result_before_after(before: i64, after: i64, delta: i64) -> string:
-    smart_clean_ui.bytes_text(before) + " -> " + smart_clean_ui.bytes_text(after) + " (" + smart_clean_ui.delta_text(delta) + ")"
+    let valid = before >= 0 and after >= 0
+    smart_clean_ui.bytes_text(before) + " -> " + smart_clean_ui.bytes_text(after) + " (" + smart_clean_ui.delta_text_valid(delta, valid) + ")"
 
 fn result_ba_short(before: i64, after: i64, delta: i64) -> string:
-    smart_clean_ui.bytes_text(before) + "->" + smart_clean_ui.bytes_text(after) + " (" + smart_clean_ui.delta_text(delta) + ")"
+    let valid = before >= 0 and after >= 0
+    smart_clean_ui.bytes_text(before) + "->" + smart_clean_ui.bytes_text(after) + " (" + smart_clean_ui.delta_text_valid(delta, valid) + ")"
 
 fn result_pages(pages: i64) -> string:
     if pages < 0: return "—"
@@ -4861,8 +4866,8 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         p.fill_rect(&ui.rect(x, bar_y, fill_w, bar_h), &bar_fill)
     draw_result_row(p, x, panel.y + 213.0, w, label(s.zh, "Still short of target", "距离目标仍差"), result_target_gap_text(s), fg, secondary)
     p.line(x, panel.y + 230.0, right, panel.y + 230.0, border)
-    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "Scope file pages change", "目标范围文件页变化"), result_signed(s.smart_scope_file_delta), fg, secondary)
-    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Scope anon pages change", "目标范围匿名页变化"), result_signed(s.smart_scope_anon_delta), fg, secondary)
+    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "Scope file pages change", "目标范围文件页变化"), result_signed_valid(s.smart_scope_file_delta, s.smart_scope_file_before >= 0 and s.smart_scope_file_after >= 0), fg, secondary)
+    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Scope anon pages change", "目标范围匿名页变化"), result_signed_valid(s.smart_scope_anon_delta, s.smart_scope_anon_before >= 0 and s.smart_scope_anon_after >= 0), fg, secondary)
     draw_result_row(p, x, panel.y + 275.0, w, label(s.zh, "Batches executed", "执行批次"), result_batches_text(s), fg, secondary)
     let box_y = panel.y + 294.0
     let box_h = 26.0
@@ -4876,12 +4881,15 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
     draw_wrapped_text(p, x + 6.0, box_y + 5.0, stop_text, w - 12.0, fg, 7.5, 2)
     draw_result_buttons(s, p, panel, fg, border, surface, hot)
 
-fn draw_detail_block(p: &ui.Painter, x: f64, y: f64, max_y: f64, text: string, max_width: f64, color: &ui.Color) -> f64:
+fn draw_detail_block_lines(p: &ui.Painter, x: f64, y: f64, max_y: f64, text: string, max_width: f64, color: &ui.Color, max_lines: i64) -> f64:
     if y >= max_y: return y
     let remaining = i64((max_y - y) / 12.0)
     if remaining <= 0: return y
-    let lines = min(2, remaining)
+    let lines = min(max_lines, remaining)
     draw_wrapped_text(p, x, y, text, max_width, color, 7.0, lines)
+
+fn draw_detail_block(p: &ui.Painter, x: f64, y: f64, max_y: f64, text: string, max_width: f64, color: &ui.Color) -> f64:
+    draw_detail_block_lines(p, x, y, max_y, text, max_width, color, 2)
 
 fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     let x = panel.x + 14.0
@@ -4914,7 +4922,7 @@ fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         if ztext == "" or ztext == "none":
             y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM per-device: none reported", "ZRAM 逐设备：无报告"), w, secondary)
         else:
-            y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM per-device: ", "ZRAM 逐设备：") + ztext, w, secondary)
+            y = draw_detail_block_lines(p, x, y, max_y, label(s.zh, "ZRAM per-device: ", "ZRAM 逐设备：") + ztext, w, secondary, 3)
         let causal_text = if s.smart_causal_attribution_possible == 1: label(s.zh, "possible", "可用") else: label(s.zh, "not possible", "不可用")
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Data validity: mask ", "数据有效性：掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · scope ", " · 范围 ") + result_validity(s.smart_scope_observation_valid, s.zh) + label(s.zh, " · host ", " · 整机 ") + result_validity(s.smart_host_observation_valid, s.zh) + label(s.zh, " · Causal attribution: ", " · 因果归属：") + causal_text + label(s.zh, " · file ", " · 文件 ") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
     if smart_adv_entry_visible(s):
@@ -4970,7 +4978,7 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
     let tail2 = label(s.zh, f" · {s.smart_batches} batch(es)", f" · {s.smart_batches} 批")
     let mut obs_tail = ""
     if s.smart_scope_observation_valid == 1:
-        obs_tail = label(s.zh, " · scope file ", " · 范围文件 ") + result_signed(s.smart_scope_file_delta) + label(s.zh, " · scope anon ", " · 范围匿名 ") + result_signed(s.smart_scope_anon_delta)
+        obs_tail = label(s.zh, " · scope file ", " · 范围文件 ") + result_signed_valid(s.smart_scope_file_delta, s.smart_scope_file_before >= 0 and s.smart_scope_file_after >= 0) + label(s.zh, " · scope anon ", " · 范围匿名 ") + result_signed_valid(s.smart_scope_anon_delta, s.smart_scope_anon_before >= 0 and s.smart_scope_anon_after >= 0)
     let counts = label(s.zh, "Requested ", "已请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2 + obs_tail
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 8), smart_fit(s, counts, panel), secondary, size=7.0)
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 9), smart_fit(s, smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh), panel), secondary, size=7.0)
