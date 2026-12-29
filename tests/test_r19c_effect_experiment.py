@@ -1,0 +1,592 @@
+import contextlib
+import hashlib
+import io
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import r19c_effect_experiment as r19c  # noqa: E402
+
+MIB = 1024 * 1024
+
+
+def sample(mono, mem_available=100 * MIB, psi_some=0.1, psi_full=0.0,
+           p95=2.0, p99=3.0, errors=0, refault_file=1000,
+           refault_anon=500, pswpin=100, pswpout=200,
+           scope_file=256 * MIB, scope_inactive=200 * MIB,
+           scope_active=20 * MIB, scope_current=300 * MIB,
+           scope_swap_current=0, scope_refault=50,
+           swap_used=10 * MIB, zram_used=5 * MIB,
+           zram_orig=8 * MIB, zram_compr=4 * MIB):
+    return {
+        "monotonic": mono,
+        "window_start_monotonic": mono - 1.0,
+        "window_end_monotonic": mono,
+        "window_samples": 1,
+        "window_complete": True,
+        "host": {
+            "mem_available": mem_available,
+            "mem_free": 50 * MIB,
+            "cached": 300 * MIB,
+            "anon_pages": 100 * MIB,
+            "psi_some_avg10": psi_some,
+            "psi_full_avg10": psi_full,
+            "psi_some_total": 1000 + mono * 10,
+            "psi_full_total": 500 + mono * 5,
+            "pswpin": pswpin,
+            "pswpout": pswpout,
+            "refault_file": refault_file,
+            "refault_anon": refault_anon,
+            "swap_used": swap_used,
+            "zram_orig": zram_orig,
+            "zram_compr": zram_compr,
+            "zram_used": zram_used,
+        },
+        "scope": {
+            "file": scope_file,
+            "inactive_file": scope_inactive,
+            "active_file": scope_active,
+            "current": scope_current,
+            "swap_current": scope_swap_current,
+            "workingset_refault_file": scope_refault,
+        },
+        "workload": {
+            "requests": 100 + int(mono),
+            "errors": errors,
+            "p50_ms": p95 / 2,
+            "p95_ms": p95,
+            "p99_ms": p99,
+            "max_ms": p99 * 1.2,
+        },
+    }
+
+
+def make_record(block, arm, mem_gain=0, drift=0, psi_some=0.1, p95=2.0,
+                errors=0, valid=True, missing_label=None):
+    if arm == "control":
+        values = {
+            "t0": sample(0.0, mem_available=100 * MIB),
+            "t1": sample(10.0, mem_available=100 * MIB - drift * MIB),
+            "30": sample(40.0, mem_available=100 * MIB - drift * 2 * MIB),
+            "60": sample(70.0, mem_available=100 * MIB - drift * 3 * MIB),
+            "300": sample(310.0, mem_available=100 * MIB - drift * 4 * MIB),
+        }
+    else:
+        values = {
+            "t0": sample(0.0, mem_available=100 * MIB),
+            "t1": sample(10.0, mem_available=(100 + mem_gain) * MIB),
+            "30": sample(40.0, mem_available=(100 + mem_gain - 2) * MIB),
+            "60": sample(70.0, mem_available=(100 + mem_gain - 4) * MIB),
+            "300": sample(310.0, mem_available=(100 + mem_gain - 7) * MIB),
+        }
+        values["t1"]["workload"]["p95_ms"] = p95
+        values["30"]["workload"]["p95_ms"] = p95
+        values["60"]["workload"]["p95_ms"] = p95
+        values["300"]["workload"]["p95_ms"] = p95
+        values["t1"]["workload"]["errors"] = errors
+        values["30"]["workload"]["errors"] = errors
+        values["60"]["workload"]["errors"] = errors
+        values["300"]["workload"]["errors"] = errors
+        for key in ("t1", "30", "60", "300"):
+            values[key]["host"]["psi_some_avg10"] = psi_some
+            values[key]["host"]["psi_full_avg10"] = 0.0
+    if missing_label:
+        values.pop(missing_label, None)
+    return {
+        "block": block,
+        "arm": arm,
+        "valid": valid,
+        "invalid_reasons": [] if valid else ["synthetic_invalid"],
+        "samples": values,
+        "action": {"kind": "none" if arm == "control" else "cli",
+                   "rc": 0,
+                   "result": {"status": 0, "stop": "none",
+                              "accepted_bytes": 10 * MIB,
+                              "observed_file_bytes": 10 * MIB,
+                              "requested_bytes": 12 * MIB,
+                              "batches": 2, "candidate_count": 3,
+                              "candidate_audit": [{"eligible": 1}]}},
+        "workload": {"verify": {"ok": True}},
+    }
+
+
+def make_records(blocks=10, quick_gain=20, smart_gain=24, drift=1,
+                 quick_psi=0.1, quick_p95=2.0, quick_errors=0,
+                 missing=None, invalid=None):
+    records = []
+    for b in range(blocks):
+        records.append(make_record(b, "control", drift=drift))
+        q = make_record(b, "quick", mem_gain=quick_gain + b,
+                        psi_some=quick_psi, p95=quick_p95,
+                        errors=quick_errors)
+        s = make_record(b, "smart", mem_gain=smart_gain + b)
+        if missing == (b, "quick"):
+            q["samples"].pop("300", None)
+        if invalid == (b, "quick"):
+            q["valid"] = False
+            q["invalid_reasons"] = ["synthetic_invalid"]
+        records.extend([q, s])
+    return records
+
+
+class R19CPlanAndPreflightTest(unittest.TestCase):
+    def test_plan_is_randomized_balanced_and_deterministic(self):
+        plan = r19c.make_plan(seed=123, blocks=10)
+        self.assertEqual(plan["blocks"], 10)
+        self.assertEqual(plan["arms"], list(r19c.ARMS))
+        self.assertEqual(len(plan["order"]), 10)
+        for block in plan["order"]:
+            self.assertEqual(sorted(block), sorted(r19c.ARMS))
+        self.assertEqual(plan["order"],
+                         r19c.make_plan(seed=123, blocks=10)["order"])
+        self.assertNotEqual(plan["order"],
+                            r19c.make_plan(seed=124, blocks=10)["order"])
+        self.assertEqual(plan["action"]["no_anon"], True)
+        self.assertEqual(plan["claims"]["sustained_benefit"], False)
+
+    def test_plan_rejects_invalid_arms(self):
+        with self.assertRaises(ValueError):
+            r19c.make_plan(arms=("quick", "smart"))
+        with self.assertRaises(ValueError):
+            r19c.make_plan(arms=("control", "quick", "quick"))
+        with self.assertRaises(ValueError):
+            r19c.make_plan(blocks=0)
+
+    def test_preflight_blocks_without_isolated_vm(self):
+        base = {"reasons": [], "blocked": False}
+        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
+                mock.patch.object(r19c, "detect_virt_vm", return_value=None):
+            pf = r19c.preflight()
+        self.assertTrue(pf["read_only"])
+        self.assertTrue(pf["blocked"])
+        self.assertIn("not_isolated_vm", pf["reasons"])
+        self.assertFalse(pf["isolation"]["inside_isolated_vm"])
+
+    def test_preflight_allows_detected_vm_when_vm_checks_pass(self):
+        base = {"reasons": ["no_qemu_kvm"], "blocked": True}
+        mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": 6 * 1024 * MIB}
+        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
+                mock.patch.object(r19c, "detect_virt_vm", return_value="kvm"), \
+                mock.patch.object(r19c.r14, "read_meminfo", return_value=mem), \
+                mock.patch.object(r19c.r14, "disk_free_bytes",
+                                  return_value=20 * 1024 * MIB), \
+                mock.patch.object(r19c.r14, "read_psi",
+                                  return_value={"some_avg10": 0.0}), \
+                mock.patch.object(r19c, "cgroup_v2_available",
+                                  return_value=True), \
+                mock.patch.object(r19c.shutil, "which",
+                                  return_value="/usr/bin/tool"):
+            pf = r19c.preflight()
+        self.assertFalse(pf["blocked"], pf["reasons"])
+        self.assertEqual(pf["reasons"], [])
+        self.assertTrue(pf["isolation"]["inside_isolated_vm"])
+
+    def test_preflight_blocks_vm_with_missing_cgroup_or_memory(self):
+        base = {"reasons": [], "blocked": False}
+        mem = {"MemTotal": 1 * 1024 * MIB, "MemAvailable": 512 * MIB}
+        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
+                mock.patch.object(r19c, "detect_virt_vm", return_value="kvm"), \
+                mock.patch.object(r19c.r14, "read_meminfo", return_value=mem), \
+                mock.patch.object(r19c.r14, "disk_free_bytes",
+                                  return_value=1 * 1024 * MIB), \
+                mock.patch.object(r19c.r14, "read_psi",
+                                  return_value={"some_avg10": 20.0}), \
+                mock.patch.object(r19c, "cgroup_v2_available",
+                                  return_value=False), \
+                mock.patch.object(r19c.shutil, "which", return_value=None):
+            pf = r19c.preflight()
+        self.assertTrue(pf["blocked"])
+        for reason in ("no_cgroup_v2", "vm_mem_total_below_2gib",
+                       "vm_mem_available_below_1gib",
+                       "vm_disk_free_below_2gib", "vm_psi_high",
+                       "no_systemd_run", "no_systemctl"):
+            self.assertIn(reason, pf["reasons"])
+
+    def test_dry_run_is_read_only(self):
+        base = {"reasons": ["no_qemu_kvm"], "blocked": True}
+        buf = io.StringIO()
+        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
+                mock.patch.object(r19c, "detect_virt_vm", return_value=None), \
+                contextlib.redirect_stdout(buf):
+            rc = r19c.main(["--dry-run", "--blocks", "3"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["read_only"])
+        self.assertFalse(payload["would_run"])
+        self.assertEqual(payload["plan"]["blocks"], 3)
+        self.assertTrue(payload["preflight"]["blocked"])
+
+
+class R19CGuardTest(unittest.TestCase):
+    def test_run_requires_owner_approval_before_anything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = r19c.main(["--run", "--inside-isolated-vm",
+                                "--out", out, "--workroot", tmp])
+            self.assertEqual(rc, 2)
+            self.assertIn("--owner-approved", err.getvalue())
+            self.assertFalse(os.path.exists(out))
+
+    def test_run_requires_isolated_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = r19c.main(["--run", "--owner-approved",
+                                "--out", os.path.join(tmp, "out"),
+                                "--workroot", tmp])
+            self.assertEqual(rc, 2)
+            self.assertIn("--inside-isolated-vm", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(tmp, "out")))
+
+    def test_run_requires_ten_blocks_and_traceability(self):
+        pf = {"blocked": False, "reasons": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            with mock.patch.object(r19c, "preflight", return_value=pf):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = r19c.main(["--run", "--owner-approved",
+                                    "--inside-isolated-vm", "--blocks", "9",
+                                    "--out", out, "--workroot", tmp,
+                                    "--commit", "abc", "--image", "img"])
+                self.assertEqual(rc, 2)
+                self.assertIn("10 paired blocks", err.getvalue())
+                self.assertFalse(os.path.exists(out))
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = r19c.main(["--run", "--owner-approved",
+                                    "--inside-isolated-vm", "--out", out,
+                                    "--workroot", tmp])
+                self.assertEqual(rc, 2)
+                self.assertIn("--commit", err.getvalue())
+                self.assertFalse(os.path.exists(out))
+
+    def test_run_refuses_blocked_preflight(self):
+        pf = {"blocked": True, "reasons": ["not_isolated_vm"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            err = io.StringIO()
+            with mock.patch.object(r19c, "preflight", return_value=pf), \
+                    contextlib.redirect_stderr(err):
+                rc = r19c.main(["--run", "--owner-approved",
+                                "--inside-isolated-vm",
+                                "--out", out, "--workroot", tmp])
+            self.assertEqual(rc, 2)
+            self.assertIn("isolated_environment_blocked", err.getvalue())
+            self.assertFalse(os.path.exists(out))
+
+
+class R19CAnalysisTest(unittest.TestCase):
+    def test_empty_records_is_not_run(self):
+        out = r19c.analyze([])
+        self.assertEqual(out["verdict"], "NOT_RUN")
+        self.assertIn("no_records", out["reasons"])
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
+    def test_complete_benefit_with_safety_passes(self):
+        records = make_records()
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "PASS", out["reasons"])
+        self.assertEqual(out["n_blocks"], 10)
+        self.assertTrue(out["complete"])
+        self.assertEqual(out["complete_blocks"], 10)
+        for arm in ("quick", "smart"):
+            verdict = out["arm_verdicts"][arm]
+            self.assertEqual(verdict["verdict"], "PASS")
+            self.assertTrue(verdict["benefit_supported_at_t1"])
+            self.assertEqual(verdict["sustained_through"], "300")
+            t1 = verdict["t1_mem_available_adjusted"]
+            self.assertEqual(t1["n"], 10)
+            self.assertIsNotNone(t1["mean"])
+            self.assertIsNotNone(t1["ci95_low"])
+            self.assertGreater(t1["ci95_low"], 0)
+        self.assertTrue(out["claims"]["net_benefit_claimed"])
+        self.assertFalse(out["claims"]["sustained_benefit_claimed"])
+        self.assertEqual(out["per_block"][0]["block"], 0)
+        self.assertEqual(out["action_summary"]["quick"][0]["accepted_bytes"],
+                         10 * MIB)
+
+    def test_incomplete_blocks_are_inconclusive(self):
+        out = r19c.analyze(make_records(blocks=9))
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertFalse(out["complete"])
+        self.assertTrue(any("incomplete_blocks" in r for r in out["reasons"]))
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
+    def test_missing_sample_keeps_invalid_record_and_is_inconclusive(self):
+        records = make_records(missing=(0, "quick"))
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertFalse(out["complete"])
+        self.assertTrue(out["invalid_samples"])
+        self.assertEqual(out["invalid_samples"][0]["block"], 0)
+        self.assertIn("missing_arm_sample_300",
+                      out["invalid_samples"][0]["invalid_reasons"])
+
+    def test_invalid_arm_is_retained_and_inconclusive(self):
+        records = make_records(invalid=(0, "quick"))
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertTrue(out["invalid_samples"])
+        self.assertIn("synthetic_invalid",
+                      out["invalid_samples"][0]["invalid_reasons"])
+
+    def test_safety_gate_violation_fails(self):
+        records = make_records(quick_psi=20.0)
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertIn("safety_gate_violation", out["reasons"])
+        self.assertEqual(out["arm_verdicts"]["quick"]["verdict"], "FAIL")
+        self.assertTrue(out["arm_verdicts"]["quick"]["safety_violations"])
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
+    def test_latency_and_error_gates_fail(self):
+        records = make_records(quick_p95=20.0)
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertTrue(any("workload_p95" in v
+                            for v in out["arm_verdicts"]["quick"]["safety_violations"]))
+        records = make_records(quick_errors=1)
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertTrue(any("workload_errors" in v
+                            for v in out["arm_verdicts"]["quick"]["safety_violations"]))
+
+    def test_recorded_safety_stop_is_fail_even_if_samples_incomplete(self):
+        records = make_records()
+        for rec in records:
+            if rec["arm"] == "quick" and rec["block"] == 0:
+                rec["safety_stop"] = {"at": "30",
+                                      "reasons": ["psi_some_avg10=20"]}
+                rec["valid"] = False
+                rec["invalid_reasons"] = ["safety_stop_30"]
+                rec["samples"].pop("60", None)
+                rec["samples"].pop("300", None)
+                break
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertIn("safety_gate_violation", out["reasons"])
+        self.assertEqual(out["arm_verdicts"]["quick"]["verdict"], "FAIL")
+
+    def test_benefit_indistinguishable_from_drift_is_inconclusive(self):
+        records = make_records(quick_gain=0, smart_gain=0)
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertIn("benefit_not_distinguishable_from_drift", out["reasons"])
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
+    def test_one_supported_arm_is_partial_inconclusive(self):
+        records = make_records(quick_gain=20, smart_gain=0)
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertIn("partial_arm_support", out["reasons"])
+
+    def test_missing_metric_is_inconclusive(self):
+        records = make_records()
+        for rec in records:
+            if rec["arm"] == "quick":
+                rec["samples"]["t1"]["workload"].pop("p95_ms", None)
+                break
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertFalse(out["complete"])
+
+    def test_control_safety_stop_forces_fail(self):
+        records = make_records()
+        ctrl = next(r for r in records
+                    if r["arm"] == "control" and r["block"] == 0)
+        ctrl["safety_stop"] = {"source": "host", "at": "during_30",
+                               "reasons": ["psi_some_avg10=12"]}
+        ctrl["valid"] = False
+        ctrl["invalid_reasons"] = ["safety_stop_during_30"]
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertIn("safety_gate_violation", out["reasons"])
+        self.assertTrue(out["safety_fail"])
+        self.assertTrue(out["global_safety_stops"])
+        self.assertEqual(out["global_safety_stops"][0]["arm"], "control")
+
+    def test_cli_classification_separates_fatal_refused_and_no_action(self):
+        ok = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "none", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 50})
+        self.assertTrue(ok["valid"])
+        self.assertFalse(ok["fatal"])
+        self.assertFalse(ok["no_action"])
+        fatal = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "refault", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 50})
+        self.assertFalse(fatal["valid"])
+        self.assertTrue(fatal["fatal"])
+        self.assertIn("cli_safety_stop:refault", fatal["reasons"])
+        error = r19c.classify_cli_result(0, {
+            "status": 4, "stop": "error", "batches": 0})
+        self.assertTrue(error["fatal"])
+        stopped = r19c.classify_cli_result(0, {
+            "status": 2, "stop": "cancelled", "batches": 0})
+        self.assertTrue(stopped["fatal"])
+        self.assertFalse(stopped["valid"])
+        crashed = r19c.classify_cli_result(1, None)
+        self.assertTrue(crashed["fatal"])
+        busy = r19c.classify_cli_result(1, {
+            "status": 3, "stop": "busy", "batches": 0,
+            "requested_bytes": 0, "accepted_bytes": 0})
+        self.assertFalse(busy["fatal"])
+        self.assertTrue(busy["no_action"])
+        self.assertFalse(busy["valid"])
+        rc_error = r19c.classify_cli_result(1, {
+            "status": 0, "stop": "none", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 50})
+        self.assertTrue(rc_error["fatal"])
+        refused = r19c.classify_cli_result(0, {
+            "status": 3, "stop": "refused", "batches": 0})
+        self.assertFalse(refused["fatal"])
+        self.assertTrue(refused["no_action"])
+        noop = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "no_target", "batches": 0,
+            "requested_bytes": 0, "accepted_bytes": 0})
+        self.assertTrue(noop["no_action"])
+        self.assertFalse(noop["fatal"])
+        zero_acc = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "none", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 0})
+        self.assertTrue(zero_acc["no_action"])
+        self.assertFalse(zero_acc["fatal"])
+
+    def test_runtime_gate_detects_refault_swap_latency_and_errors(self):
+        cfg = r19c.merge_cfg()
+        base = {
+            "monotonic": 0.0,
+            "host": {"refault_file": 0, "refault_anon": 0,
+                     "pswpin": 0, "pswpout": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        probe = {
+            "monotonic": 10.0,
+            "host": {"refault_file": 1000, "refault_anon": 1000,
+                     "pswpin": 30000, "pswpout": 30000},
+            "workload": {"p95_ms": 20.0, "errors": 1},
+        }
+        reasons = r19c._runtime_gate(probe, base, base, cfg)
+        joined = " ".join(reasons)
+        self.assertIn("refault_file_rate", joined)
+        self.assertIn("refault_anon_rate", joined)
+        self.assertIn("pswpin_rate", joined)
+        self.assertIn("pswpout_rate", joined)
+        self.assertIn("workload_p95_increase_ms", joined)
+        self.assertIn("workload_errors_increase", joined)
+        control_reasons = r19c._runtime_gate(
+            probe, base, base, cfg, include_host_io=False)
+        control_joined = " ".join(control_reasons)
+        self.assertNotIn("refault_file_rate", control_joined)
+        self.assertNotIn("pswpin_rate", control_joined)
+        self.assertIn("workload_p95_increase_ms", control_joined)
+
+    def test_window_latency_filters_old_samples_and_requires_freshness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "latency.jsonl")
+            with open(path, "w", encoding="ascii") as f:
+                for t, ms, ok in ((0.0, 1.0, True), (1.0, 2.0, True),
+                                  (2.0, 4.0, True), (4.0, None, False),
+                                  (5.0, 6.0, True)):
+                    f.write(json.dumps({"t": t, "ms": ms, "ok": ok}) + "\n")
+            got = r19c._read_window_latency(path, 1.5, 5.5)
+            self.assertEqual(got["n"], 3)
+            self.assertEqual(got["ok"], 2)
+            self.assertEqual(got["errors"], 1)
+            self.assertAlmostEqual(got["p95_ms"], 5.9, places=6)
+            self.assertEqual(got["last_monotonic"], 5.0)
+            empty = r19c._read_window_latency(path, 6.0, 7.0)
+            self.assertEqual(empty["n"], 0)
+            self.assertIsNone(empty["p95_ms"])
+
+    def test_neutral_path_check_rejects_protected_tokens(self):
+        self.assertTrue(r19c._has_protected_token(
+            "/tmp/memreduct-linux-zamak/scripts/r19c_workload.py"))
+        self.assertTrue(r19c._has_protected_token("/home/u/.capy/work/x"))
+        self.assertFalse(r19c._has_protected_token("/tmp/r19c-arm-abc/probe.py"))
+        staged = r19c._neutral_workload_root()
+        try:
+            self.assertFalse(r19c._has_protected_token(staged))
+        finally:
+            import shutil
+            shutil.rmtree(staged, ignore_errors=True)
+
+    def test_analyze_cli_reads_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "records.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"records": make_records()}, f)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = r19c.main(["--analyze", path])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["verdict"], "PASS")
+
+    def test_write_outputs_and_manifest(self):
+        records = make_records()
+        analysis = r19c.analyze(records)
+        plan = r19c.make_plan(blocks=10)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = r19c.write_outputs(tmp, plan, records, analysis,
+                                       {"kernel": "test"})
+            self.assertEqual(set(files), {
+                "plan.json", "records.json", "analysis.json", "samples.csv"})
+            manifest = pathlib.Path(tmp, "manifest.sha256").read_text().splitlines()
+            self.assertEqual(len(manifest), 4)
+            for line in manifest:
+                digest, name = line.split("  ", 1)
+                h = hashlib.sha256(pathlib.Path(tmp, name).read_bytes()).hexdigest()
+                self.assertEqual(digest, h)
+            header = pathlib.Path(tmp, "samples.csv").read_text().splitlines()[0]
+            self.assertEqual(header, "block,arm,label,metric,value")
+
+
+class R19CWorkloadTest(unittest.TestCase):
+    def test_small_workload_writes_ready_progress_and_final_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ready = os.path.join(tmp, "ready.json")
+            progress = os.path.join(tmp, "progress.json")
+            out = os.path.join(tmp, "workload.json")
+            samples = os.path.join(tmp, "latency.jsonl")
+            r = subprocess.run([
+                sys.executable, str(ROOT / "scripts" / "r19c_workload.py"),
+                "--workdir", os.path.join(tmp, "work"),
+                "--ready-file", ready, "--progress-file", progress,
+                "--out", out, "--samples-file", samples,
+                "--cold-mib", "1", "--hot-mib", "1",
+                "--anon-mib", "1", "--duration", "0.3", "--probe-bytes", "4096",
+                "--request-interval-ms", "1", "--progress-interval-s", "0.1",
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.exists(ready))
+            self.assertTrue(os.path.exists(progress))
+            self.assertTrue(os.path.exists(out))
+            self.assertTrue(os.path.exists(samples))
+            final = json.loads(pathlib.Path(out).read_text())
+            self.assertEqual(final["errors"], 0)
+            self.assertTrue(final["verify"]["ok"])
+            self.assertGreater(final["completed_requests"], 0)
+            self.assertIsNotNone(final["latency"]["p95_ms"])
+            self.assertEqual(final["fixture"]["cold_mib"], 1)
+            self.assertEqual(final["samples_file"], samples)
+            lines = pathlib.Path(samples).read_text().splitlines()
+            self.assertGreater(len(lines), 0)
+            first = json.loads(lines[0])
+            self.assertIn("t", first)
+            self.assertIn("ms", first)
+            self.assertIn("ok", first)
+
+
+if __name__ == "__main__":
+    unittest.main()
