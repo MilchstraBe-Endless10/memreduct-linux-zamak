@@ -184,6 +184,7 @@ struct pc_state {
     int64_t host_refault_anon_before;
     int64_t host_refault_file_before;
     int host_counter_begin_valid;
+    uint64_t batches_accepted;
 };
 
 static struct pc_state pc;
@@ -1210,13 +1211,13 @@ static int pc_execute_action(const struct mr_pc_action *a)
         if (rc == 0 && er.batches_attempted > 0) {
             action_ok = 1;
             requested = (int64_t)er.requested_bytes;
-            /* Execution acceptance is whether the kernel accepted the write,
-             * not whether memory.current happened to fall by the same amount:
-             * concurrent allocations can mask or shrink that observation.
-             * Measured scope change stays in observed_file below. */
-            accepted = er.batches_accepted > 0
-                           ? (int64_t)er.requested_bytes : 0;
+            /* accepted_bytes is the backend's capped measured reduction.
+             * Execution acceptance is tracked separately from accepted batch
+             * counts, so concurrent allocations cannot turn a successful write
+             * into not_accepted or partial. */
+            accepted = (int64_t)er.accepted_bytes;
             partial_observed = (int64_t)er.observed_on_reject_bytes;
+            pc.batches_accepted += er.batches_accepted;
             pc.res.batches_rejected += er.batches_rejected;
             if (er.scope_file_before >= 0 && er.scope_file_after >= 0 &&
                 er.scope_file_before > er.scope_file_after)
@@ -1301,6 +1302,7 @@ static int pc_execute_action(const struct mr_pc_action *a)
             action_ok = 1;
             requested = (int64_t)ar.requested_bytes;
             accepted = (int64_t)ar.accepted_bytes;
+            pc.batches_accepted += ar.batches_accepted;
             pc.res.batches_rejected += ar.batches_rejected;
             if (ar.scope_anon_drop_bytes > 0)
                 observed_anon = ar.scope_anon_drop_bytes;
@@ -1420,7 +1422,7 @@ static int pc_execute_action(const struct mr_pc_action *a)
                 pc_set_stop("refault");
                 pc.phase_done = 1;
             }
-            if (swap_out_d > (requested / mr_pc_page_size()) * 2 + 1000) {
+            if (swap_out_d > (accepted / mr_pc_page_size()) * 2 + 1000) {
                 pc.anon_blocked = 1;
                 pc_copy(pc.anon_block_reason, sizeof pc.anon_block_reason,
                         "swap_io");
@@ -1906,6 +1908,7 @@ static int pc_finish_v2(struct mr_pc_result_v2 *out)
     facts.requested_bytes = pc.res.requested_bytes;
     facts.accepted_bytes = pc.res.accepted_bytes;
     facts.batches = pc.res.batches;
+    facts.batches_accepted = pc.batches_accepted;
     facts.batches_rejected = pc.res.batches_rejected > 0
                                  ? (uint64_t)pc.res.batches_rejected : 0;
     facts.partial_observed_bytes = pc.res.partial_observed_bytes;

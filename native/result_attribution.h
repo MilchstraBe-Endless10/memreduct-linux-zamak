@@ -45,6 +45,7 @@ struct mr_ra_exec_facts {
     uint64_t requested_bytes;
     uint64_t accepted_bytes;
     uint64_t batches;
+    uint64_t batches_accepted;
     uint64_t batches_rejected;
     uint64_t partial_observed_bytes;
 };
@@ -66,8 +67,10 @@ static inline const char *mr_ra_exec_outcome_name(int outcome)
 
 /* Execution outcome only.  Scope and host deltas are deliberately absent:
  * they cannot turn a round into a "net gain" or "partial gain" execution
- * result.  A partial request is an execution fact (accepted < requested,
- * rejected batches, or partial observation on a rejected batch). */
+ * result.  accepted_bytes is the backend's measured reduction (which can be
+ * masked by concurrent allocations), so execution acceptance is decided from
+ * batch-level facts: accepted batches, rejected batches, and partial
+ * observation on a rejected batch. */
 static inline int mr_ra_classify_execution(const struct mr_ra_exec_facts *f)
 {
     if (f == NULL) return MR_RA_EXEC_NONE;
@@ -79,8 +82,8 @@ static inline int mr_ra_classify_execution(const struct mr_ra_exec_facts *f)
      * requested bytes for a rejected write.  Only zero attempted batches mean
      * no request was sent. */
     if (f->batches == 0) return MR_RA_EXEC_NO_REQUEST;
-    if (f->accepted_bytes == 0) return MR_RA_EXEC_NOT_ACCEPTED;
-    if (f->accepted_bytes < f->requested_bytes ||
+    if (f->batches_accepted == 0) return MR_RA_EXEC_NOT_ACCEPTED;
+    if (f->batches_accepted < f->batches ||
         f->batches_rejected > 0 || f->partial_observed_bytes > 0)
         return MR_RA_EXEC_PARTIAL;
     return MR_RA_EXEC_ACCEPTED;

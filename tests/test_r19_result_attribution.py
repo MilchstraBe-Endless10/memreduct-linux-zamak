@@ -62,17 +62,29 @@ int main(void)
     f.requested_bytes = 100;
     f.accepted_bytes = 100;
     f.batches = 1;
+    f.batches_accepted = 1;
     printf("exec_accepted=%d\n", mr_ra_classify_execution(&f));
     f.accepted_bytes = 0;
-    printf("exec_not_accepted=%d\n", mr_ra_classify_execution(&f));
+    printf("exec_accepted_zero_observed=%d\n", mr_ra_classify_execution(&f));
     f.accepted_bytes = 50;
-    printf("exec_partial=%d\n", mr_ra_classify_execution(&f));
+    printf("exec_accepted_partial_observed=%d\n", mr_ra_classify_execution(&f));
     f.accepted_bytes = 100;
+    f.batches = 2;
+    f.batches_accepted = 1;
+    printf("exec_partial=%d\n", mr_ra_classify_execution(&f));
+    f.batches = 1;
     f.batches_rejected = 1;
     printf("exec_partial_rejected=%d\n", mr_ra_classify_execution(&f));
     f.batches_rejected = 0;
     f.partial_observed_bytes = 1;
     printf("exec_partial_observed=%d\n", mr_ra_classify_execution(&f));
+    memset(&f, 0, sizeof f);
+    f.requested_bytes = 100;
+    f.accepted_bytes = 0;
+    f.batches = 1;
+    f.batches_accepted = 0;
+    f.batches_rejected = 1;
+    printf("exec_not_accepted=%d\n", mr_ra_classify_execution(&f));
     memset(&f, 0, sizeof f);
     f.refused = 1;
     printf("exec_refused=%d\n", mr_ra_classify_execution(&f));
@@ -89,6 +101,7 @@ int main(void)
     printf("exec_no_request=%d\n", mr_ra_classify_execution(&f));
     memset(&f, 0, sizeof f);
     f.batches = 1;
+    f.batches_accepted = 0;
     f.batches_rejected = 1;
     printf("exec_rejected_zero_requested=%d\n", mr_ra_classify_execution(&f));
     printf("exec_name_accepted=%s\n", mr_ra_exec_outcome_name(MR_RA_EXEC_ACCEPTED));
@@ -608,6 +621,8 @@ class R19ResultAttributionTest(unittest.TestCase):
     def test_execution_outcome_is_execution_only(self):
         v = self.values
         self.assertEqual(v["exec_accepted"], "8")
+        self.assertEqual(v["exec_accepted_zero_observed"], "8")
+        self.assertEqual(v["exec_accepted_partial_observed"], "8")
         self.assertEqual(v["exec_not_accepted"], "6")
         self.assertEqual(v["exec_partial"], "7")
         self.assertEqual(v["exec_partial_rejected"], "7")
@@ -633,13 +648,16 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertNotIn("mem_available", classifier)
         self.assertNotIn("swap_cached", classifier)
         self.assertNotIn("zram", classifier)
-        # Product wiring feeds execution facts, including EAGAIN partial
-        # observation and accepted=0, without scope/host deltas.
+        # Product wiring keeps accepted_bytes as the backend's measured
+        # reduction and feeds batch-level acceptance facts to the classifier.
         self.assertIn("partial_observed = (int64_t)er.observed_on_reject_bytes;", PRODUCT_C)
-        self.assertIn("accepted = er.batches_accepted > 0", PRODUCT_C)
-        self.assertIn("? (int64_t)er.requested_bytes : 0;", PRODUCT_C)
-        self.assertNotIn("accepted = (int64_t)er.accepted_bytes;", PRODUCT_C)
+        self.assertIn("accepted = (int64_t)er.accepted_bytes;", PRODUCT_C)
+        self.assertIn("pc.batches_accepted += er.batches_accepted;", PRODUCT_C)
+        self.assertIn("pc.batches_accepted += ar.batches_accepted;", PRODUCT_C)
         self.assertIn("if (f->batches == 0) return MR_RA_EXEC_NO_REQUEST;", RESULT_H)
+        self.assertIn("if (f->batches_accepted == 0) return MR_RA_EXEC_NOT_ACCEPTED;", RESULT_H)
+        self.assertIn("facts.batches_accepted = pc.batches_accepted;", PRODUCT_C)
+        self.assertIn("if (swap_out_d > (accepted / mr_pc_page_size()) * 2 + 1000) {", PRODUCT_C)
         self.assertIn("facts.partial_observed_bytes = pc.res.partial_observed_bytes;", PRODUCT_C)
         self.assertIn("facts.cancelled = pc.cancelled;", PRODUCT_C)
         self.assertIn("facts.error = stop_error;", PRODUCT_C)

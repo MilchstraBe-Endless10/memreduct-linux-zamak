@@ -195,9 +195,9 @@ class R19ExecutionAccountingTest(unittest.TestCase):
         self.assertEqual(v["rc"], "0", v)
         self.assertEqual(v["batches"], "1", v)
         self.assertEqual(v["requested"], str(32 * MIB), v)
-        self.assertEqual(v["accepted"], str(32 * MIB),
-                         "successful write bytes must be the execution accepted "
-                         "bytes, independent of observed scope reduction")
+        self.assertEqual(v["accepted"], str(reduce_bytes),
+                         "accepted_bytes remains the backend's measured "
+                         "reduction, not an overstatement of the request")
         self.assertEqual(v["observed_file"], str(reduce_bytes), v)
         self.assertEqual(v["batches_rejected"], "0", v)
         self.assertEqual(v["execution_outcome"], "8", v)
