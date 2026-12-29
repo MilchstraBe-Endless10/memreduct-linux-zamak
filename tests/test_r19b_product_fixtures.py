@@ -12,6 +12,8 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -346,7 +348,7 @@ class R19BProductFixturesTest(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def make_session(self, scopes):
+    def make_session(self, scopes, fifo_stat=None):
         base = pathlib.Path(tempfile.mkdtemp(prefix="session-",
                                              dir=self._tmp.name))
         session = base / "session"
@@ -369,7 +371,10 @@ class R19BProductFixturesTest(unittest.TestCase):
             }
             values.update(fields)
             stat_lines = [f"{k} {v}\n" for k, v in values.items() if v is not None]
-            (scope / "memory.stat").write_text("".join(stat_lines))
+            if fifo_stat and name == fifo_stat["scope"]:
+                os.mkfifo(scope / "memory.stat")
+            else:
+                (scope / "memory.stat").write_text("".join(stat_lines))
             (scope / "memory.current").write_text(str(256 * MIB) + "\n")
             (scope / "memory.swap.current").write_text("0\n")
             reclaim = scope / "memory.reclaim"
@@ -385,8 +390,36 @@ class R19BProductFixturesTest(unittest.TestCase):
         env.pop("MEMREDUCT_PROTECT_APPS", None)
         return env
 
-    def run_mode(self, scopes, mode, mutate=None):
-        env = self.make_session(scopes)
+    def run_mode(self, scopes, mode, mutate=None, fifo_stat=None):
+        env = self.make_session(scopes, fifo_stat=fifo_stat)
+        writer = None
+        stop_writer = threading.Event()
+        if fifo_stat:
+            fifo_path = (pathlib.Path(env["FAKE_SESSION_ROOT"]) / "app.slice"
+                         / fifo_stat["scope"] / "memory.stat")
+
+            def write_fifo():
+                time.sleep(fifo_stat.get("delay_s", 0.12))
+                for content in (fifo_stat["first"], fifo_stat["second"]):
+                    with open(fifo_path, "w", encoding="ascii") as f:
+                        f.write(content)
+                payload = fifo_stat["second"].encode("ascii")
+                while not stop_writer.is_set():
+                    try:
+                        fd = os.open(fifo_path,
+                                     os.O_WRONLY | os.O_NONBLOCK)
+                    except OSError:
+                        time.sleep(0.01)
+                        continue
+                    try:
+                        os.write(fd, payload)
+                    except OSError:
+                        pass
+                    finally:
+                        os.close(fd)
+
+            writer = threading.Thread(target=write_fifo, daemon=True)
+            writer.start()
         if mutate:
             env.update({
                 "MUTATE_KIND": mutate["kind"],
@@ -397,8 +430,13 @@ class R19BProductFixturesTest(unittest.TestCase):
                 env["MUTATE_DELTA"] = str(mutate["delta"])
             if "value" in mutate:
                 env["MUTATE_VALUE"] = str(mutate["value"])
-        ran = subprocess.run([str(self._bin), mode], env=env,
-                             capture_output=True, text=True, timeout=60)
+        try:
+            ran = subprocess.run([str(self._bin), mode], env=env,
+                                 capture_output=True, text=True, timeout=60)
+        finally:
+            if writer is not None:
+                stop_writer.set()
+                writer.join(timeout=2)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         values = {}
         for line in ran.stdout.splitlines():
@@ -530,6 +568,36 @@ class R19BProductFixturesTest(unittest.TestCase):
         self.assertEqual(candidate["refault_after_pages"], -1)
         self.assertEqual(candidate["refault_delta_pages"], -1)
         self.assertGreaterEqual(candidate["refault_window_ms"], 250)
+
+    def test_per_scope_refault_window_uses_actual_scope_interval(self):
+        slow = "app-slow-window.App-2.scope"
+        fast = "app-fast-window.App-1.scope"
+        first = (
+            "anon 0\nfile 134217728\ninactive_file 134217728\n"
+            "active_file 0\nfile_dirty 0\nfile_writeback 0\n"
+            "inactive_anon 0\nactive_anon 0\n"
+            "workingset_refault_file 1000\nworkingset_refault_anon 0\n"
+        )
+        second = first.replace("workingset_refault_file 1000",
+                               "workingset_refault_file 2000")
+        v = self.run_mode({
+            fast: {"workingset_refault_file": 0},
+            slow: {},
+        }, "run", fifo_stat={
+            "scope": slow, "first": first, "second": second, "delay_s": 0.12,
+        })
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["scopes_scanned"], "2", v)
+        candidates = {c["scope"]: c for c in json.loads(v["candidate_json"])}
+        slow_c = candidates[slow]
+        self.assertEqual(slow_c["refault_before_pages"], 1000)
+        self.assertEqual(slow_c["refault_after_pages"], 2000)
+        self.assertEqual(slow_c["refault_delta_pages"], 1000)
+        self.assertGreaterEqual(slow_c["refault_window_ms"], 250, slow_c)
+        self.assertLess(slow_c["refault_window_ms"], 340, slow_c)
+        self.assertGreaterEqual(slow_c["refault_ratio_centi"], 1000, slow_c)
+        self.assertEqual(slow_c["reason"], "refault_high", slow_c)
+        self.assertEqual(slow_c["eligible"], 0, slow_c)
 
     def test_missing_active_file_is_telemetry_missing(self):
         scope = "app-no-active.App-1.scope"
