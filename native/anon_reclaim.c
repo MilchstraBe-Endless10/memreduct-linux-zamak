@@ -1083,6 +1083,7 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         if (cfg->refault_limit_bytes > 0) {
             if (sa.refault_anon_pages < 0 || sb.refault_anon_pages < 0 ||
                 sa.refault_anon_pages < sb.refault_anon_pages) {
+                refault_anon_chain_ok = 0;
                 stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
                 break;
             }
