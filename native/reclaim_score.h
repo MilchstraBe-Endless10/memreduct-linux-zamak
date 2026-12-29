@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * R19-B file-first reclaim scoring and batch guards.
+ * R19-B file-first reclaim scoring and batch guards; R20 anonymous
+ * candidate scoring.
  *
  * Header-only so the product engine and standalone fixture harnesses share
  * the exact same conservative rules.  Nothing here reads /proc, /sys or a
  * cgroup; every input is a measured value handed in by the caller.  Refault
  * risk uses only a bounded recent counter delta (pages) over its measured
- * window, never the lifetime workingset_refault_file counter.  Unknown
+ * window, never the lifetime workingset_refault_file/anon counters.
+ * SwapCached is observation-only and never a score input.  Unknown
  * measurements stay negative and are never treated as zero.
  */
 #ifndef MEMREDUCT_RECLAIM_SCORE_H
@@ -263,6 +265,128 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
     out->eligible = 1;
     out->score = score;
     out->reason = MR_RS_OK;
+    return 1;
+}
+
+enum mr_rs_anon_reason {
+    MR_RS_ANON_OK = 0,
+    MR_RS_ANON_NO_ANON = 1,
+    MR_RS_ANON_ACTIVE_DOMINATED = 2,
+    MR_RS_ANON_REFAULT_HIGH = 3,
+    MR_RS_ANON_LOCAL_PSI_HIGH = 4,
+    MR_RS_ANON_TELEMETRY_MISSING = 5,
+    MR_RS_ANON_REFAULT_UNKNOWN = 6,
+    MR_RS_ANON_LOW_SCORE = 7
+};
+
+struct mr_rs_anon_config {
+    int64_t min_inactive_anon_bytes;
+    int64_t refault_ratio_centi;
+    int64_t psi_skip_centi;
+    int64_t psi_penalty_centi;
+};
+
+struct mr_rs_anon_input {
+    int64_t inactive_anon;
+    int64_t active_anon;
+    int64_t anon_bytes;
+    int64_t refault_delta_pages;
+    int64_t refault_window_ms;
+    int64_t page_size;
+    int64_t local_psi;
+};
+
+struct mr_rs_anon_score {
+    int eligible;
+    int64_t score;
+    int reason;
+};
+
+static inline void mr_rs_anon_config_default(struct mr_rs_anon_config *cfg)
+{
+    if (cfg == NULL) return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->min_inactive_anon_bytes = 16LL * MR_RS_MIB;
+    cfg->refault_ratio_centi = 1000;
+    cfg->psi_skip_centi = 1500;
+    cfg->psi_penalty_centi = 800;
+}
+
+static inline const char *mr_rs_anon_reason_name(int reason)
+{
+    switch (reason) {
+    case MR_RS_ANON_OK: return "ok";
+    case MR_RS_ANON_NO_ANON: return "no_anon";
+    case MR_RS_ANON_ACTIVE_DOMINATED: return "active_dominated";
+    case MR_RS_ANON_REFAULT_HIGH: return "refault_high";
+    case MR_RS_ANON_LOCAL_PSI_HIGH: return "local_psi_high";
+    case MR_RS_ANON_TELEMETRY_MISSING: return "telemetry_missing";
+    case MR_RS_ANON_REFAULT_UNKNOWN: return "refault_unknown";
+    case MR_RS_ANON_LOW_SCORE: return "low_score";
+    default: return "unknown";
+    }
+}
+
+/* Pure anonymous candidate scoring.  The only refault input is a bounded
+ * recent workingset_refault_anon delta over its measured window; lifetime
+ * counters and SwapCached are never used as safety or score inputs. */
+static inline int mr_rs_anon_scope_score(const struct mr_rs_anon_config *cfg,
+                                         const struct mr_rs_anon_input *in,
+                                         struct mr_rs_anon_score *out)
+{
+    if (out == NULL) return -1;
+    memset(out, 0, sizeof(*out));
+    out->reason = MR_RS_ANON_TELEMETRY_MISSING;
+    if (in == NULL) return 0;
+    if (in->inactive_anon < 0 || in->active_anon < 0 ||
+        in->anon_bytes <= 0) return 0;
+    if (in->refault_delta_pages < 0 || in->refault_window_ms <= 0 ||
+        in->page_size <= 0) {
+        out->reason = MR_RS_ANON_REFAULT_UNKNOWN;
+        return 0;
+    }
+    if (in->inactive_anon < cfg->min_inactive_anon_bytes) {
+        out->reason = MR_RS_ANON_NO_ANON;
+        return 0;
+    }
+    if (in->active_anon > 0 && in->inactive_anon < in->active_anon / 8) {
+        out->reason = MR_RS_ANON_ACTIVE_DOMINATED;
+        return 0;
+    }
+    if (in->local_psi >= 0 && in->local_psi >= cfg->psi_skip_centi) {
+        out->reason = MR_RS_ANON_LOCAL_PSI_HIGH;
+        return 0;
+    }
+    int64_t rate = mr_rs_refault_rate_bytes(in->refault_delta_pages,
+                                            in->page_size,
+                                            in->refault_window_ms);
+    int64_t refault_ratio = mr_rs_ratio_centi(rate, in->anon_bytes);
+    if (refault_ratio >= cfg->refault_ratio_centi) {
+        out->reason = MR_RS_ANON_REFAULT_HIGH;
+        return 0;
+    }
+    int64_t score = in->inactive_anon;
+    if (in->active_anon > 0) {
+        int64_t penalty = in->active_anon / 8;
+        if (penalty > score / 4) penalty = score / 4;
+        score -= penalty;
+    }
+    if (refault_ratio > 0) {
+        int64_t discount = refault_ratio / 2;
+        if (discount > 5000) discount = 5000;
+        int64_t penalty = (score / 10000) * discount +
+                          ((score % 10000) * discount) / 10000;
+        score -= penalty;
+    }
+    if (in->local_psi > cfg->psi_penalty_centi) score /= 2;
+    if (score <= 0) {
+        out->score = 0;
+        out->reason = MR_RS_ANON_LOW_SCORE;
+        return 0;
+    }
+    out->eligible = 1;
+    out->score = score;
+    out->reason = MR_RS_ANON_OK;
     return 1;
 }
 

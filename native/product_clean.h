@@ -374,6 +374,20 @@ struct mr_pc_candidate_audit {
     int64_t refault_window_ms;
     int64_t refault_rate_bytes_per_s;
     int64_t refault_ratio_centi;
+    /* R20: anonymous candidate audit and bounded recent refault_anon window.
+     * Unknown values are -1; SwapCached is observation only and never a
+     * score input. */
+    char phase[16];
+    int64_t inactive_anon;
+    int64_t active_anon;
+    int64_t anon_bytes;
+    int64_t refault_anon_pages;
+    int64_t refault_anon_before_pages;
+    int64_t refault_anon_after_pages;
+    int64_t refault_anon_delta_pages;
+    int64_t refault_anon_window_ms;
+    int64_t refault_anon_rate_bytes_per_s;
+    int64_t refault_anon_ratio_centi;
 };
 
 int mr_pc_batch_count(void);
