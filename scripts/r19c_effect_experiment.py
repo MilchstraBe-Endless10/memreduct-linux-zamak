@@ -546,7 +546,7 @@ def classify_cli_result(rc, parsed):
     out["batches"] = _num(parsed, "batches")
     out["requested_bytes"] = _num(parsed, "requested_bytes")
     out["accepted_bytes"] = _num(parsed, "accepted_bytes")
-    if status == 4 or stop in CLI_FATAL_STOPS:
+    if status in (2, 4) or stop in CLI_FATAL_STOPS:
         out["valid"] = False
         out["fatal"] = True
         if stop in CLI_FATAL_STOPS:

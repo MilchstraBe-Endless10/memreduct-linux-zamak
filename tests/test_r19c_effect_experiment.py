@@ -431,6 +431,10 @@ class R19CAnalysisTest(unittest.TestCase):
         error = r19c.classify_cli_result(0, {
             "status": 4, "stop": "error", "batches": 0})
         self.assertTrue(error["fatal"])
+        stopped = r19c.classify_cli_result(0, {
+            "status": 2, "stop": "cancelled", "batches": 0})
+        self.assertTrue(stopped["fatal"])
+        self.assertFalse(stopped["valid"])
         crashed = r19c.classify_cli_result(1, None)
         self.assertTrue(crashed["fatal"])
         refused = r19c.classify_cli_result(0, {
