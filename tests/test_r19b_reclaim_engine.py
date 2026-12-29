@@ -306,6 +306,8 @@ class R19BReclaimEngineTest(unittest.TestCase):
             'mr_rs_next_batch_cap(batch_cap_before',
             'mr_rs_no_progress_step(pc.no_progress_streak',
             'mr_rs_guard_eval(&gi, &gr)',
+            'gi.accepted_bytes = accepted;',
+            'if (swap_out_d > (accepted / mr_pc_page_size()) * 2 + 1000) {',
             'pc_set_stop("scope_gone")',
             'pc_set_stop("scope_permission")',
             'pc_set_stop("no_progress")',
