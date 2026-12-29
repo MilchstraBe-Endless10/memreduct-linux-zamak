@@ -437,6 +437,16 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertFalse(stopped["valid"])
         crashed = r19c.classify_cli_result(1, None)
         self.assertTrue(crashed["fatal"])
+        busy = r19c.classify_cli_result(1, {
+            "status": 3, "stop": "busy", "batches": 0,
+            "requested_bytes": 0, "accepted_bytes": 0})
+        self.assertFalse(busy["fatal"])
+        self.assertTrue(busy["no_action"])
+        self.assertFalse(busy["valid"])
+        rc_error = r19c.classify_cli_result(1, {
+            "status": 0, "stop": "none", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 50})
+        self.assertTrue(rc_error["fatal"])
         refused = r19c.classify_cli_result(0, {
             "status": 3, "stop": "refused", "batches": 0})
         self.assertFalse(refused["fatal"])
@@ -474,6 +484,12 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertIn("pswpout_rate", joined)
         self.assertIn("workload_p95_increase_ms", joined)
         self.assertIn("workload_errors_increase", joined)
+        control_reasons = r19c._runtime_gate(
+            probe, base, base, cfg, include_host_io=False)
+        control_joined = " ".join(control_reasons)
+        self.assertNotIn("refault_file_rate", control_joined)
+        self.assertNotIn("pswpin_rate", control_joined)
+        self.assertIn("workload_p95_increase_ms", control_joined)
 
     def test_window_latency_filters_old_samples_and_requires_freshness(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -533,7 +533,7 @@ def classify_cli_result(rc, parsed):
     out = {"valid": True, "fatal": False, "no_action": False,
            "reasons": [], "stop": None, "status": None,
            "batches": None, "requested_bytes": None, "accepted_bytes": None}
-    if rc != 0 or not isinstance(parsed, dict):
+    if not isinstance(parsed, dict):
         out["valid"] = False
         out["fatal"] = True
         out["stop"] = "execution_error" if rc != 0 else "cli_json_parse_failed"
@@ -562,6 +562,12 @@ def classify_cli_result(rc, parsed):
         else:
             out["reasons"].append(f"cli_refused_status:{status}")
         return out
+    if rc != 0:
+        out["valid"] = False
+        out["fatal"] = True
+        out["stop"] = "execution_error"
+        out["reasons"].append("cli_execution_error")
+        return out
     batches = out["batches"] or 0
     requested = out["requested_bytes"] or 0
     accepted = out["accepted_bytes"] or 0
@@ -578,13 +584,14 @@ def classify_cli_result(rc, parsed):
     return out
 
 
-def _runtime_gate(snap, baseline, prev, cfg):
+def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
     reasons = []
     host = snap.get("host") or {}
     prev_host = prev.get("host") or {}
     s_mono = _num(snap, "monotonic")
     p_mono = _num(prev, "monotonic")
-    if s_mono is not None and p_mono is not None and s_mono > p_mono:
+    if (include_host_io and s_mono is not None and p_mono is not None and
+            s_mono > p_mono):
         elapsed = s_mono - p_mono
         for key, limit, name in (
             ("refault_file", cfg["max_refault_file_pages_per_s"],
@@ -1449,9 +1456,11 @@ def run_arm(block, arm, args, cfg, plan):
                       action_start, t1_end, 1,
                       samples_path=fx["samples_path"])
         record["samples"]["t1"] = t1
+        live_host_io = arm != "control"
         if not record["safety_stop"]:
             gate = (_safety_gate(t1, t0, cfg) +
-                    _runtime_gate(t1, t0, t0, cfg))
+                    _runtime_gate(t1, t0, t0, cfg,
+                                  include_host_io=live_host_io))
             if gate:
                 record["safety_stop"] = {
                     "source": "host", "at": "t1", "reasons": gate,
@@ -1474,7 +1483,8 @@ def run_arm(block, arm, args, cfg, plan):
                     now = time.monotonic()
                     probe = _host_probe(fx["samples_path"], probe_mono, now)
                     gate = (_safety_gate(probe, t0, cfg) +
-                            _runtime_gate(probe, t0, probe_snap, cfg))
+                            _runtime_gate(probe, t0, probe_snap, cfg,
+                                          include_host_io=live_host_io))
                     if gate:
                         record["safety_stop"] = {
                             "source": "host",
@@ -1498,7 +1508,8 @@ def run_arm(block, arm, args, cfg, plan):
                                 samples_path=fx["samples_path"])
                 record["samples"][label] = snap
                 gate = (_safety_gate(snap, t0, cfg) +
-                        _runtime_gate(snap, t0, prev_snap, cfg))
+                        _runtime_gate(snap, t0, prev_snap, cfg,
+                                      include_host_io=live_host_io))
                 if gate:
                     record["safety_stop"] = {
                         "source": "host", "at": label, "reasons": gate,
