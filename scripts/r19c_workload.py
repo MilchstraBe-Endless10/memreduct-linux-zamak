@@ -126,6 +126,7 @@ def main(argv=None):
     ap.add_argument("--ready-file", required=True)
     ap.add_argument("--progress-file", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--samples-file", default=None)
     ap.add_argument("--cold-mib", type=int, default=256)
     ap.add_argument("--hot-mib", type=int, default=16)
     ap.add_argument("--anon-mib", type=int, default=64)
@@ -149,6 +150,9 @@ def main(argv=None):
     os.makedirs(args.workdir, exist_ok=True)
     cold_path = os.path.join(args.workdir, "cold.bin")
     hot_path = os.path.join(args.workdir, "hot.bin")
+    samples_path = (args.samples_file if args.samples_file
+                    else os.path.join(args.workdir, "latency.jsonl"))
+    os.makedirs(os.path.dirname(os.path.abspath(samples_path)), exist_ok=True)
 
     start_mono = time.monotonic()
     start_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -195,16 +199,19 @@ def main(argv=None):
         "hot_sha256": hot_sha,
         "anon_sha256": anon_sha,
     }
+    samples_file = open(samples_path, "w", encoding="ascii", buffering=1)
     ready = {
         "pid": os.getpid(),
         "start_monotonic": start_mono,
         "start_utc": start_utc,
         "workdir": os.path.abspath(args.workdir),
+        "samples_file": os.path.abspath(samples_path),
         "fixture": fixture_info,
     }
     samples = []
     errors = 0
     last_progress = 0.0
+    last_sample_mono = start_mono
     interval_s = max(0.0, args.request_interval_ms / 1000.0)
     progress_payload = {
         "pid": os.getpid(),
@@ -212,7 +219,9 @@ def main(argv=None):
         "updated_monotonic": time.monotonic(),
         "requests": 0,
         "errors": 0,
+        "last_sample_monotonic": start_mono,
         "latency": latency_summary([]),
+        "samples_file": os.path.abspath(samples_path),
         "fixture": fixture_info,
     }
     atomic_json(args.progress_file, progress_payload)
@@ -227,18 +236,31 @@ def main(argv=None):
             break
         offset = rng.randrange(0, max_offset + 1, PAGE) if max_offset else 0
         t0 = time.perf_counter_ns()
+        sample_t = time.monotonic()
+        ok = True
+        latency_ms = None
         try:
             data = os.pread(hot_fd, args.probe_bytes, offset)
             if len(data) != args.probe_bytes:
                 errors += 1
+                ok = False
             else:
-                samples.append((time.perf_counter_ns() - t0) / 1e6)
+                latency_ms = (time.perf_counter_ns() - t0) / 1e6
+                samples.append(latency_ms)
         except OSError:
             errors += 1
+            ok = False
+        last_sample_mono = sample_t
+        samples_file.write(json.dumps({
+            "t": sample_t,
+            "ms": latency_ms,
+            "ok": ok,
+        }, separators=(",", ":")) + "\n")
         now = time.monotonic()
         if now - last_progress >= max(0.1, args.progress_interval_s):
             progress_payload.update({
                 "updated_monotonic": now,
+                "last_sample_monotonic": last_sample_mono,
                 "requests": len(samples) + errors,
                 "errors": errors,
                 "latency": latency_summary(samples),
@@ -268,6 +290,8 @@ def main(argv=None):
             final_hot.update(block)
     final_anon_sha = hash_bytes(anon) if len(anon) else hashlib.sha256(b"").hexdigest()
     summary = latency_summary(samples)
+    samples_file.flush()
+    samples_file.close()
     result = {
         "pid": os.getpid(),
         "start_monotonic": start_mono,
@@ -279,7 +303,8 @@ def main(argv=None):
         "completed_requests": len(samples),
         "errors": errors,
         "latency": summary,
-        "latency_samples_ms": samples,
+        "samples_file": os.path.abspath(samples_path),
+        "last_sample_monotonic": last_sample_mono,
         "fixture": fixture_info,
         "verify": {
             "cold_sha256": final_cold.hexdigest(),

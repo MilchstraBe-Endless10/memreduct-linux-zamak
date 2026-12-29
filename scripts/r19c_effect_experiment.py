@@ -33,6 +33,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -107,6 +108,31 @@ DEFAULT_CFG = {
     "max_workload_p95_increase_fraction": 0.10,
     "max_workload_errors": 0,
     "min_host_mem_available_bytes": 512 * MIB,
+    "poll_interval_s": 0.5,
+}
+
+PROTECTED_WORKLOAD_TOKENS = (
+    "hyprland", "waybar", "swaync", "mako", "dunst", "pipewire",
+    "wireplumber", "pulseaudio", "pipewire-pulse", "xdg-desktop-portal",
+    "gnome-shell", "plasmashell", "kwin", "xwayland", "dbus-daemon",
+    "systemd", "capy", "dsh", "mrl", "memreduct", "sway", "i3",
+    "xfce4-panel", "lxqt-panel", "polkit", "gvfs", "tracker",
+    "kded", "ksmserver", "gnome-session", "mpv", "vlc", "ffplay",
+    "obs", "gstreamer", "spotify", "rhythmbox", "totem", "celluloid",
+    "audacious", "cmus", "pavucontrol", "alsamixer",
+)
+
+CLI_FATAL_STOPS = {
+    "refault", "pressure_worse", "swap_io", "psi_rose", "zram_unhealthy",
+    "disk_swap_active", "error", "cancelled", "telemetry_missing",
+    "no_progress", "identity_changed", "write_error", "short_write",
+    "zram_cost", "eagain_ask_unmet", "eagain_partial_reclaimed",
+    "eagain_unverifiable",
+}
+CLI_REFUSED_STOPS = {
+    "refused", "not_delegated", "wrong_owner", "scope_gone",
+    "scope_permission", "scope_open_failed", "busy", "pressure_baseline",
+    "no_target", "no_anon", "no_cold_pages",
 }
 
 
@@ -225,14 +251,20 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
         },
         "action": {
             "quick": "memreduct-cli --clean --mode quick --no-anon --scope "
-                     "<workload-scope> --max-request <budget> --max-batches "
-                     "<max-batches> --json",
+                     "<workload-scope> --target-available "
+                     "<t0_mem_available + budget_bytes> --max-request <budget> "
+                     "--max-batches <max-batches> --json",
             "smart": "memreduct-cli --clean --mode smart --no-anon --scope "
-                     "<workload-scope> --max-request <budget> --max-batches "
-                     "<max-batches> --json",
+                     "<workload-scope> --target-available "
+                     "<t0_mem_available + budget_bytes> --max-request <budget> "
+                     "--max-batches <max-batches> --json",
             "control": "no cleanup; same workload and observation schedule",
             "budget_mib": budget_mib,
             "max_batches": max_batches,
+            "target_rule": "explicit --target-available = T0 MemAvailable + "
+                           "budget_bytes; capacity-appropriate on 2-8 GiB VMs "
+                           "and avoids Smart's 9 GiB used default; never "
+                           "increases budget or relaxes protection gates",
             "no_anon": True,
             "no_drop_caches": True,
             "no_swap_zram_changes": True,
@@ -404,6 +436,209 @@ def summarize(vals):
             "min": min(vals), "max": max(vals)}
 
 
+def _has_protected_token(path):
+    low = str(path).lower()
+    return any(token in low for token in PROTECTED_WORKLOAD_TOKENS)
+
+
+def _neutral_workload_root():
+    for base in ("/tmp", "/var/tmp"):
+        if not os.path.isdir(base) or not os.access(base, os.W_OK):
+            continue
+        if _has_protected_token(base):
+            continue
+        path = tempfile.mkdtemp(prefix="r19c-arm-", dir=base)
+        if not _has_protected_token(path):
+            return path
+        shutil.rmtree(path, ignore_errors=True)
+    raise RuntimeError("no neutral workload staging path available")
+
+
+def _workload_python():
+    candidates = ["/usr/bin/python3", "/usr/local/bin/python3",
+                  shutil.which("python3"), sys.executable]
+    for cand in candidates:
+        if (cand and os.path.isfile(cand) and os.access(cand, os.X_OK) and
+                not _has_protected_token(cand)):
+            return cand
+    raise RuntimeError("no python executable outside protected path tokens")
+
+
+def _percentile(sorted_vals, pct):
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    idx = (len(sorted_vals) - 1) * pct / 100.0
+    lo = int(idx)
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = idx - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _read_window_latency(samples_path, window_start, window_end):
+    out = {"n": 0, "ok": 0, "errors": 0, "mean_ms": None,
+           "p50_ms": None, "p95_ms": None, "p99_ms": None,
+           "max_ms": None, "last_monotonic": None}
+    if (not samples_path or window_start is None or window_end is None or
+            window_end <= window_start):
+        return out
+    latencies = []
+    errors = 0
+    count = 0
+    last_t = None
+    try:
+        with open(samples_path, encoding="ascii") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                t = rec.get("t")
+                if not isinstance(t, (int, float)) or isinstance(t, bool):
+                    continue
+                if t < window_start or t > window_end:
+                    continue
+                count += 1
+                if last_t is None or t > last_t:
+                    last_t = t
+                if rec.get("ok"):
+                    ms = rec.get("ms")
+                    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
+                        latencies.append(float(ms))
+                    else:
+                        errors += 1
+                else:
+                    errors += 1
+    except OSError:
+        return out
+    out["n"] = count
+    out["ok"] = len(latencies)
+    out["errors"] = errors
+    out["last_monotonic"] = last_t
+    if latencies:
+        ordered = sorted(latencies)
+        out["mean_ms"] = sum(ordered) / len(ordered)
+        out["p50_ms"] = _percentile(ordered, 50)
+        out["p95_ms"] = _percentile(ordered, 95)
+        out["p99_ms"] = _percentile(ordered, 99)
+        out["max_ms"] = ordered[-1]
+    return out
+
+
+def classify_cli_result(rc, parsed):
+    out = {"valid": True, "fatal": False, "no_action": False,
+           "reasons": [], "stop": None, "status": None,
+           "batches": None, "requested_bytes": None, "accepted_bytes": None}
+    if rc != 0 or not isinstance(parsed, dict):
+        out["valid"] = False
+        out["fatal"] = True
+        out["stop"] = "execution_error" if rc != 0 else "cli_json_parse_failed"
+        out["reasons"].append("cli_execution_error")
+        return out
+    stop = parsed.get("stop")
+    status = parsed.get("status")
+    out["stop"] = stop
+    out["status"] = status
+    out["batches"] = _num(parsed, "batches")
+    out["requested_bytes"] = _num(parsed, "requested_bytes")
+    out["accepted_bytes"] = _num(parsed, "accepted_bytes")
+    if status == 4 or stop in CLI_FATAL_STOPS:
+        out["valid"] = False
+        out["fatal"] = True
+        if stop in CLI_FATAL_STOPS:
+            out["reasons"].append(f"cli_safety_stop:{stop}")
+        else:
+            out["reasons"].append(f"cli_error_status:{status}")
+        return out
+    if status == 3 or stop in CLI_REFUSED_STOPS:
+        out["valid"] = False
+        out["no_action"] = True
+        if stop in CLI_REFUSED_STOPS:
+            out["reasons"].append(f"cli_refused:{stop}")
+        else:
+            out["reasons"].append(f"cli_refused_status:{status}")
+        return out
+    batches = out["batches"] or 0
+    requested = out["requested_bytes"] or 0
+    accepted = out["accepted_bytes"] or 0
+    if batches <= 0 or requested <= 0:
+        out["valid"] = False
+        out["no_action"] = True
+        out["reasons"].append("no_action_trial")
+        return out
+    if accepted <= 0:
+        out["valid"] = False
+        out["no_action"] = True
+        out["reasons"].append("zero_accepted_trial")
+        return out
+    return out
+
+
+def _runtime_gate(snap, baseline, prev, cfg):
+    reasons = []
+    host = snap.get("host") or {}
+    prev_host = prev.get("host") or {}
+    s_mono = _num(snap, "monotonic")
+    p_mono = _num(prev, "monotonic")
+    if s_mono is not None and p_mono is not None and s_mono > p_mono:
+        elapsed = s_mono - p_mono
+        for key, limit, name in (
+            ("refault_file", cfg["max_refault_file_pages_per_s"],
+             "refault_file"),
+            ("refault_anon", cfg["max_refault_anon_pages_per_s"],
+             "refault_anon"),
+            ("pswpin", cfg["max_swap_pages_per_s"], "pswpin"),
+            ("pswpout", cfg["max_swap_pages_per_s"], "pswpout"),
+        ):
+            pv = _num(prev_host, key)
+            cv = _num(host, key)
+            if pv is not None and cv is not None and cv >= pv:
+                rate = (cv - pv) / elapsed
+                if rate > limit:
+                    reasons.append(f"{name}_rate={rate}>{limit}")
+    wl = snap.get("workload") or {}
+    b_wl = baseline.get("workload") or {}
+    p95 = _num(wl, "p95_ms")
+    b_p95 = _num(b_wl, "p95_ms")
+    if p95 is not None and b_p95 is not None:
+        allowed = cfg["max_workload_p95_increase_ms"]
+        if b_p95 > 0:
+            allowed = max(allowed,
+                          cfg["max_workload_p95_increase_fraction"] * b_p95)
+        if p95 - b_p95 > allowed:
+            reasons.append(f"workload_p95_increase_ms={p95 - b_p95}>{allowed}")
+    errs = _num(wl, "errors")
+    b_errs = _num(b_wl, "errors")
+    if errs is not None and b_errs is not None:
+        if errs - b_errs > cfg["max_workload_errors"]:
+            reasons.append(f"workload_errors_increase={errs - b_errs}")
+    return reasons
+
+
+def _host_probe(samples_path, window_start, window_end):
+    mem = r14.read_meminfo()
+    psi = r14.read_psi()
+    vm = r12.read_vmstat()
+    wl = _read_window_latency(samples_path, window_start, window_end)
+    return {
+        "monotonic": time.monotonic(),
+        "host": {
+            "mem_available": mem.get("MemAvailable"),
+            "psi_some_avg10": psi.get("some_avg10"),
+            "psi_full_avg10": psi.get("full_avg10"),
+            "pswpin": vm.get("pswpin"),
+            "pswpout": vm.get("pswpout"),
+            "refault_file": vm.get("workingset_refault_file"),
+            "refault_anon": vm.get("workingset_refault_anon"),
+        },
+        "workload": wl,
+    }
+
+
 def action_summary(rec):
     action = rec.get("action") or {}
     arm = rec.get("arm")
@@ -431,6 +666,9 @@ def action_summary(rec):
         "status": result.get("status"),
         "stop": result.get("stop"),
         "execution_outcome_name": result.get("execution_outcome_name"),
+        "target_kind": result.get("target_kind"),
+        "target_bytes": result.get("target_bytes"),
+        "classification": action.get("classification"),
         "requested_bytes": requested,
         "accepted_bytes": accepted,
         "observed_file_bytes": observed,
@@ -524,6 +762,8 @@ def analyze(records, cfg=None, required_blocks=None):
             "aggregate": {},
             "invalid_samples": [],
             "anomalies": [],
+            "global_safety_stops": [],
+            "safety_fail": False,
             "complete": False,
             "arm_verdicts": {},
             "action_summary": {},
@@ -548,6 +788,14 @@ def analyze(records, cfg=None, required_blocks=None):
             continue
         bucket[arm] = rec
     labels = list(POST_LABELS)
+    global_safety_stops = []
+    for rec in records:
+        if isinstance(rec, dict) and rec.get("safety_stop"):
+            global_safety_stops.append({
+                "block": rec.get("block"),
+                "arm": rec.get("arm"),
+                "safety_stop": rec.get("safety_stop"),
+            })
     per_block = []
     action_summaries = {"control": [], "quick": [], "smart": []}
     for block in sorted(blocks, key=lambda x: str(x)):
@@ -588,6 +836,9 @@ def analyze(records, cfg=None, required_blocks=None):
                 entry["invalid_reasons"].append("control_invalid")
                 entry["invalid_reasons"].extend(
                     ctrl.get("invalid_reasons") or [])
+            if isinstance(ctrl, dict) and ctrl.get("safety_stop"):
+                entry["valid"] = False
+                entry["invalid_reasons"].append("control_safety_stop")
             if entry["valid"]:
                 for label in SAMPLE_KEYS:
                     for side, obj in (("arm", rec), ("control", ctrl)):
@@ -684,7 +935,7 @@ def analyze(records, cfg=None, required_blocks=None):
                 len(blocks) >= cfg["required_blocks"] and
                 not duplicates)
     arm_verdicts = {}
-    safety_fail = False
+    safety_fail = bool(global_safety_stops)
     any_supported = False
     for arm in ("quick", "smart"):
         entries = [e for e in per_block if e["arm"] == arm]
@@ -788,6 +1039,8 @@ def analyze(records, cfg=None, required_blocks=None):
         "aggregate": aggregate,
         "invalid_samples": invalid_samples,
         "anomalies": anomalies,
+        "global_safety_stops": global_safety_stops,
+        "safety_fail": safety_fail,
         "arm_verdicts": arm_verdicts,
         "action_summary": action_summaries,
         "analysis_config": cfg,
@@ -844,7 +1097,8 @@ def _read_scope_extra(cg):
     return out
 
 
-def snapshot(cg, progress_path, window_start, window_end, samples):
+def snapshot(cg, progress_path, window_start, window_end, samples,
+             samples_path=None):
     snap = r12.snapshot(cg)
     mem = snap.get("meminfo") or {}
     psi = snap.get("psi") or {}
@@ -861,8 +1115,15 @@ def snapshot(cg, progress_path, window_start, window_end, samples):
         except (TypeError, ValueError):
             swap_used = None
     now_mono = time.monotonic()
+    wl = _read_window_latency(samples_path, window_start, window_end)
+    wl_fresh = False
+    if (wl["n"] > 0 and wl["last_monotonic"] is not None and
+            window_start is not None and window_end is not None and
+            window_end > window_start):
+        tolerance = min(window_end - window_start, 3.0)
+        wl_fresh = wl["last_monotonic"] >= window_end - tolerance
     complete = bool(window_start is not None and window_end is not None and
-                    window_end > window_start and samples > 0)
+                    window_end > window_start and samples > 0 and wl_fresh)
     return {
         "monotonic": now_mono,
         "wall_unix": time.time(),
@@ -870,6 +1131,7 @@ def snapshot(cg, progress_path, window_start, window_end, samples):
         "window_end_monotonic": window_end,
         "window_samples": samples,
         "window_complete": complete,
+        "workload_window_fresh": wl_fresh,
         "host": {
             "mem_total": mem.get("MemTotal"),
             "mem_available": mem.get("MemAvailable"),
@@ -917,13 +1179,17 @@ def snapshot(cg, progress_path, window_start, window_end, samples):
             "pressure_full_avg10": extra.get("pressure_full_avg10"),
         },
         "workload": {
-            "requests": progress.get("requests"),
-            "errors": progress.get("errors"),
-            "p50_ms": _num(progress, "latency", "p50_ms"),
-            "p95_ms": _num(progress, "latency", "p95_ms"),
-            "p99_ms": _num(progress, "latency", "p99_ms"),
-            "max_ms": _num(progress, "latency", "max_ms"),
+            "requests": wl["n"],
+            "ok": wl["ok"],
+            "errors": wl["errors"],
+            "p50_ms": wl["p50_ms"],
+            "p95_ms": wl["p95_ms"],
+            "p99_ms": wl["p99_ms"],
+            "max_ms": wl["max_ms"],
+            "mean_ms": wl["mean_ms"],
+            "last_monotonic": wl["last_monotonic"],
             "updated_monotonic": progress.get("updated_monotonic"),
+            "samples_file": samples_path,
         },
     }
 
@@ -950,23 +1216,30 @@ def _wait_file(path, timeout_s, proc=None):
 
 
 def start_workload(block, arm, args, plan):
-    workdir = os.path.join(args.workroot, f"block-{block}-{arm}")
-    os.makedirs(workdir, exist_ok=True)
+    workdir = _neutral_workload_root()
+    script = os.path.join(workdir, "probe.py")
+    shutil.copyfile(str(ROOT / "scripts" / "r19c_workload.py"), script)
     unit = f"app-r19c-exp-{int(time.time())}-{block}-{arm}"
     ready = os.path.join(workdir, "ready.json")
     progress = os.path.join(workdir, "progress.json")
     out = os.path.join(workdir, "workload.json")
+    samples = os.path.join(workdir, "latency.jsonl")
     fixture = plan["fixture"]
-    cmd = [
-        "systemd-run", "--user", "--scope", "--quiet", "-u", unit, "--",
-        sys.executable, str(ROOT / "scripts" / "r19c_workload.py"),
+    python = _workload_python()
+    payload = [
+        python, script,
         "--workdir", workdir, "--ready-file", ready,
         "--progress-file", progress, "--out", out,
+        "--samples-file", samples,
         "--cold-mib", str(fixture["cold_mib"]),
         "--hot-mib", str(fixture["hot_mib"]),
         "--anon-mib", str(fixture["anon_mib"]),
         "--duration", str(max(330.0, args.settle_s + 30.0)),
     ]
+    if _has_protected_token(" ".join(payload)):
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise RuntimeError("workload path contains a protected process token")
+    cmd = ["systemd-run", "--user", "--scope", "--quiet", "-u", unit, "--"] + payload
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True)
@@ -978,17 +1251,19 @@ def start_workload(block, arm, args, plan):
             pass
         if proc.poll() is None:
             proc.kill()
+        shutil.rmtree(workdir, ignore_errors=True)
         raise RuntimeError(f"workload failed to become ready: {err!r}")
     cg = r12.scope_cgroup(unit + ".scope")
     if not cg or not os.path.isdir(cg):
         if proc.poll() is None:
             proc.kill()
+        shutil.rmtree(workdir, ignore_errors=True)
         raise RuntimeError(f"workload cgroup not found: {cg}")
     return {"arm": arm, "unit": unit + ".scope", "cgroup": cg,
             "workdir": workdir, "proc": proc, "ready_path": ready,
             "progress_path": progress, "out_path": out,
+            "samples_path": samples,
             "ready": _read_json(ready) or {}}
-
 
 def stop_workload(fx):
     proc = fx["proc"]
@@ -1056,7 +1331,7 @@ def run_arm(block, arm, args, cfg, plan):
         "scope_rel": _scope_rel(fx["cgroup"]), "ready": fx["ready"],
         "valid": True, "invalid_reasons": [], "safety_stop": None,
         "samples": {}, "action": None, "workload": None,
-        "comparability": None,
+        "comparability": None, "no_action": False,
     }
     try:
         fixture = plan["fixture"]
@@ -1064,7 +1339,8 @@ def run_arm(block, arm, args, cfg, plan):
             time.sleep(fixture["age_s"])
         t0_start = time.monotonic()
         t0 = snapshot(fx["cgroup"], fx["progress_path"],
-                      fx["ready"].get("start_monotonic"), t0_start, 1)
+                      fx["ready"].get("start_monotonic"), t0_start, 1,
+                      samples_path=fx["samples_path"])
         record["samples"]["t0"] = t0
         t0_gate = _safety_gate(t0, t0, cfg)
         comparable = True
@@ -1075,6 +1351,8 @@ def run_arm(block, arm, args, cfg, plan):
             comp_reasons.append("missing_scope_file")
         if _num(t0, "workload", "p95_ms") is None:
             comp_reasons.append("missing_workload_latency")
+        if not t0.get("window_complete", False):
+            comp_reasons.append("incomplete_t0_window")
         if comp_reasons:
             comparable = False
             record["valid"] = False
@@ -1094,8 +1372,11 @@ def run_arm(block, arm, args, cfg, plan):
         else:
             budget_bytes = int(plan["action"]["budget_mib"]) * MIB
             max_batches = int(plan["action"]["max_batches"])
+            mem_avail_t0 = _num(t0, "host", "mem_available")
+            target_available = int(mem_avail_t0) + budget_bytes
             cmd = [args.cli, "--clean", "--mode", arm, "--no-anon",
                    "--scope", record["scope_rel"],
+                   "--target-available", str(target_available),
                    "--max-request", str(budget_bytes),
                    "--max-batches", str(max_batches), "--json"]
             try:
@@ -1106,50 +1387,128 @@ def run_arm(block, arm, args, cfg, plan):
                     parsed = json.loads(r.stdout)
                 except ValueError:
                     parsed = None
+                cls = classify_cli_result(r.returncode, parsed)
                 record["action"] = {
                     "kind": "cli", "mode": arm, "rc": r.returncode,
                     "duration_s": time.monotonic() - action_start,
                     "result": parsed,
+                    "classification": cls,
                     "stderr": r.stderr[-1000:],
                 }
-                if r.returncode != 0 or parsed is None:
+                if not cls["valid"]:
                     record["valid"] = False
-                    record["invalid_reasons"].append(
-                        "cli_failed" if r.returncode != 0
-                        else "cli_json_parse_failed")
+                    record["invalid_reasons"].extend(cls["reasons"])
+                if cls["no_action"]:
+                    record["no_action"] = True
+                if cls["fatal"]:
+                    record["safety_stop"] = {
+                        "source": "cli", "at": "action",
+                        "stop": cls["stop"], "status": cls["status"],
+                        "reasons": cls["reasons"],
+                    }
+                if isinstance(parsed, dict):
+                    cand = parsed.get("candidate_audit")
+                    if not isinstance(cand, list):
+                        record["valid"] = False
+                        record["invalid_reasons"].append(
+                            "missing_candidate_audit")
+                    else:
+                        eligible_scope = any(
+                            isinstance(c, dict) and
+                            c.get("scope") == record["scope_rel"] and
+                            c.get("eligible") for c in cand)
+                        batches = parsed.get("batch_records")
+                        acted_scope = isinstance(batches, list) and any(
+                            isinstance(b, dict) and
+                            b.get("scope") == record["scope_rel"] and
+                            (_num(b, "requested_bytes") or 0) > 0
+                            for b in batches)
+                        accepted = _num(parsed, "accepted_bytes") or 0
+                        acted = acted_scope and accepted > 0 and not cls["no_action"]
+                        if not eligible_scope and not acted:
+                            record["valid"] = False
+                            record["invalid_reasons"].append(
+                                "workload_scope_not_eligible")
             except subprocess.TimeoutExpired:
+                cls = classify_cli_result(1, None)
                 record["action"] = {
                     "kind": "cli", "mode": arm, "rc": None,
                     "duration_s": time.monotonic() - action_start,
-                    "result": None, "stderr": "timeout",
+                    "result": None, "classification": cls,
+                    "stderr": "timeout",
                 }
                 record["valid"] = False
-                record["invalid_reasons"].append("cli_timeout")
+                record["invalid_reasons"].extend(cls["reasons"])
+                record["safety_stop"] = {
+                    "source": "cli", "at": "action", "stop": "timeout",
+                    "status": None, "reasons": cls["reasons"],
+                }
         t1_end = time.monotonic()
         t1 = snapshot(fx["cgroup"], fx["progress_path"],
-                      action_start, t1_end, 1)
+                      action_start, t1_end, 1,
+                      samples_path=fx["samples_path"])
         record["samples"]["t1"] = t1
-        prev_mono = t1_end
-        prev_label = "t1"
-        for label, secs in (("30", 30.0), ("60", 60.0), ("300", 300.0)):
-            target = t1_end + secs
-            while time.monotonic() < target:
-                time.sleep(min(2.0, max(0.1, target - time.monotonic())))
-            end_mono = time.monotonic()
-            snap = snapshot(fx["cgroup"], fx["progress_path"],
-                            prev_mono, end_mono, 1)
-            record["samples"][label] = snap
-            gate = _safety_gate(snap, t0, cfg)
+        if not record["safety_stop"]:
+            gate = (_safety_gate(t1, t0, cfg) +
+                    _runtime_gate(t1, t0, t0, cfg))
             if gate:
                 record["safety_stop"] = {
-                    "at": label, "reasons": gate,
-                    "previous": prev_label,
+                    "source": "host", "at": "t1", "reasons": gate,
+                    "previous": "t0",
                 }
                 record["valid"] = False
-                record["invalid_reasons"].append(f"safety_stop_{label}")
-                break
-            prev_mono = end_mono
-            prev_label = label
+                record["invalid_reasons"].append("safety_stop_t1")
+        prev_mono = t1_end
+        prev_label = "t1"
+        prev_snap = t1
+        if not record["safety_stop"]:
+            for label, secs in (("30", 30.0), ("60", 60.0), ("300", 300.0)):
+                target = t1_end + secs
+                poll_s = max(0.05, float(cfg.get("poll_interval_s", 0.5)))
+                probe_mono = prev_mono
+                probe_snap = prev_snap
+                stopped = False
+                while time.monotonic() < target:
+                    time.sleep(min(poll_s, max(0.05, target - time.monotonic())))
+                    now = time.monotonic()
+                    probe = _host_probe(fx["samples_path"], probe_mono, now)
+                    gate = (_safety_gate(probe, t0, cfg) +
+                            _runtime_gate(probe, t0, probe_snap, cfg))
+                    if gate:
+                        record["safety_stop"] = {
+                            "source": "host",
+                            "at": f"during_{label}",
+                            "reasons": gate,
+                            "previous": prev_label,
+                            "monotonic": now,
+                        }
+                        record["valid"] = False
+                        record["invalid_reasons"].append(
+                            f"safety_stop_during_{label}")
+                        stopped = True
+                        break
+                    probe_mono = now
+                    probe_snap = probe
+                if stopped:
+                    break
+                end_mono = time.monotonic()
+                snap = snapshot(fx["cgroup"], fx["progress_path"],
+                                prev_mono, end_mono, 1,
+                                samples_path=fx["samples_path"])
+                record["samples"][label] = snap
+                gate = (_safety_gate(snap, t0, cfg) +
+                        _runtime_gate(snap, t0, prev_snap, cfg))
+                if gate:
+                    record["safety_stop"] = {
+                        "source": "host", "at": label, "reasons": gate,
+                        "previous": prev_label,
+                    }
+                    record["valid"] = False
+                    record["invalid_reasons"].append(f"safety_stop_{label}")
+                    break
+                prev_mono = end_mono
+                prev_label = label
+                prev_snap = snap
     finally:
         final = stop_workload(fx)
         record["workload"] = final or {}
@@ -1159,12 +1518,25 @@ def run_arm(block, arm, args, cfg, plan):
         elif not (final.get("verify") or {}).get("ok"):
             record["valid"] = False
             record["invalid_reasons"].append("workload_integrity_failed")
+        if args.out and os.path.exists(fx["samples_path"]):
+            try:
+                os.makedirs(args.out, exist_ok=True)
+                raw_path = os.path.join(
+                    args.out, f"latency-block-{block}-{arm}.jsonl")
+                shutil.copyfile(fx["samples_path"], raw_path)
+                record["latency_samples_file"] = raw_path
+                h = hashlib.sha256()
+                with open(raw_path, "rb") as rf:
+                    for chunk in iter(lambda: rf.read(1024 * 1024), b""):
+                        h.update(chunk)
+                record["latency_samples_sha256"] = h.hexdigest()
+            except OSError:
+                pass
         if args.keep_workdir:
             record["workdir"] = fx["workdir"]
         else:
             shutil.rmtree(fx["workdir"], ignore_errors=True)
     return record
-
 
 def _csv_rows(records):
     yield ["block", "arm", "label", "metric", "value"]

@@ -400,6 +400,107 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertEqual(out["verdict"], "INCONCLUSIVE")
         self.assertFalse(out["complete"])
 
+    def test_control_safety_stop_forces_fail(self):
+        records = make_records()
+        ctrl = next(r for r in records
+                    if r["arm"] == "control" and r["block"] == 0)
+        ctrl["safety_stop"] = {"source": "host", "at": "during_30",
+                               "reasons": ["psi_some_avg10=12"]}
+        ctrl["valid"] = False
+        ctrl["invalid_reasons"] = ["safety_stop_during_30"]
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertIn("safety_gate_violation", out["reasons"])
+        self.assertTrue(out["safety_fail"])
+        self.assertTrue(out["global_safety_stops"])
+        self.assertEqual(out["global_safety_stops"][0]["arm"], "control")
+
+    def test_cli_classification_separates_fatal_refused_and_no_action(self):
+        ok = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "none", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 50})
+        self.assertTrue(ok["valid"])
+        self.assertFalse(ok["fatal"])
+        self.assertFalse(ok["no_action"])
+        fatal = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "refault", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 50})
+        self.assertFalse(fatal["valid"])
+        self.assertTrue(fatal["fatal"])
+        self.assertIn("cli_safety_stop:refault", fatal["reasons"])
+        error = r19c.classify_cli_result(0, {
+            "status": 4, "stop": "error", "batches": 0})
+        self.assertTrue(error["fatal"])
+        crashed = r19c.classify_cli_result(1, None)
+        self.assertTrue(crashed["fatal"])
+        refused = r19c.classify_cli_result(0, {
+            "status": 3, "stop": "refused", "batches": 0})
+        self.assertFalse(refused["fatal"])
+        self.assertTrue(refused["no_action"])
+        noop = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "no_target", "batches": 0,
+            "requested_bytes": 0, "accepted_bytes": 0})
+        self.assertTrue(noop["no_action"])
+        self.assertFalse(noop["fatal"])
+        zero_acc = r19c.classify_cli_result(0, {
+            "status": 0, "stop": "none", "batches": 1,
+            "requested_bytes": 100, "accepted_bytes": 0})
+        self.assertTrue(zero_acc["no_action"])
+        self.assertFalse(zero_acc["fatal"])
+
+    def test_runtime_gate_detects_refault_swap_latency_and_errors(self):
+        cfg = r19c.merge_cfg()
+        base = {
+            "monotonic": 0.0,
+            "host": {"refault_file": 0, "refault_anon": 0,
+                     "pswpin": 0, "pswpout": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        probe = {
+            "monotonic": 10.0,
+            "host": {"refault_file": 1000, "refault_anon": 1000,
+                     "pswpin": 30000, "pswpout": 30000},
+            "workload": {"p95_ms": 20.0, "errors": 1},
+        }
+        reasons = r19c._runtime_gate(probe, base, base, cfg)
+        joined = " ".join(reasons)
+        self.assertIn("refault_file_rate", joined)
+        self.assertIn("refault_anon_rate", joined)
+        self.assertIn("pswpin_rate", joined)
+        self.assertIn("pswpout_rate", joined)
+        self.assertIn("workload_p95_increase_ms", joined)
+        self.assertIn("workload_errors_increase", joined)
+
+    def test_window_latency_filters_old_samples_and_requires_freshness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "latency.jsonl")
+            with open(path, "w", encoding="ascii") as f:
+                for t, ms, ok in ((0.0, 1.0, True), (1.0, 2.0, True),
+                                  (2.0, 4.0, True), (4.0, None, False),
+                                  (5.0, 6.0, True)):
+                    f.write(json.dumps({"t": t, "ms": ms, "ok": ok}) + "\n")
+            got = r19c._read_window_latency(path, 1.5, 5.5)
+            self.assertEqual(got["n"], 3)
+            self.assertEqual(got["ok"], 2)
+            self.assertEqual(got["errors"], 1)
+            self.assertAlmostEqual(got["p95_ms"], 5.9, places=6)
+            self.assertEqual(got["last_monotonic"], 5.0)
+            empty = r19c._read_window_latency(path, 6.0, 7.0)
+            self.assertEqual(empty["n"], 0)
+            self.assertIsNone(empty["p95_ms"])
+
+    def test_neutral_path_check_rejects_protected_tokens(self):
+        self.assertTrue(r19c._has_protected_token(
+            "/tmp/memreduct-linux-zamak/scripts/r19c_workload.py"))
+        self.assertTrue(r19c._has_protected_token("/home/u/.capy/work/x"))
+        self.assertFalse(r19c._has_protected_token("/tmp/r19c-arm-abc/probe.py"))
+        staged = r19c._neutral_workload_root()
+        try:
+            self.assertFalse(r19c._has_protected_token(staged))
+        finally:
+            import shutil
+            shutil.rmtree(staged, ignore_errors=True)
+
     def test_analyze_cli_reads_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "records.json")
@@ -437,11 +538,13 @@ class R19CWorkloadTest(unittest.TestCase):
             ready = os.path.join(tmp, "ready.json")
             progress = os.path.join(tmp, "progress.json")
             out = os.path.join(tmp, "workload.json")
+            samples = os.path.join(tmp, "latency.jsonl")
             r = subprocess.run([
                 sys.executable, str(ROOT / "scripts" / "r19c_workload.py"),
                 "--workdir", os.path.join(tmp, "work"),
                 "--ready-file", ready, "--progress-file", progress,
-                "--out", out, "--cold-mib", "1", "--hot-mib", "1",
+                "--out", out, "--samples-file", samples,
+                "--cold-mib", "1", "--hot-mib", "1",
                 "--anon-mib", "1", "--duration", "0.3", "--probe-bytes", "4096",
                 "--request-interval-ms", "1", "--progress-interval-s", "0.1",
             ], capture_output=True, text=True, timeout=30)
@@ -449,12 +552,20 @@ class R19CWorkloadTest(unittest.TestCase):
             self.assertTrue(os.path.exists(ready))
             self.assertTrue(os.path.exists(progress))
             self.assertTrue(os.path.exists(out))
+            self.assertTrue(os.path.exists(samples))
             final = json.loads(pathlib.Path(out).read_text())
             self.assertEqual(final["errors"], 0)
             self.assertTrue(final["verify"]["ok"])
             self.assertGreater(final["completed_requests"], 0)
             self.assertIsNotNone(final["latency"]["p95_ms"])
             self.assertEqual(final["fixture"]["cold_mib"], 1)
+            self.assertEqual(final["samples_file"], samples)
+            lines = pathlib.Path(samples).read_text().splitlines()
+            self.assertGreater(len(lines), 0)
+            first = json.loads(lines[0])
+            self.assertIn("t", first)
+            self.assertIn("ms", first)
+            self.assertIn("ok", first)
 
 
 if __name__ == "__main__":
