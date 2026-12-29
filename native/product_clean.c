@@ -11,6 +11,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/utsname.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <time.h>
@@ -2544,6 +2545,28 @@ const char *mr_pc_target_kind_name(int kind)
     if (kind == MR_PC_TARGET_USED) return "used";
     if (kind == MR_PC_TARGET_AVAILABLE) return "available";
     return "none";
+}
+
+const char *mr_pc_kernel_release(void)
+{
+    static char release[128];
+    static int ready;
+    if (!ready) {
+        ready = 1;
+        struct utsname u;
+        if (uname(&u) == 0)
+            snprintf(release, sizeof release, "%s", u.release);
+        else
+            release[0] = '\0';
+    }
+    return release;
+}
+
+int mr_pc_cgroup_v2_capable(void)
+{
+    if (access("/sys/fs/cgroup", F_OK) != 0) return -1;
+    if (access("/sys/fs/cgroup/cgroup.controllers", R_OK) == 0) return 1;
+    return 0;
 }
 
 int mr_pc_batch_count(void) { return pc.batch_record_count; }

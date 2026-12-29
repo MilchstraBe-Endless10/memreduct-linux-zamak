@@ -241,6 +241,8 @@ extern fn mr_bal_bridge_product_batch_records_json() -> string
 extern fn mr_bal_bridge_product_candidate_reason() -> string
 extern fn mr_bal_bridge_product_candidate_count() -> i64
 extern fn mr_bal_bridge_product_candidate_audit_json() -> string
+extern fn mr_bal_bridge_product_kernel_release() -> string
+extern fn mr_bal_bridge_product_cgroup_v2_capable() -> i64
 extern fn mr_bal_bridge_auto_start() -> i64
 extern fn mr_bal_bridge_auto_step() -> i64
 extern fn mr_bal_bridge_auto_poll() -> i64
@@ -913,6 +915,8 @@ struct MainWindow:
     smart_candidate_reason: string
     smart_candidate_count: i64
     smart_candidate_audit_json: string
+    smart_kernel_release: string
+    smart_cgroup_v2_capable: i64
     # R18 automatic cleanup through product_clean (quick, file-only).
     auto_product_active: bool
     auto_product_last_outcome: string
@@ -1461,6 +1465,8 @@ fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_candidate_reason = mr_bal_bridge_product_candidate_reason()
     s.smart_candidate_count = mr_bal_bridge_product_candidate_count()
     s.smart_candidate_audit_json = mr_bal_bridge_product_candidate_audit_json()
+    s.smart_kernel_release = mr_bal_bridge_product_kernel_release()
+    s.smart_cgroup_v2_capable = mr_bal_bridge_product_cgroup_v2_capable()
     s.smart_pre_available = s.auto_product_last_mem_available_before
     s.smart_pre_psi_centi = -1
     s.smart_pre_refault_pages = -1
@@ -3745,6 +3751,8 @@ fn smart_open_mode(s: &mut MainWindow, mode: i64):
     s.smart_candidate_reason = ""
     s.smart_candidate_count = 0
     s.smart_candidate_audit_json = "[]"
+    s.smart_kernel_release = ""
+    s.smart_cgroup_v2_capable = -1
     s.smart_settle_ticks = 0
     s.smart_settled30 = -1
     s.smart_settled60 = -1
@@ -3963,6 +3971,8 @@ fn smart_decline(s: &mut MainWindow, reason: string):
     s.smart_candidate_reason = ""
     s.smart_candidate_count = 0
     s.smart_candidate_audit_json = "[]"
+    s.smart_kernel_release = ""
+    s.smart_cgroup_v2_capable = -1
     s.smart_folded = true
     s.smart_adv_view = 0
     let used = (s.smart_sys.memtotal_kib - s.smart_sys.memavailable_kib) * 1024
@@ -4141,6 +4151,8 @@ fn populate_smart_result(s: &mut MainWindow):
     s.smart_candidate_reason = mr_bal_bridge_product_candidate_reason()
     s.smart_candidate_count = mr_bal_bridge_product_candidate_count()
     s.smart_candidate_audit_json = mr_bal_bridge_product_candidate_audit_json()
+    s.smart_kernel_release = mr_bal_bridge_product_kernel_release()
+    s.smart_cgroup_v2_capable = mr_bal_bridge_product_cgroup_v2_capable()
     if s.smart_observed_file >= 0 and s.smart_observed_anon >= 0:
         s.smart_target_delta = s.smart_observed_file + s.smart_observed_anon
     else:
@@ -4346,6 +4358,8 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.batch_records_json = s.smart_batch_records_json
     r.candidate_count = s.smart_candidate_count
     r.candidate_audit_json = s.smart_candidate_audit_json
+    r.kernel_release = s.smart_kernel_release
+    r.cgroup_v2_capable = s.smart_cgroup_v2_capable
     r.psi_after_centi = memory.psi_some_avg10_centi() catch e: -1
     let vmstat = fs.read("/proc/vmstat") catch e: ""
     let refault_now = smart_refault_pages(&vmstat)
@@ -6902,6 +6916,7 @@ fn main():
         smart_batch_record_count: 0, smart_batch_records_json: "[]",
         smart_candidate_reason: "", smart_candidate_count: 0,
         smart_candidate_audit_json: "[]",
+        smart_kernel_release: "", smart_cgroup_v2_capable: -1,
         auto_product_active: false, auto_product_last_outcome: "", auto_product_last_stop: "",
         auto_product_last_observed_file: -1, auto_product_last_observed_anon: -1,
         auto_product_last_accepted: -1, auto_product_last_duration_ms: -1,

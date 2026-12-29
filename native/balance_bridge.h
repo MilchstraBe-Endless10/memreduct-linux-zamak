@@ -171,6 +171,8 @@ const char *mr_bal_bridge_product_batch_records_json(void);
 const char *mr_bal_bridge_product_candidate_reason(void);
 int64_t mr_bal_bridge_product_candidate_count(void);
 const char *mr_bal_bridge_product_candidate_audit_json(void);
+const char *mr_bal_bridge_product_kernel_release(void);
+int64_t mr_bal_bridge_product_cgroup_v2_capable(void);
 
 /* R18 automatic cleanup: one low-risk quick round through the unified
  * product_clean engine, paced by the GUI tick.  start returns 0 started,

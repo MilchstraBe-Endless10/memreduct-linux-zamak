@@ -373,6 +373,8 @@ static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_con
             snprintf(cand_json, sizeof cand_json, "[]");
         fprintf(f, "  \"candidate_count\": %d,\n", mr_pc_candidate_count());
         fprintf(f, "  \"candidate_audit\": %s,\n", cand_json);
+        fprintf(f, "  \"kernel_release\": \"%s\",\n", mr_pc_kernel_release());
+        fprintf(f, "  \"cgroup_v2_capable\": %d,\n", mr_pc_cgroup_v2_capable());
     }
     fprintf(f, "  \"target_bytes\": %" PRIu64 ",\n", r->target_bytes);
     fprintf(f, "  \"target_met\": %d,\n", r->target_met);
@@ -596,7 +598,8 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                ",\"causal_attribution_possible\":%d"
                ",\"zram_device_count\":%d,\"zram_devices\":%s"
                ",\"batch_count\":%d,\"batch_records\":%s"
-               ",\"candidate_count\":%d,\"candidate_audit\":%s}\n",
+               ",\"candidate_count\":%d,\"candidate_audit\":%s"
+               ",\"kernel_release\":\"%s\",\"cgroup_v2_capable\":%d}\n",
                r->host_observation_valid, r->mem_available_before,
                r->mem_available_after, r->mem_available_delta,
                r->mem_free_before, r->mem_free_after,
@@ -611,7 +614,8 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                r->host_counter_window, r->host_counter_samples,
                r->causal_attribution_possible, r->zram_device_count, zdev,
                mr_pc_batch_count(), batch_json,
-               mr_pc_candidate_count(), cand_json);
+               mr_pc_candidate_count(), cand_json,
+               mr_pc_kernel_release(), mr_pc_cgroup_v2_capable());
         return;
     }
     printf("status: %d  stop: %s  execution outcome: %s  target_met: %s\n", r->status,

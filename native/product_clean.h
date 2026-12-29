@@ -365,4 +365,10 @@ int mr_pc_candidate_get(int index, struct mr_pc_candidate_audit *out);
 int mr_pc_batches_json(char *buf, size_t cap);
 int mr_pc_candidates_json(char *buf, size_t cap);
 
+/* R19-B B0 environment metadata: kernel release is cached from uname();
+ * cgroup_v2_capable is 1 when the unified hierarchy is visible, 0 when it is
+ * explicitly absent, and -1 when it cannot be determined. */
+const char *mr_pc_kernel_release(void);
+int mr_pc_cgroup_v2_capable(void);
+
 #endif /* MEMREDUCT_PRODUCT_CLEAN_H */

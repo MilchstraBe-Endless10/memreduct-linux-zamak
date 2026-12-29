@@ -191,6 +191,8 @@ int main(void)
     printf("prod_candidates=%d,%d,%d\n", mr_pc_candidate_count(), crc, cand_shape);
     printf("prod_get_bad=%d\n", get_bad);
     printf("prod_reason=%s\n", mr_pc_candidate_reason());
+    printf("prod_kernel=%s\n", mr_pc_kernel_release());
+    printf("prod_cgroup=%d\n", mr_pc_cgroup_v2_capable());
     return 0;
 }
 """
@@ -313,6 +315,8 @@ class R19BReclaimEngineTest(unittest.TestCase):
             "mr_pc_candidate_get",
             "mr_pc_batches_json",
             "mr_pc_candidates_json",
+            "mr_pc_kernel_release",
+            "mr_pc_cgroup_v2_capable",
         ):
             self.assertIn(needle, PRODUCT_H)
 
@@ -329,11 +333,14 @@ class R19BReclaimEngineTest(unittest.TestCase):
             "mr_bal_bridge_product_candidate_reason",
             "mr_bal_bridge_product_candidate_count",
             "mr_bal_bridge_product_candidate_audit_json",
+            "mr_bal_bridge_product_kernel_release",
+            "mr_bal_bridge_product_cgroup_v2_capable",
         ):
             self.assertIn(needle, BRIDGE_H)
             self.assertIn(needle, BRIDGE_C)
         for needle in ("batch_count", "batch_records", "candidate_count",
-                       "candidate_audit"):
+                       "candidate_audit", "kernel_release",
+                       "cgroup_v2_capable"):
             self.assertIn(needle, CLI_C)
             self.assertIn(needle, SMART_ZM)
         for needle in (
@@ -342,6 +349,8 @@ class R19BReclaimEngineTest(unittest.TestCase):
             "smart_candidate_reason",
             "smart_candidate_count",
             "smart_candidate_audit_json",
+            "smart_kernel_release",
+            "smart_cgroup_v2_capable",
             "Batch progress: ",
             "批次进展：",
         ):
@@ -358,6 +367,8 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertEqual(v["prod_batches"], "0,0,[]")
         self.assertEqual(v["prod_candidates"].split(",")[1], "0")
         self.assertEqual(v["prod_candidates"].split(",")[2], "1")
+        self.assertTrue(v["prod_kernel"], "kernel release must be recorded")
+        self.assertIn(v["prod_cgroup"], ("-1", "0", "1"))
         self.assertEqual(v["prod_get_bad"], "-1")
         self.assertIn("prod_reason", v)
 

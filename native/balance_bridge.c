@@ -2417,6 +2417,14 @@ const char *mr_bal_bridge_product_candidate_audit_json(void)
     if (mr_pc_candidates_json(buf, sizeof buf) != 0) return "[]";
     return buf;
 }
+const char *mr_bal_bridge_product_kernel_release(void)
+{
+    return mr_pc_kernel_release();
+}
+int64_t mr_bal_bridge_product_cgroup_v2_capable(void)
+{
+    return mr_pc_cgroup_v2_capable();
+}
 
 /* R18 automatic cleanup: low-risk quick round through product_clean. */
 int64_t mr_bal_bridge_auto_start(void)

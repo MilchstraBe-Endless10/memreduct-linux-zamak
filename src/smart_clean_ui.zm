@@ -420,6 +420,8 @@ pub struct RunRecord:
     batch_records_json: string
     candidate_count: i64
     candidate_audit_json: string
+    kernel_release: string
+    cgroup_v2_capable: i64
 
 pub fn empty_record() -> RunRecord:
     RunRecord(schema: 2, pre_available_bytes: -1, pre_psi_centi: -1,
@@ -475,7 +477,8 @@ pub fn empty_record() -> RunRecord:
               causal_attribution_possible: 0, zram_device_count: 0,
               zram_devices_json: "[]",
               batch_record_count: -1, batch_records_json: "[]",
-              candidate_count: -1, candidate_audit_json: "[]")
+              candidate_count: -1, candidate_audit_json: "[]",
+              kernel_release: "", cgroup_v2_capable: -1)
 
 # The result page may only render when every field is either measured or
 # honestly -1: a record without a stop reason or with pending settle
@@ -746,7 +749,9 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"candidate_count\":{r.candidate_count},"
     let mut cand = r.candidate_audit_json
     if cand == "": cand = "[]"
-    out += f"\"candidate_audit\":{cand}"
+    out += f"\"candidate_audit\":{cand},"
+    out += f"\"kernel_release\":\"{json_escape(&r.kernel_release)}\","
+    out += f"\"cgroup_v2_capable\":{r.cgroup_v2_capable}"
     out += json_close_brace()
     out
 
@@ -939,6 +944,8 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.batch_records_json = json_raw_array(text, "batch_records")
     r.candidate_count = json_num(text, "candidate_count")
     r.candidate_audit_json = json_raw_array(text, "candidate_audit")
+    r.kernel_release = json_str(text, "kernel_release")
+    r.cgroup_v2_capable = json_num(text, "cgroup_v2_capable")
     r
 
 # ---- advanced-info fold state machine --------------------------------------
@@ -1260,6 +1267,8 @@ fn test_telemetry_parse_of_absent_fields_is_honest_minus_one():
     assert back.batch_records_json == "[]"
     assert back.candidate_count == -1
     assert back.candidate_audit_json == "[]"
+    assert back.kernel_release == ""
+    assert back.cgroup_v2_capable == -1
     assert not back.done_30
     assert not record_complete(&back)
 
@@ -1384,6 +1393,8 @@ fn test_r19_telemetry_schema2_round_trip():
     r.batch_records_json = "[" + ob + "\"kind\":1,\"stop\":\"none\"" + cb + "]"
     r.candidate_count = 2
     r.candidate_audit_json = "[" + ob + "\"reason\":\"ok\"" + cb + "," + ob + "\"reason\":\"dirty_high\"" + cb + "]"
+    r.kernel_release = "6.12.0-test"
+    r.cgroup_v2_capable = 1
     let text = telemetry_json(&r, 1700000000)
     assert "\"schema\":2" in text
     assert "\"deprecated_fields\"" in text
@@ -1418,6 +1429,8 @@ fn test_r19_telemetry_schema2_round_trip():
     assert back.batch_records_json == r.batch_records_json
     assert back.candidate_count == 2
     assert back.candidate_audit_json == r.candidate_audit_json
+    assert back.kernel_release == r.kernel_release
+    assert back.cgroup_v2_capable == r.cgroup_v2_capable
     assert back.zram_devices_json == r.zram_devices_json
 
 fn test_r19_schema1_legacy_outcome_is_preserved():
@@ -1477,6 +1490,8 @@ fn test_r19_unknown_stays_minus_one():
     assert r.batch_records_json == "[]"
     assert r.candidate_count == -1
     assert r.candidate_audit_json == "[]"
+    assert r.kernel_release == ""
+    assert r.cgroup_v2_capable == -1
     let text = telemetry_json(&r, 1700000000)
     assert "\"scope_file_delta_bytes\":-1" in text
     assert "\"host_mem_available_delta\":-1" in text
