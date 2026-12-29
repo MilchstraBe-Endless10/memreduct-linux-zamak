@@ -12,6 +12,7 @@
 #ifndef MEMREDUCT_PRODUCT_CLEAN_H
 #define MEMREDUCT_PRODUCT_CLEAN_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "result_attribution.h"
@@ -294,5 +295,92 @@ const char *mr_pc_target_kind_name(int kind);
 
 /* R18: page size used for page-count conversions (sysconf(_SC_PAGESIZE)). */
 int64_t mr_pc_page_size(void);
+
+/* R19-B: per-batch execution transcript and candidate audit.  These are
+ * separate from struct mr_pc_result_v2 so the R19-A ABI stays frozen. */
+#define MR_PC_MAX_BATCH_RECORDS 64
+#define MR_PC_MAX_CANDIDATE_AUDIT 64
+/* Worst-case escaped JSON for all 64 records plus fixed keys/values stays
+ * below this cap; bridge and CLI serializers use the same constant. */
+#define MR_PC_JSON_CAP (1024u * 1024u)
+
+struct mr_pc_batch_record {
+    int kind;                 /* enum mr_pc_action_kind */
+    int scope_index;
+    char scope_name[256];
+    char scope_label[128];
+    int64_t requested_bytes;
+    int64_t accepted_bytes;
+    int64_t observed_file_bytes;
+    int64_t observed_anon_bytes;
+    int64_t duration_ms;
+    int64_t psi_before_centi;
+    int64_t psi_after_centi;
+    int64_t scope_inactive_file_before;
+    int64_t scope_inactive_file_after;
+    int64_t scope_active_file_before;
+    int64_t scope_active_file_after;
+    int64_t scope_dirty_before;
+    int64_t scope_dirty_after;
+    int64_t scope_writeback_before;
+    int64_t scope_writeback_after;
+    int64_t scope_events_high_before;
+    int64_t scope_events_high_after;
+    int64_t scope_events_max_before;
+    int64_t scope_events_max_after;
+    int64_t scope_events_oom_before;
+    int64_t scope_events_oom_after;
+    int64_t scope_events_oom_kill_before;
+    int64_t scope_events_oom_kill_after;
+    int64_t scope_refault_file_before;
+    int64_t scope_refault_file_after;
+    int64_t scope_refault_delta_pages;
+    int64_t scope_local_psi_before;
+    int64_t scope_local_psi_after;
+    int64_t swap_in_pages;
+    int64_t swap_out_pages;
+    int64_t host_refault_file_pages;
+    int64_t zram_used_delta_bytes;
+    int64_t batch_cap_before;
+    int64_t batch_cap_after;
+    int64_t candidate_score;
+    int no_progress_streak;
+    char candidate_reason[64];
+    char stop[64];
+};
+
+struct mr_pc_candidate_audit {
+    char scope_name[256];
+    char scope_label[128];
+    int eligible;
+    char reason[32];
+    int64_t score;
+    int64_t inactive_file;
+    int64_t active_file;
+    int64_t file_bytes;
+    int64_t file_dirty;
+    int64_t file_writeback;
+    int64_t events_high;
+    int64_t events_max;
+    int64_t events_oom;
+    int64_t events_oom_kill;
+    int64_t refault_file_pages;
+    int64_t local_psi;
+};
+
+int mr_pc_batch_count(void);
+int mr_pc_batch_get(int index, struct mr_pc_batch_record *out);
+const char *mr_pc_candidate_reason(void);
+int64_t mr_pc_candidate_score(void);
+int mr_pc_candidate_count(void);
+int mr_pc_candidate_get(int index, struct mr_pc_candidate_audit *out);
+int mr_pc_batches_json(char *buf, size_t cap);
+int mr_pc_candidates_json(char *buf, size_t cap);
+
+/* R19-B B0 environment metadata: kernel release is cached from uname();
+ * cgroup_v2_capable is 1 when the unified hierarchy is visible, 0 when it is
+ * explicitly absent, and -1 when it cannot be determined. */
+const char *mr_pc_kernel_release(void);
+int mr_pc_cgroup_v2_capable(void);
 
 #endif /* MEMREDUCT_PRODUCT_CLEAN_H */

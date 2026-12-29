@@ -33,6 +33,44 @@ static int read_text(const char *path, char *buf, size_t cap)
     return 0;
 }
 
+static int read_file_all(const char *path, char **out)
+{
+    if (path == NULL || out == NULL) return -1;
+    *out = NULL;
+    FILE *f = fopen(path, "re");
+    if (f == NULL) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        (void)fclose(f);
+        return -2;
+    }
+    long end = ftell(f);
+    if (end < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        (void)fclose(f);
+        return -2;
+    }
+    size_t size = (size_t)end;
+    if (size == SIZE_MAX) {
+        (void)fclose(f);
+        return -2;
+    }
+    char *buf = malloc(size + 1);
+    if (buf == NULL) {
+        (void)fclose(f);
+        return -2;
+    }
+    size_t got = fread(buf, 1, size, f);
+    int extra = fgetc(f);
+    int failed = ferror(f);
+    (void)fclose(f);
+    if (got != size || extra != EOF || failed) {
+        free(buf);
+        return -2;
+    }
+    buf[size] = '\0';
+    *out = buf;
+    return 0;
+}
+
 static int64_t meminfo_kib(const char *text, const char *key)
 {
     size_t n = strlen(key);
@@ -362,6 +400,20 @@ static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_con
         else
             fprintf(f, "  \"zram_devices\": [],\n");
     }
+    {
+        static char batch_json[MR_PC_JSON_CAP];
+        if (mr_pc_batches_json(batch_json, sizeof batch_json) != 0)
+            snprintf(batch_json, sizeof batch_json, "null");
+        fprintf(f, "  \"batch_count\": %d,\n", mr_pc_batch_count());
+        fprintf(f, "  \"batch_records\": %s,\n", batch_json);
+        static char cand_json[MR_PC_JSON_CAP];
+        if (mr_pc_candidates_json(cand_json, sizeof cand_json) != 0)
+            snprintf(cand_json, sizeof cand_json, "null");
+        fprintf(f, "  \"candidate_count\": %d,\n", mr_pc_candidate_count());
+        fprintf(f, "  \"candidate_audit\": %s,\n", cand_json);
+        fprintf(f, "  \"kernel_release\": \"%s\",\n", mr_pc_kernel_release());
+        fprintf(f, "  \"cgroup_v2_capable\": %d,\n", mr_pc_cgroup_v2_capable());
+    }
     fprintf(f, "  \"target_bytes\": %" PRIu64 ",\n", r->target_bytes);
     fprintf(f, "  \"target_met\": %d,\n", r->target_met);
     fprintf(f, "  \"requested_bytes\": %" PRIu64 ",\n", r->requested_bytes);
@@ -456,6 +508,12 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
         if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
                                     zdev, sizeof zdev) != 0)
             snprintf(zdev, sizeof zdev, "[]");
+        static char batch_json[MR_PC_JSON_CAP];
+        if (mr_pc_batches_json(batch_json, sizeof batch_json) != 0)
+            snprintf(batch_json, sizeof batch_json, "null");
+        static char cand_json[MR_PC_JSON_CAP];
+        if (mr_pc_candidates_json(cand_json, sizeof cand_json) != 0)
+            snprintf(cand_json, sizeof cand_json, "null");
         printf("{\"schema\":2,\"format\":\"memreduct-cli-result\",\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
                ",\"execution_outcome_name\":\"%s\",\"execution_outcome_code\":%d"
                ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"]"
@@ -576,7 +634,10 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                ",\"host_counter_window\":\"%s\""
                ",\"host_counter_samples\":%d"
                ",\"causal_attribution_possible\":%d"
-               ",\"zram_device_count\":%d,\"zram_devices\":%s}\n",
+               ",\"zram_device_count\":%d,\"zram_devices\":%s"
+               ",\"batch_count\":%d,\"batch_records\":%s"
+               ",\"candidate_count\":%d,\"candidate_audit\":%s"
+               ",\"kernel_release\":\"%s\",\"cgroup_v2_capable\":%d}\n",
                r->host_observation_valid, r->mem_available_before,
                r->mem_available_after, r->mem_available_delta,
                r->mem_free_before, r->mem_free_after,
@@ -589,7 +650,10 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                r->settled_300s_delta,
                r->host_observation_source, r->host_observation_window,
                r->host_counter_window, r->host_counter_samples,
-               r->causal_attribution_possible, r->zram_device_count, zdev);
+               r->causal_attribution_possible, r->zram_device_count, zdev,
+               mr_pc_batch_count(), batch_json,
+               mr_pc_candidate_count(), cand_json,
+               mr_pc_kernel_release(), mr_pc_cgroup_v2_capable());
         return;
     }
     printf("status: %d  stop: %s  execution outcome: %s  target_met: %s\n", r->status,
@@ -762,10 +826,16 @@ int main(int argc, char **argv)
         const char *dir = state_dir();
         char path[640];
         snprintf(path, sizeof path, "%s/last-clean.json", dir);
-        char text[65536];
-        if (dir[0] != '\0' && read_text(path, text, sizeof text) == 0) {
+        char *text = NULL;
+        int report_rc = dir[0] != '\0' ? read_file_all(path, &text) : -1;
+        if (report_rc == 0) {
             fputs(text, stdout);
+            free(text);
             return 0;
+        }
+        if (report_rc == -2) {
+            fprintf(stderr, "memreduct-cli: failed to read report\n");
+            return 1;
         }
         do_status = 1;
     }

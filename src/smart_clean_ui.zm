@@ -415,6 +415,13 @@ pub struct RunRecord:
     causal_attribution_possible: i64
     zram_device_count: i64
     zram_devices_json: string
+    # R19-B: per-batch transcript and candidate audit, raw JSON arrays.
+    batch_record_count: i64
+    batch_records_json: string
+    candidate_count: i64
+    candidate_audit_json: string
+    kernel_release: string
+    cgroup_v2_capable: i64
 
 pub fn empty_record() -> RunRecord:
     RunRecord(schema: 2, pre_available_bytes: -1, pre_psi_centi: -1,
@@ -468,7 +475,10 @@ pub fn empty_record() -> RunRecord:
               host_observation_source: "", host_observation_window: "",
               host_counter_window: "", host_counter_samples: -1,
               causal_attribution_possible: 0, zram_device_count: 0,
-              zram_devices_json: "[]")
+              zram_devices_json: "[]",
+              batch_record_count: -1, batch_records_json: "[]",
+              candidate_count: -1, candidate_audit_json: "[]",
+              kernel_release: "", cgroup_v2_capable: -1)
 
 # The result page may only render when every field is either measured or
 # honestly -1: a record without a stop reason or with pending settle
@@ -557,6 +567,11 @@ pub fn stop_reason_text(name: &string, zh: bool) -> string:
     if name == "error": return label(zh, "Stopped: the reclaim write failed.", "已停止：回收写入失败。")
     if name == "no_cold_pages": return label(zh, "Stopped: the scope has no cold file pages left.", "已停止：该范围没有剩余冷文件页。")
     if name == "eagain": return label(zh, "Stopped: the kernel refused the request with EAGAIN.", "已停止：内核以 EAGAIN 拒绝了请求。")
+    # R19-B product engine stops.
+    if name == "no_progress": return label(zh, "Stopped early: consecutive batches produced no observed scope change.", "提前停止：连续批次没有观测到范围变化。")
+    if name == "scope_gone": return label(zh, "Stopped: the target scope disappeared before the batch.", "已停止：批次执行前目标范围已消失。")
+    if name == "scope_permission": return label(zh, "Stopped: permission to reclaim the target scope changed.", "已停止：目标范围的回收权限发生变化。")
+    if name == "scope_open_failed": return label(zh, "Stopped: the target scope could not be opened.", "已停止：无法打开目标范围。")
     # Fallback for a name this UI does not know yet (append-only executor
     # enums): never silence, never a guessed meaning.
     return label(zh, f"Unknown stop reason ({name}).", f"未知停止原因（{name}）。")
@@ -726,7 +741,17 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"zram_device_count\":{r.zram_device_count},"
     let mut zdev = r.zram_devices_json
     if zdev == "": zdev = "[]"
-    out += f"\"zram_devices\":{zdev}"
+    out += f"\"zram_devices\":{zdev},"
+    out += f"\"batch_count\":{r.batch_record_count},"
+    let mut batch = r.batch_records_json
+    if batch == "": batch = "[]"
+    out += f"\"batch_records\":{batch},"
+    out += f"\"candidate_count\":{r.candidate_count},"
+    let mut cand = r.candidate_audit_json
+    if cand == "": cand = "[]"
+    out += f"\"candidate_audit\":{cand},"
+    out += f"\"kernel_release\":\"{json_escape(&r.kernel_release)}\","
+    out += f"\"cgroup_v2_capable\":{r.cgroup_v2_capable}"
     out += json_close_brace()
     out
 
@@ -915,6 +940,12 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.zram_device_count = json_num(text, "zram_device_count")
     if r.zram_device_count < 0: r.zram_device_count = 0
     r.zram_devices_json = json_raw_array(text, "zram_devices")
+    r.batch_record_count = json_num(text, "batch_count")
+    r.batch_records_json = json_raw_array(text, "batch_records")
+    r.candidate_count = json_num(text, "candidate_count")
+    r.candidate_audit_json = json_raw_array(text, "candidate_audit")
+    r.kernel_release = json_str(text, "kernel_release")
+    r.cgroup_v2_capable = json_num(text, "cgroup_v2_capable")
     r
 
 # ---- advanced-info fold state machine --------------------------------------
@@ -1194,6 +1225,10 @@ fn test_telemetry_json_round_trip():
     r.psi_after_centi = 250
     r.done_30 = true
     r.done_60 = true
+    r.batch_record_count = 2
+    r.batch_records_json = "[{{\"kind\":1}}]"
+    r.candidate_count = 1
+    r.candidate_audit_json = "[{{\"reason\":\"ok\"}}]"
     let text = telemetry_json(&r, 1700000000)
     let back = parse_telemetry(&text)
     assert back.pre_available_bytes == r.pre_available_bytes
@@ -1213,6 +1248,10 @@ fn test_telemetry_json_round_trip():
     assert back.zram_cost_delta_kib == r.zram_cost_delta_kib
     assert back.psi_after_centi == r.psi_after_centi
     assert back.done_30 and back.done_60
+    assert back.batch_record_count == 2
+    assert back.batch_records_json == r.batch_records_json
+    assert back.candidate_count == 1
+    assert back.candidate_audit_json == r.candidate_audit_json
     assert record_complete(&back)
 
 fn test_telemetry_parse_of_absent_fields_is_honest_minus_one():
@@ -1224,6 +1263,12 @@ fn test_telemetry_parse_of_absent_fields_is_honest_minus_one():
     assert back.pre_snapshot_phase == "unknown"
     assert back.host_counter_window == ""
     assert back.host_counter_samples == -1
+    assert back.batch_record_count == -1
+    assert back.batch_records_json == "[]"
+    assert back.candidate_count == -1
+    assert back.candidate_audit_json == "[]"
+    assert back.kernel_release == ""
+    assert back.cgroup_v2_capable == -1
     assert not back.done_30
     assert not record_complete(&back)
 
@@ -1344,6 +1389,12 @@ fn test_r19_telemetry_schema2_round_trip():
     let cb = close_brace_char()
     let zsample = "[" + ob + "\"name\":\"zram0\",\"used_delta\":-1024" + cb + "," + ob + "\"name\":\"zram1\",\"used_delta\":2048" + cb + "]"
     r.zram_devices_json = zsample
+    r.batch_record_count = 2
+    r.batch_records_json = "[" + ob + "\"kind\":1,\"stop\":\"none\"" + cb + "]"
+    r.candidate_count = 2
+    r.candidate_audit_json = "[" + ob + "\"reason\":\"ok\"" + cb + "," + ob + "\"reason\":\"dirty_high\"" + cb + "]"
+    r.kernel_release = "6.12.0-test"
+    r.cgroup_v2_capable = 1
     let text = telemetry_json(&r, 1700000000)
     assert "\"schema\":2" in text
     assert "\"deprecated_fields\"" in text
@@ -1374,6 +1425,12 @@ fn test_r19_telemetry_schema2_round_trip():
     assert back.host_counter_samples == 2
     assert back.causal_attribution_possible == 0
     assert back.zram_device_count == 2
+    assert back.batch_record_count == 2
+    assert back.batch_records_json == r.batch_records_json
+    assert back.candidate_count == 2
+    assert back.candidate_audit_json == r.candidate_audit_json
+    assert back.kernel_release == r.kernel_release
+    assert back.cgroup_v2_capable == r.cgroup_v2_capable
     assert back.zram_devices_json == r.zram_devices_json
 
 fn test_r19_schema1_legacy_outcome_is_preserved():
@@ -1429,6 +1486,12 @@ fn test_r19_unknown_stays_minus_one():
     assert r.causal_attribution_possible == 0
     assert r.zram_device_count == 0
     assert r.zram_devices_json == "[]"
+    assert r.batch_record_count == -1
+    assert r.batch_records_json == "[]"
+    assert r.candidate_count == -1
+    assert r.candidate_audit_json == "[]"
+    assert r.kernel_release == ""
+    assert r.cgroup_v2_capable == -1
     let text = telemetry_json(&r, 1700000000)
     assert "\"scope_file_delta_bytes\":-1" in text
     assert "\"host_mem_available_delta\":-1" in text
