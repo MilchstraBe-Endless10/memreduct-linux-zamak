@@ -5,6 +5,8 @@ deterministic fixtures.  Source assertions bind the product engine, bridge,
 CLI and GUI telemetry to those rules without touching host /proc or cgroups.
 """
 
+import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -403,6 +405,48 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertIn("char scope[1537], label[769], reason[385], stop[385];",
                       PRODUCT_C)
         self.assertIn("char scope[1537], label[769], reason[193];", PRODUCT_C)
+
+    def test_cli_report_reader_is_not_limited_to_64k(self):
+        self.assertIn("static int read_file_all", CLI_C)
+        self.assertIn("read_file_all(path, &text)", CLI_C)
+        self.assertNotIn("char text[65536]", CLI_C)
+        with tempfile.TemporaryDirectory(prefix="r19b-cli-report-") as tmp:
+            root = pathlib.Path(tmp)
+            cli = root / "memreduct-cli"
+            subprocess.run(
+                ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                 "-pedantic", "-I", str(NATIVE),
+                 str(NATIVE / "memreduct_cli.c"),
+                 str(NATIVE / "product_clean.c"),
+                 str(NATIVE / "balance_exec.c"),
+                 str(NATIVE / "anon_reclaim.c"),
+                 str(NATIVE / "balance_reclaim.c"),
+                 str(NATIVE / "balance_policy.c"),
+                 "-o", str(cli)],
+                check=True, capture_output=True, text=True,
+            )
+            state = root / "state" / "memreduct"
+            state.mkdir(parents=True)
+            payload = json.dumps({
+                "schema": 2,
+                "format": "memreduct-cli-last-clean",
+                "batch_records": [
+                    {"i": i, "pad": "x" * 200} for i in range(400)
+                ],
+            })
+            self.assertGreater(len(payload), 65536)
+            report = state / "last-clean.json"
+            report.write_text(payload)
+            env = os.environ.copy()
+            env.update({
+                "XDG_STATE_HOME": str(root / "state"),
+                "HOME": str(root / "home"),
+            })
+            ran = subprocess.run([str(cli), "--report"], env=env,
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertEqual(ran.stdout, payload)
+            self.assertEqual(json.loads(ran.stdout)["batch_records"][-1]["i"], 399)
 
     def test_product_json_transcript_is_valid_and_empty_without_batches(self):
         v = self.values

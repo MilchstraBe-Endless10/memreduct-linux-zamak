@@ -33,6 +33,44 @@ static int read_text(const char *path, char *buf, size_t cap)
     return 0;
 }
 
+static int read_file_all(const char *path, char **out)
+{
+    if (path == NULL || out == NULL) return -1;
+    *out = NULL;
+    FILE *f = fopen(path, "re");
+    if (f == NULL) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        (void)fclose(f);
+        return -2;
+    }
+    long end = ftell(f);
+    if (end < 0 || fseek(f, 0, SEEK_SET) != 0) {
+        (void)fclose(f);
+        return -2;
+    }
+    size_t size = (size_t)end;
+    if (size == SIZE_MAX) {
+        (void)fclose(f);
+        return -2;
+    }
+    char *buf = malloc(size + 1);
+    if (buf == NULL) {
+        (void)fclose(f);
+        return -2;
+    }
+    size_t got = fread(buf, 1, size, f);
+    int extra = fgetc(f);
+    int failed = ferror(f);
+    (void)fclose(f);
+    if (got != size || extra != EOF || failed) {
+        free(buf);
+        return -2;
+    }
+    buf[size] = '\0';
+    *out = buf;
+    return 0;
+}
+
 static int64_t meminfo_kib(const char *text, const char *key)
 {
     size_t n = strlen(key);
@@ -788,10 +826,16 @@ int main(int argc, char **argv)
         const char *dir = state_dir();
         char path[640];
         snprintf(path, sizeof path, "%s/last-clean.json", dir);
-        char text[65536];
-        if (dir[0] != '\0' && read_text(path, text, sizeof text) == 0) {
+        char *text = NULL;
+        int report_rc = dir[0] != '\0' ? read_file_all(path, &text) : -1;
+        if (report_rc == 0) {
             fputs(text, stdout);
+            free(text);
             return 0;
+        }
+        if (report_rc == -2) {
+            fprintf(stderr, "memreduct-cli: failed to read report\n");
+            return 1;
         }
         do_status = 1;
     }
