@@ -1719,14 +1719,22 @@ static int pc_execute_action(const struct mr_pc_action *a)
         br->scope_active_file_before = before.active_file;
         br->scope_active_file_after = after.readable ? after.active_file : -1;
         br->scope_dirty_before = before.file_dirty;
+        br->scope_dirty_after = after.readable ? after.file_dirty : -1;
         br->scope_writeback_before = before.file_writeback;
+        br->scope_writeback_after = after.readable ? after.file_writeback : -1;
         br->scope_events_high_before = before.events_high;
+        br->scope_events_high_after = after.readable ? after.events_high : -1;
         br->scope_events_max_before = before.events_max;
+        br->scope_events_max_after = after.readable ? after.events_max : -1;
         br->scope_events_oom_before = before.events_oom;
+        br->scope_events_oom_after = after.readable ? after.events_oom : -1;
         br->scope_events_oom_kill_before = before.events_oom_kill;
+        br->scope_events_oom_kill_after = after.readable ? after.events_oom_kill : -1;
         br->scope_refault_file_before = before.refault_file;
         br->scope_refault_file_after = after.readable ? after.refault_file : -1;
         br->scope_refault_delta_pages = scope_refault_delta_pages;
+        br->scope_local_psi_before = before.local_psi;
+        br->scope_local_psi_after = after.readable ? after.local_psi : -1;
         br->swap_in_pages = swap_in_d;
         br->swap_out_pages = swap_out_d;
         br->host_refault_file_pages = refault_file_d;
@@ -2631,27 +2639,45 @@ int mr_pc_batches_json(char *buf, size_t cap)
             (long long)b->scope_active_file_after);
         mr_ra_writer_appendf(&w,
             "\"scope_dirty_before\":%lld,"
+            "\"scope_dirty_after\":%lld,"
             "\"scope_writeback_before\":%lld,"
-            "\"scope_events_high_before\":%lld,"
-            "\"scope_events_max_before\":%lld,",
+            "\"scope_writeback_after\":%lld,",
             (long long)b->scope_dirty_before,
+            (long long)b->scope_dirty_after,
             (long long)b->scope_writeback_before,
+            (long long)b->scope_writeback_after);
+        mr_ra_writer_appendf(&w,
+            "\"scope_events_high_before\":%lld,"
+            "\"scope_events_high_after\":%lld,"
+            "\"scope_events_max_before\":%lld,"
+            "\"scope_events_max_after\":%lld,",
             (long long)b->scope_events_high_before,
-            (long long)b->scope_events_max_before);
+            (long long)b->scope_events_high_after,
+            (long long)b->scope_events_max_before,
+            (long long)b->scope_events_max_after);
         mr_ra_writer_appendf(&w,
             "\"scope_events_oom_before\":%lld,"
+            "\"scope_events_oom_after\":%lld,"
             "\"scope_events_oom_kill_before\":%lld,"
-            "\"scope_refault_file_before\":%lld,"
-            "\"scope_refault_file_after\":%lld,",
+            "\"scope_events_oom_kill_after\":%lld,",
             (long long)b->scope_events_oom_before,
+            (long long)b->scope_events_oom_after,
             (long long)b->scope_events_oom_kill_before,
-            (long long)b->scope_refault_file_before,
-            (long long)b->scope_refault_file_after);
+            (long long)b->scope_events_oom_kill_after);
         mr_ra_writer_appendf(&w,
+            "\"scope_refault_file_before\":%lld,"
+            "\"scope_refault_file_after\":%lld,"
             "\"scope_refault_delta_pages\":%lld,"
+            "\"scope_local_psi_before\":%lld,"
+            "\"scope_local_psi_after\":%lld,",
+            (long long)b->scope_refault_file_before,
+            (long long)b->scope_refault_file_after,
+            (long long)b->scope_refault_delta_pages,
+            (long long)b->scope_local_psi_before,
+            (long long)b->scope_local_psi_after);
+        mr_ra_writer_appendf(&w,
             "\"swap_in_pages\":%lld,\"swap_out_pages\":%lld,"
             "\"host_refault_file_pages\":%lld,",
-            (long long)b->scope_refault_delta_pages,
             (long long)b->swap_in_pages, (long long)b->swap_out_pages,
             (long long)b->host_refault_file_pages);
         mr_ra_writer_appendf(&w,
