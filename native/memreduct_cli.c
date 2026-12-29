@@ -744,6 +744,12 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
     }
     printf("causal attribution possible: %d (host observation is concurrent)\n",
            r->causal_attribution_possible);
+    {
+        static char cand_text[MR_PC_JSON_CAP];
+        if (mr_pc_candidate_count() > 0 &&
+            mr_pc_candidates_text(cand_text, sizeof cand_text) == 0)
+            printf("candidate audit: %s\n", cand_text);
+    }
     printf("duration: %" PRId64 " ms\n", r->duration_ms);
 }
 

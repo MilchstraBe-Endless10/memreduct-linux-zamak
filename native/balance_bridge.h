@@ -172,6 +172,7 @@ const char *mr_bal_bridge_product_candidate_reason(void);
 int64_t mr_bal_bridge_product_candidate_score(void);
 int64_t mr_bal_bridge_product_candidate_count(void);
 const char *mr_bal_bridge_product_candidate_audit_json(void);
+const char *mr_bal_bridge_product_candidate_audit_text(void);
 const char *mr_bal_bridge_product_kernel_release(void);
 int64_t mr_bal_bridge_product_cgroup_v2_capable(void);
 

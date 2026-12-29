@@ -4,10 +4,10 @@
  *
  * Header-only so the product engine and standalone fixture harnesses share
  * the exact same conservative rules.  Nothing here reads /proc, /sys or a
- * cgroup; every input is a measured value handed in by the caller, with
- * refault_file_bytes normalized to bytes so it can be compared with
- * file_bytes.  Unknown measurements stay negative and are never treated as
- * zero.
+ * cgroup; every input is a measured value handed in by the caller.  Refault
+ * risk uses only a bounded recent counter delta (pages) over its measured
+ * window, never the lifetime workingset_refault_file counter.  Unknown
+ * measurements stay negative and are never treated as zero.
  */
 #ifndef MEMREDUCT_RECLAIM_SCORE_H
 #define MEMREDUCT_RECLAIM_SCORE_H
@@ -27,7 +27,8 @@ enum mr_rs_reason {
     MR_RS_REFAULT_HIGH = 5,
     MR_RS_LOCAL_PSI_HIGH = 6,
     MR_RS_TELEMETRY_MISSING = 7,
-    MR_RS_LOW_SCORE = 8
+    MR_RS_LOW_SCORE = 8,
+    MR_RS_REFAULT_UNKNOWN = 9
 };
 
 enum mr_rs_guard_stop {
@@ -53,7 +54,9 @@ struct mr_rs_scope_input {
     int64_t file_bytes;
     int64_t file_dirty;
     int64_t file_writeback;
-    int64_t refault_file_bytes;
+    int64_t refault_delta_pages;
+    int64_t refault_window_ms;
+    int64_t page_size;
     int64_t local_psi;
 };
 
@@ -102,6 +105,7 @@ static inline const char *mr_rs_reason_name(int reason)
     case MR_RS_LOCAL_PSI_HIGH: return "local_psi_high";
     case MR_RS_TELEMETRY_MISSING: return "telemetry_missing";
     case MR_RS_LOW_SCORE: return "low_score";
+    case MR_RS_REFAULT_UNKNOWN: return "refault_unknown";
     default: return "unknown";
     }
 }
@@ -121,7 +125,62 @@ static inline int64_t mr_rs_ratio_centi(int64_t part, int64_t total)
 {
     if (part <= 0 || total <= 0) return 0;
     if (part >= total) return 10000;
-    return (part * 10000) / total;
+    /* Exact floor(part * 10000 / total) without overflowing part * 10000.
+     * part < total <= INT64_MAX, so r * 2 and r + 10000 both fit uint64_t. */
+    uint64_t p = (uint64_t)part;
+    uint64_t t = (uint64_t)total;
+    uint64_t q = 0;
+    uint64_t r = 0;
+    for (int bit = 62; bit >= 0; bit--) {
+        r <<= 1;
+        q <<= 1;
+        if (r >= t) {
+            r -= t;
+            q++;
+        }
+        if ((p >> bit) & 1u) {
+            r += 10000u;
+            if (r >= t) {
+                q += r / t;
+                r %= t;
+            }
+        }
+    }
+    return q > 10000u ? 10000 : (int64_t)q;
+}
+
+static inline int64_t mr_rs_sat_mul(int64_t a, int64_t b)
+{
+    if (a <= 0 || b <= 0) return 0;
+    if (a > INT64_MAX / b) return INT64_MAX;
+    return a * b;
+}
+
+/* Recent refault bytes per second, normalized from the measured window and
+ * saturated before overflow. */
+static inline int64_t mr_rs_refault_rate_bytes(int64_t delta_pages,
+                                               int64_t page_size,
+                                               int64_t window_ms)
+{
+    if (delta_pages <= 0 || page_size <= 0 || window_ms <= 0) return 0;
+    int64_t bytes = mr_rs_sat_mul(delta_pages, page_size);
+    int64_t scaled = mr_rs_sat_mul(bytes, 1000);
+    return scaled / window_ms;
+}
+
+/* Recent refault pressure relative to the scope's current file footprint,
+ * in hundredths of a percent (10000 = 100% of file_bytes per second). */
+static inline int64_t mr_rs_refault_ratio_centi(int64_t delta_pages,
+                                                int64_t page_size,
+                                                int64_t window_ms,
+                                                int64_t file_bytes)
+{
+    if (delta_pages <= 0 || page_size <= 0 || window_ms <= 0 ||
+        file_bytes <= 0)
+        return 0;
+    int64_t rate = mr_rs_refault_rate_bytes(delta_pages, page_size,
+                                            window_ms);
+    return mr_rs_ratio_centi(rate, file_bytes);
 }
 
 static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
@@ -132,9 +191,14 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
     memset(out, 0, sizeof(*out));
     out->reason = MR_RS_TELEMETRY_MISSING;
     if (in == NULL) return 0;
-    if (in->inactive_file < 0 || in->file_bytes < 0 ||
-        in->file_dirty < 0 || in->file_writeback < 0 ||
-        in->refault_file_bytes < 0) return 0;
+    if (in->inactive_file < 0 || in->active_file < 0 ||
+        in->file_bytes < 0 || in->file_dirty < 0 ||
+        in->file_writeback < 0) return 0;
+    if (in->refault_delta_pages < 0 || in->refault_window_ms <= 0 ||
+        in->page_size <= 0) {
+        out->reason = MR_RS_REFAULT_UNKNOWN;
+        return 0;
+    }
     if (in->inactive_file < cfg->min_cold_bytes) {
         out->reason = MR_RS_NO_COLD_PAGES;
         return 0;
@@ -160,9 +224,10 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
         out->reason = MR_RS_WRITEBACK_HIGH;
         return 0;
     }
-    if (in->refault_file_bytes > 0 && in->file_bytes > 0 &&
-        mr_rs_ratio_centi(in->refault_file_bytes, in->file_bytes) >=
-            cfg->refault_ratio_centi) {
+    int64_t refault_ratio = mr_rs_refault_ratio_centi(
+        in->refault_delta_pages, in->page_size, in->refault_window_ms,
+        in->file_bytes);
+    if (refault_ratio >= cfg->refault_ratio_centi) {
         out->reason = MR_RS_REFAULT_HIGH;
         return 0;
     }
@@ -183,9 +248,8 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
         if (penalty > score / 2) penalty = score / 2;
         score -= penalty;
     }
-    if (in->refault_file_bytes > 0 && in->file_bytes > 0) {
-        int64_t ratio = mr_rs_ratio_centi(in->refault_file_bytes, in->file_bytes);
-        int64_t discount = ratio / 2;
+    if (refault_ratio > 0) {
+        int64_t discount = refault_ratio / 2;
         if (discount > 5000) discount = 5000;
         int64_t penalty = (score * discount) / 10000;
         score -= penalty;
