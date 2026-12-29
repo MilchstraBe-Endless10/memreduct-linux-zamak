@@ -4,8 +4,10 @@
  *
  * Header-only so the product engine and standalone fixture harnesses share
  * the exact same conservative rules.  Nothing here reads /proc, /sys or a
- * cgroup; every input is a measured value handed in by the caller.  Unknown
- * measurements stay negative and are never treated as zero.
+ * cgroup; every input is a measured value handed in by the caller, with
+ * refault_file_bytes normalized to bytes so it can be compared with
+ * file_bytes.  Unknown measurements stay negative and are never treated as
+ * zero.
  */
 #ifndef MEMREDUCT_RECLAIM_SCORE_H
 #define MEMREDUCT_RECLAIM_SCORE_H
@@ -51,7 +53,7 @@ struct mr_rs_scope_input {
     int64_t file_bytes;
     int64_t file_dirty;
     int64_t file_writeback;
-    int64_t refault_file;
+    int64_t refault_file_bytes;
     int64_t local_psi;
 };
 
@@ -132,7 +134,7 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
     if (in == NULL) return 0;
     if (in->inactive_file < 0 || in->file_bytes < 0 ||
         in->file_dirty < 0 || in->file_writeback < 0 ||
-        in->refault_file < 0) return 0;
+        in->refault_file_bytes < 0) return 0;
     if (in->inactive_file < cfg->min_cold_bytes) {
         out->reason = MR_RS_NO_COLD_PAGES;
         return 0;
@@ -158,8 +160,8 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
         out->reason = MR_RS_WRITEBACK_HIGH;
         return 0;
     }
-    if (in->refault_file > 0 && in->file_bytes > 0 &&
-        mr_rs_ratio_centi(in->refault_file, in->file_bytes) >=
+    if (in->refault_file_bytes > 0 && in->file_bytes > 0 &&
+        mr_rs_ratio_centi(in->refault_file_bytes, in->file_bytes) >=
             cfg->refault_ratio_centi) {
         out->reason = MR_RS_REFAULT_HIGH;
         return 0;
@@ -181,8 +183,8 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
         if (penalty > score / 2) penalty = score / 2;
         score -= penalty;
     }
-    if (in->refault_file > 0 && in->file_bytes > 0) {
-        int64_t ratio = mr_rs_ratio_centi(in->refault_file, in->file_bytes);
+    if (in->refault_file_bytes > 0 && in->file_bytes > 0) {
+        int64_t ratio = mr_rs_ratio_centi(in->refault_file_bytes, in->file_bytes);
         int64_t discount = ratio / 2;
         if (discount > 5000) discount = 5000;
         int64_t penalty = (score * discount) / 10000;

@@ -300,6 +300,9 @@ int64_t mr_pc_page_size(void);
  * separate from struct mr_pc_result_v2 so the R19-A ABI stays frozen. */
 #define MR_PC_MAX_BATCH_RECORDS 64
 #define MR_PC_MAX_CANDIDATE_AUDIT 64
+/* Worst-case escaped JSON for all 64 records plus fixed keys/values stays
+ * below this cap; bridge and CLI serializers use the same constant. */
+#define MR_PC_JSON_CAP (1024u * 1024u)
 
 struct mr_pc_batch_record {
     int kind;                 /* enum mr_pc_action_kind */
@@ -361,7 +364,7 @@ struct mr_pc_candidate_audit {
     int64_t events_max;
     int64_t events_oom;
     int64_t events_oom_kill;
-    int64_t refault_file;
+    int64_t refault_file_pages;
     int64_t local_psi;
 };
 

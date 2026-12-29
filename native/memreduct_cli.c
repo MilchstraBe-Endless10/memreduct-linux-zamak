@@ -363,14 +363,14 @@ static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_con
             fprintf(f, "  \"zram_devices\": [],\n");
     }
     {
-        char batch_json[65536];
+        static char batch_json[MR_PC_JSON_CAP];
         if (mr_pc_batches_json(batch_json, sizeof batch_json) != 0)
-            snprintf(batch_json, sizeof batch_json, "[]");
+            snprintf(batch_json, sizeof batch_json, "null");
         fprintf(f, "  \"batch_count\": %d,\n", mr_pc_batch_count());
         fprintf(f, "  \"batch_records\": %s,\n", batch_json);
-        char cand_json[65536];
+        static char cand_json[MR_PC_JSON_CAP];
         if (mr_pc_candidates_json(cand_json, sizeof cand_json) != 0)
-            snprintf(cand_json, sizeof cand_json, "[]");
+            snprintf(cand_json, sizeof cand_json, "null");
         fprintf(f, "  \"candidate_count\": %d,\n", mr_pc_candidate_count());
         fprintf(f, "  \"candidate_audit\": %s,\n", cand_json);
         fprintf(f, "  \"kernel_release\": \"%s\",\n", mr_pc_kernel_release());
@@ -470,12 +470,12 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
         if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
                                     zdev, sizeof zdev) != 0)
             snprintf(zdev, sizeof zdev, "[]");
-        char batch_json[65536];
+        static char batch_json[MR_PC_JSON_CAP];
         if (mr_pc_batches_json(batch_json, sizeof batch_json) != 0)
-            snprintf(batch_json, sizeof batch_json, "[]");
-        char cand_json[65536];
+            snprintf(batch_json, sizeof batch_json, "null");
+        static char cand_json[MR_PC_JSON_CAP];
         if (mr_pc_candidates_json(cand_json, sizeof cand_json) != 0)
-            snprintf(cand_json, sizeof cand_json, "[]");
+            snprintf(cand_json, sizeof cand_json, "null");
         printf("{\"schema\":2,\"format\":\"memreduct-cli-result\",\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
                ",\"execution_outcome_name\":\"%s\",\"execution_outcome_code\":%d"
                ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"]"

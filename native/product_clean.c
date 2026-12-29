@@ -1074,7 +1074,7 @@ static int pc_choose_action(void)
             audit.events_max = s->events_max;
             audit.events_oom = s->events_oom;
             audit.events_oom_kill = s->events_oom_kill;
-            audit.refault_file = s->refault_file;
+            audit.refault_file_pages = s->refault_file;
             audit.local_psi = s->local_psi;
             audit.score = -1;
             if (s->protected_reason != 0) {
@@ -1095,7 +1095,15 @@ static int pc_choose_action(void)
                     in.file_bytes = s->file;
                     in.file_dirty = s->file_dirty;
                     in.file_writeback = s->file_writeback;
-                    in.refault_file = s->refault_file;
+                    int64_t page_size = mr_pc_page_size();
+                    int64_t refault_bytes = s->refault_file;
+                    if (refault_bytes > 0) {
+                        if (refault_bytes > INT64_MAX / page_size)
+                            refault_bytes = INT64_MAX;
+                        else
+                            refault_bytes *= page_size;
+                    }
+                    in.refault_file_bytes = refault_bytes;
                     in.local_psi = s->local_psi;
                     struct mr_rs_scope_score sc;
                     mr_rs_scope_score(&rcfg, &in, &sc);
@@ -2614,7 +2622,7 @@ int mr_pc_batches_json(char *buf, size_t cap)
     mr_ra_writer_append(&w, "[");
     for (int i = 0; i < pc.batch_record_count; i++) {
         const struct mr_pc_batch_record *b = &pc.batch_records[i];
-        char scope[1024], label[512], reason[256], stop[256];
+        char scope[1537], label[769], reason[385], stop[385];
         mr_ra_json_escape(b->scope_name, scope, sizeof scope);
         mr_ra_json_escape(b->scope_label, label, sizeof label);
         mr_ra_json_escape(b->candidate_reason, reason, sizeof reason);
@@ -2710,7 +2718,7 @@ int mr_pc_candidates_json(char *buf, size_t cap)
     mr_ra_writer_append(&w, "[");
     for (int i = 0; i < pc.candidate_audit_count; i++) {
         const struct mr_pc_candidate_audit *c = &pc.candidate_audit[i];
-        char scope[1024], label[512], reason[128];
+        char scope[1537], label[769], reason[193];
         mr_ra_json_escape(c->scope_name, scope, sizeof scope);
         mr_ra_json_escape(c->scope_label, label, sizeof label);
         mr_ra_json_escape(c->reason, reason, sizeof reason);
@@ -2730,10 +2738,10 @@ int mr_pc_candidates_json(char *buf, size_t cap)
         mr_ra_writer_appendf(&w,
             "\"events_high\":%lld,\"events_max\":%lld,"
             "\"events_oom\":%lld,\"events_oom_kill\":%lld,"
-            "\"refault_file\":%lld,\"local_psi\":%lld}",
+            "\"refault_file_pages\":%lld,\"local_psi\":%lld}",
             (long long)c->events_high, (long long)c->events_max,
             (long long)c->events_oom, (long long)c->events_oom_kill,
-            (long long)c->refault_file, (long long)c->local_psi);
+            (long long)c->refault_file_pages, (long long)c->local_psi);
     }
     mr_ra_writer_append(&w, "]");
     if (w.overflow) { buf[0] = '\0'; return -1; }

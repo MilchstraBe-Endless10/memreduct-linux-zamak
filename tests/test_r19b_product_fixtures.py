@@ -245,6 +245,27 @@ class R19BProductFixturesTest(unittest.TestCase):
         self.assertEqual(v["execution_outcome"], "8", v)
         self.assertEqual(v["accepted"], "0", v)
 
+    def test_kernel_refault_page_count_is_normalized_to_bytes(self):
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        refault_pages = (128 * MIB) // page_size
+        v = self.run_mode({
+            "app-refault.App-1.scope": {
+                "workingset_refault_file": refault_pages,
+            },
+            "app-cold.App-2.scope": {"workingset_refault_file": 0},
+        }, "run")
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["batches"], "1", v)
+        batches = json.loads(v["batch_json"])
+        self.assertEqual(batches[0]["scope"], "app-cold.App-2.scope")
+        candidates = json.loads(v["candidate_json"])
+        reasons = {c["scope"]: c["reason"] for c in candidates}
+        self.assertEqual(reasons["app-refault.App-1.scope"], "refault_high")
+        self.assertEqual(reasons["app-cold.App-2.scope"], "ok")
+        refault_candidate = next(
+            c for c in candidates if c["scope"] == "app-refault.App-1.scope")
+        self.assertEqual(refault_candidate["refault_file_pages"], refault_pages)
+
     def test_missing_metrics_fail_closed_with_telemetry_missing_reason(self):
         v = self.run_mode({
             "app-unknown.App-1.scope": {

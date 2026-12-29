@@ -49,7 +49,7 @@ int main(void)
     in.file_bytes = 96LL * 1024 * 1024;
     in.file_dirty = 1LL * 1024 * 1024;
     in.file_writeback = 0;
-    in.refault_file = 0;
+    in.refault_file_bytes = 0;
     in.local_psi = 100;
     print_score("score_ok", &cfg, &in);
 
@@ -67,7 +67,7 @@ int main(void)
     print_score("score_writeback_high", &cfg, &t);
 
     t = in;
-    t.refault_file = 16LL * 1024 * 1024;
+    t.refault_file_bytes = 16LL * 1024 * 1024;
     print_score("score_refault_high", &cfg, &t);
 
     t = in;
@@ -86,9 +86,9 @@ int main(void)
     print_score("score_high_active", &cfg, &t);
 
     t = in;
-    t.refault_file = 0;
+    t.refault_file_bytes = 0;
     print_score("score_no_refault", &cfg, &t);
-    t.refault_file = 4LL * 1024 * 1024;
+    t.refault_file_bytes = 4LL * 1024 * 1024;
     print_score("score_some_refault", &cfg, &t);
 
     t = in;
@@ -303,6 +303,9 @@ class R19BReclaimEngineTest(unittest.TestCase):
             'strcmp(key, "file_writeback")',
             'openat(fd, "memory.events"',
             'mr_rs_scope_score(&rcfg, &in, &sc)',
+            'in.refault_file_bytes = refault_bytes;',
+            'refault_bytes *= page_size;',
+            'char scope[1537]',
             'mr_rs_next_batch_cap(batch_cap_before',
             'mr_rs_no_progress_step(pc.no_progress_streak',
             'mr_rs_guard_eval(&gi, &gr)',
@@ -359,11 +362,18 @@ class R19BReclaimEngineTest(unittest.TestCase):
         ):
             self.assertIn(needle, BRIDGE_H)
             self.assertIn(needle, BRIDGE_C)
+        self.assertIn("static char buf[MR_PC_JSON_CAP];", BRIDGE_C)
+        self.assertIn('return "null";', BRIDGE_C)
+        self.assertNotIn("char buf[65536]", BRIDGE_C)
         for needle in ("batch_count", "batch_records", "candidate_count",
                        "candidate_audit", "kernel_release",
                        "cgroup_v2_capable"):
             self.assertIn(needle, CLI_C)
             self.assertIn(needle, SMART_ZM)
+        self.assertIn("static char batch_json[MR_PC_JSON_CAP];", CLI_C)
+        self.assertIn("static char cand_json[MR_PC_JSON_CAP];", CLI_C)
+        self.assertIn('snprintf(batch_json, sizeof batch_json, "null");', CLI_C)
+        self.assertNotIn("char batch_json[65536]", CLI_C)
         for needle in (
             "smart_batch_record_count",
             "smart_batch_records_json",
@@ -382,6 +392,17 @@ class R19BReclaimEngineTest(unittest.TestCase):
         for name in ("no_progress", "scope_gone", "scope_permission",
                      "scope_open_failed"):
             self.assertIn(f'if name == "{name}"', SMART_ZM)
+
+    def test_json_buffers_cover_worst_case_transcript(self):
+        self.assertIn("#define MR_PC_JSON_CAP (1024u * 1024u)", PRODUCT_H)
+        cap = 1024 * 1024
+        batch_worst = 64 * (1536 + 768 + 384 + 384 + 4096)
+        cand_worst = 64 * (1536 + 768 + 192 + 2048)
+        self.assertGreaterEqual(cap, batch_worst)
+        self.assertGreaterEqual(cap, cand_worst)
+        self.assertIn("char scope[1537], label[769], reason[385], stop[385];",
+                      PRODUCT_C)
+        self.assertIn("char scope[1537], label[769], reason[193];", PRODUCT_C)
 
     def test_product_json_transcript_is_valid_and_empty_without_batches(self):
         v = self.values

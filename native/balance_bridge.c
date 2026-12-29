@@ -2399,8 +2399,8 @@ int64_t mr_bal_bridge_product_batch_count(void)
 }
 const char *mr_bal_bridge_product_batch_records_json(void)
 {
-    static char buf[65536];
-    if (mr_pc_batches_json(buf, sizeof buf) != 0) return "[]";
+    static char buf[MR_PC_JSON_CAP];
+    if (mr_pc_batches_json(buf, sizeof buf) != 0) return "null";
     return buf;
 }
 const char *mr_bal_bridge_product_candidate_reason(void)
@@ -2417,8 +2417,8 @@ int64_t mr_bal_bridge_product_candidate_count(void)
 }
 const char *mr_bal_bridge_product_candidate_audit_json(void)
 {
-    static char buf[65536];
-    if (mr_pc_candidates_json(buf, sizeof buf) != 0) return "[]";
+    static char buf[MR_PC_JSON_CAP];
+    if (mr_pc_candidates_json(buf, sizeof buf) != 0) return "null";
     return buf;
 }
 const char *mr_bal_bridge_product_kernel_release(void)
