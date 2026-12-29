@@ -51,7 +51,9 @@ int main(void)
     in.file_bytes = 96LL * 1024 * 1024;
     in.file_dirty = 1LL * 1024 * 1024;
     in.file_writeback = 0;
-    in.refault_file_bytes = 0;
+    in.refault_delta_pages = 0;
+    in.refault_window_ms = 200;
+    in.page_size = 4096;
     in.local_psi = 100;
     print_score("score_ok", &cfg, &in);
 
@@ -69,7 +71,7 @@ int main(void)
     print_score("score_writeback_high", &cfg, &t);
 
     t = in;
-    t.refault_file_bytes = 16LL * 1024 * 1024;
+    t.refault_delta_pages = 4096;
     print_score("score_refault_high", &cfg, &t);
 
     t = in;
@@ -81,6 +83,22 @@ int main(void)
     print_score("score_telemetry_missing", &cfg, &t);
 
     t = in;
+    t.active_file = -1;
+    print_score("score_active_missing", &cfg, &t);
+
+    t = in;
+    t.refault_delta_pages = -1;
+    print_score("score_refault_unknown_reset", &cfg, &t);
+
+    t = in;
+    t.refault_window_ms = 0;
+    print_score("score_refault_unknown_window", &cfg, &t);
+
+    t = in;
+    t.page_size = 0;
+    print_score("score_refault_unknown_page_size", &cfg, &t);
+
+    t = in;
     t.active_file = 0;
     print_score("score_no_active", &cfg, &t);
     t.active_file = 64LL * 1024 * 1024;
@@ -88,9 +106,9 @@ int main(void)
     print_score("score_high_active", &cfg, &t);
 
     t = in;
-    t.refault_file_bytes = 0;
+    t.refault_delta_pages = 0;
     print_score("score_no_refault", &cfg, &t);
-    t.refault_file_bytes = 4LL * 1024 * 1024;
+    t.refault_delta_pages = 32;
     print_score("score_some_refault", &cfg, &t);
 
     t = in;
@@ -128,6 +146,19 @@ int main(void)
     streak = 0;
     int reset = mr_rs_no_progress_step(1, 4096, &streak);
     printf("no_progress_reset=%d,%d\n", reset, streak);
+
+    printf("ratio_equal=%lld\n",
+           (long long)mr_rs_ratio_centi(INT64_MAX, INT64_MAX));
+    printf("ratio_huge=%lld\n",
+           (long long)mr_rs_ratio_centi(INT64_MAX - 1, INT64_MAX));
+    printf("ratio_half=%lld\n",
+           (long long)mr_rs_ratio_centi(INT64_MAX / 2, INT64_MAX));
+    printf("ratio_small=%lld\n", (long long)mr_rs_ratio_centi(1, 2));
+    printf("refault_ratio_huge=%lld\n",
+           (long long)mr_rs_refault_ratio_centi(INT64_MAX, 4096, 200,
+                                                 128LL * 1024 * 1024));
+    printf("refault_rate_huge=%lld\n",
+           (long long)mr_rs_refault_rate_bytes(INT64_MAX, 4096, 200));
 
     struct mr_rs_guard_input gi;
     memset(&gi, 0, sizeof gi);
@@ -270,6 +301,14 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertTrue(v["score_psi_high"].endswith(",local_psi_high"))
         self.assertTrue(v["score_telemetry_missing"].startswith("0,0,"))
         self.assertTrue(v["score_telemetry_missing"].endswith(",telemetry_missing"))
+        self.assertTrue(v["score_active_missing"].startswith("0,0,"))
+        self.assertTrue(v["score_active_missing"].endswith(",telemetry_missing"))
+        self.assertTrue(v["score_refault_unknown_reset"].startswith("0,0,"))
+        self.assertTrue(v["score_refault_unknown_reset"].endswith(",refault_unknown"))
+        self.assertTrue(v["score_refault_unknown_window"].startswith("0,0,"))
+        self.assertTrue(v["score_refault_unknown_window"].endswith(",refault_unknown"))
+        self.assertTrue(v["score_refault_unknown_page_size"].startswith("0,0,"))
+        self.assertTrue(v["score_refault_unknown_page_size"].endswith(",refault_unknown"))
 
     def test_scoring_discounts_active_refault_and_local_psi(self):
         v = self.values
@@ -278,6 +317,16 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertGreater(score("score_no_active"), score("score_high_active"))
         self.assertGreater(score("score_no_refault"), score("score_some_refault"))
         self.assertGreater(score("score_no_psi"), score("score_penalty_psi"))
+
+    def test_ratio_and_huge_refault_math_does_not_overflow(self):
+        v = self.values
+        self.assertEqual(v["ratio_equal"], "10000")
+        self.assertEqual(v["ratio_huge"], "9999")
+        self.assertEqual(v["ratio_small"], "5000")
+        self.assertGreaterEqual(int(v["ratio_half"]), 4999)
+        self.assertLessEqual(int(v["ratio_half"]), 5000)
+        self.assertEqual(v["refault_ratio_huge"], "10000")
+        self.assertGreater(int(v["refault_rate_huge"]), 0)
 
     def test_adaptive_batch_cap_grows_and_shrinks_with_yield(self):
         v = self.values
@@ -305,8 +354,15 @@ class R19BReclaimEngineTest(unittest.TestCase):
             'strcmp(key, "file_writeback")',
             'openat(fd, "memory.events"',
             'mr_rs_scope_score(&rcfg, &in, &sc)',
-            'in.refault_file_bytes = refault_bytes;',
-            'refault_bytes *= page_size;',
+            'in.refault_delta_pages = s->refault_delta_pages;',
+            'in.refault_window_ms = s->refault_window_ms;',
+            'in.page_size = page_size;',
+            'PC_REFAULT_WINDOW_MS',
+            's->refault_delta_pages = -1;',
+            'pc_scope_identity_same(s, &after)',
+            'mr_ra_counter_delta(s->refault_before_pages, after.refault_file',
+            'audit.refault_delta_pages = s->refault_delta_pages;',
+            'audit.refault_window_ms = s->refault_window_ms;',
             'char scope[1537]',
             'mr_rs_next_batch_cap(batch_cap_before',
             'mr_rs_no_progress_step(pc.no_progress_streak',
@@ -323,12 +379,19 @@ class R19BReclaimEngineTest(unittest.TestCase):
             'br->scope_local_psi_after',
             'mr_pc_batches_json',
             'mr_pc_candidates_json',
+            'mr_pc_candidates_text',
             'mr_ra_counter_delta(before.refault_file, after.refault_file',
-            'strstr(rel, "dsh-")',
-            'strcmp(rel, self_rel) == 0',
+            'pc_set_stop("refault")',
+            'if (scope_refault_delta_pages < 0)',
+            'strstr(s->rel, "dsh-")',
+            'strcmp(s->rel, self_rel) == 0',
             'pc_protect_scope(s, 8)',
         ):
             self.assertIn(needle, PRODUCT_C)
+        self.assertIn("MR_RS_REFAULT_UNKNOWN", SCORE_H)
+        self.assertIn("refault_delta_pages", SCORE_H)
+        self.assertIn("refault_window_ms", SCORE_H)
+        self.assertIn("in->active_file < 0 ||", SCORE_H)
         for needle in (
             "struct mr_pc_batch_record",
             "struct mr_pc_candidate_audit",
@@ -340,6 +403,9 @@ class R19BReclaimEngineTest(unittest.TestCase):
             "mr_pc_candidate_get",
             "mr_pc_batches_json",
             "mr_pc_candidates_json",
+            "mr_pc_candidates_text",
+            "refault_delta_pages",
+            "refault_window_ms",
             "mr_pc_kernel_release",
             "mr_pc_cgroup_v2_capable",
         ):
@@ -359,6 +425,7 @@ class R19BReclaimEngineTest(unittest.TestCase):
             "mr_bal_bridge_product_candidate_score",
             "mr_bal_bridge_product_candidate_count",
             "mr_bal_bridge_product_candidate_audit_json",
+            "mr_bal_bridge_product_candidate_audit_text",
             "mr_bal_bridge_product_kernel_release",
             "mr_bal_bridge_product_cgroup_v2_capable",
         ):
@@ -374,6 +441,8 @@ class R19BReclaimEngineTest(unittest.TestCase):
             self.assertIn(needle, SMART_ZM)
         self.assertIn("static char batch_json[MR_PC_JSON_CAP];", CLI_C)
         self.assertIn("static char cand_json[MR_PC_JSON_CAP];", CLI_C)
+        self.assertIn("mr_pc_candidates_text", CLI_C)
+        self.assertIn("candidate audit: ", CLI_C)
         self.assertIn('snprintf(batch_json, sizeof batch_json, "null");', CLI_C)
         self.assertNotIn("char batch_json[65536]", CLI_C)
         for needle in (
@@ -383,6 +452,10 @@ class R19BReclaimEngineTest(unittest.TestCase):
             "smart_candidate_score",
             "smart_candidate_count",
             "smart_candidate_audit_json",
+            "smart_candidate_audit_text",
+            "mr_bal_bridge_product_candidate_audit_text",
+            "Candidate audit: ",
+            "候选审计：",
             "smart_kernel_release",
             "smart_cgroup_v2_capable",
             "Batch progress: ",
@@ -405,6 +478,10 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertIn("char scope[1537], label[769], reason[385], stop[385];",
                       PRODUCT_C)
         self.assertIn("char scope[1537], label[769], reason[193];", PRODUCT_C)
+        for key in ("refault_before_pages", "refault_after_pages",
+                    "refault_delta_pages", "refault_window_ms",
+                    "refault_rate_bytes_per_s", "refault_ratio_centi"):
+            self.assertIn(key, PRODUCT_C)
 
     def test_cli_report_reader_is_not_limited_to_64k(self):
         self.assertIn("static int read_file_all", CLI_C)

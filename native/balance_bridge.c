@@ -2421,6 +2421,12 @@ const char *mr_bal_bridge_product_candidate_audit_json(void)
     if (mr_pc_candidates_json(buf, sizeof buf) != 0) return "null";
     return buf;
 }
+const char *mr_bal_bridge_product_candidate_audit_text(void)
+{
+    static char buf[MR_PC_JSON_CAP];
+    if (mr_pc_candidates_text(buf, sizeof buf) != 0) return "";
+    return buf;
+}
 const char *mr_bal_bridge_product_kernel_release(void)
 {
     return mr_pc_kernel_release();

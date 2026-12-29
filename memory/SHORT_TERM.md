@@ -540,3 +540,12 @@
 - 未执行/红线：无真实 PAGEOUT、无全局 drop_caches、无 Swap/ZRAM/swapoff、不杀用户应用、
   不改 Polkit/PAM、不覆盖系统安装文件、M1 不默认启用；合并需 Owner 批准（R11 批准项见
   `docs/R10-FINAL-ACCEPTANCE.md` §5）。
+
+## 2026-12-29 R19-B.1 修正 refault 累积计数误用（fix/issue-68-refault-window，a0070f8）
+
+- 基线 `feat/r18-product-completeness` @ `147760b`；实现提交 `a0070f85a134fcf1c58b1154f639db4cca1321a4`（tree `36cd76a2...`）。
+- 候选评分改为 250ms 单调时钟窗口内每 scope before/after `workingset_refault_file` 差值；记录窗口时长、before/after/delta，并按近期速率字节/秒与当前 `file_bytes` 比较（默认 10%/s 阈值）；生命周期计数只保留为审计快照。
+- 新增 scope 目录 `(dev,ino)` 身份校验；计数器下降/重置、scope 消失/替换、缺字段、采样截断或窗口无效时 `refault_delta_pages=-1`，候选理由 `refault_unknown` 失败关闭；`active_file<0` 归 `telemetry_missing`；比例运算改为逐位精确除法避免 `part*10000` 溢出；执行阶段 before/after refault guard 对 unknown 以 stop `refault` 失败关闭。
+- 候选审计 JSON/CLI/GUI 增加 `refault_before_pages`/`after_pages`/`delta_pages`/`window_ms`/`rate_bytes_per_s`/`ratio_centi` 与可读摘要；未改冻结的 `mr_pc_result`/`mr_pc_result_v2` ABI，未放宽任何保护或 PSI/Swap I/O/取消门。
+- 定向验证（当前提交）：`test_r19b_reclaim_engine`+`test_r19b_product_fixtures`+`test_r19_result_attribution`+`test_r19_execution_accounting`+`test_publication_hygiene` 52 OK；`test_smart_clean_ui` 45 OK（含 zam test 202/202）；`zam check`/`zam test`/`zam build` OK；shell syntax、diff check OK。完整 Python 全量与远端 CI 绑定最终 head 执行（结果记录于 PR）。
+- 未执行：正式 R19-C 效果实验、日常宿主机强制制造 eligible、真实 Hyprland 输入；下一步按 Issue #69 在隔离环境启动。

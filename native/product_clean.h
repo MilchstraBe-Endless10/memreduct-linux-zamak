@@ -366,6 +366,14 @@ struct mr_pc_candidate_audit {
     int64_t events_oom_kill;
     int64_t refault_file_pages;
     int64_t local_psi;
+    /* R19-B.1: recent refault window.  Unknown values are -1; the lifetime
+     * counter above is kept only as an audit snapshot, never as risk input. */
+    int64_t refault_before_pages;
+    int64_t refault_after_pages;
+    int64_t refault_delta_pages;
+    int64_t refault_window_ms;
+    int64_t refault_rate_bytes_per_s;
+    int64_t refault_ratio_centi;
 };
 
 int mr_pc_batch_count(void);
@@ -376,6 +384,7 @@ int mr_pc_candidate_count(void);
 int mr_pc_candidate_get(int index, struct mr_pc_candidate_audit *out);
 int mr_pc_batches_json(char *buf, size_t cap);
 int mr_pc_candidates_json(char *buf, size_t cap);
+int mr_pc_candidates_text(char *buf, size_t cap);
 
 /* R19-B B0 environment metadata: kernel release is cached from uname();
  * cgroup_v2_capable is 1 when the unified hierarchy is visible, 0 when it is

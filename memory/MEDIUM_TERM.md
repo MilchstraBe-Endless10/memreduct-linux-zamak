@@ -1,4 +1,9 @@
 # 中期记忆 / Roadmap State
+
+## 2026-12-29 R19-B.1：refault 窗口语义修复，R19-C 仍待隔离实验
+
+- R19-A.1（PR #66）与 R19-B（PR #67）已合入 `feat/r18-product-completeness`；Issue #68 修复提交 `a0070f8`（分支 `fix/issue-68-refault-window`）：候选评分改用 250ms 窗口近期 refault 增量，unknown/重置/scope 替换 fail-closed，`active_file<0` 归 telemetry_missing，溢出安全比例运算，JSON/CLI/GUI 候选审计显示窗口与 delta。
+- 当前阶段仍是 R19-C 前置修复；正式高影响效果验证仅在隔离 VM/一次性镜像/明确授权的专用测试机按 Issue #69 执行，不在日常桌面宿主机强制制造 eligible，不以 8–9 GiB used 为目标。
 更新时间：2026-11-07；当前真实状态以本节为准，后续各节均为有日期的历史快照。
 
 ## 2026-11-07 当前补充：R5 v4 syscall 实际发生但被驻留量限幅；结果界面修正
