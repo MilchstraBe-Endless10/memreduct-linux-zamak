@@ -243,7 +243,7 @@ class R19BProductFixturesTest(unittest.TestCase):
         self.assertEqual(reasons["app-dirty.App-1.scope"], "dirty_high")
         self.assertEqual(reasons["app-cold.App-2.scope"], "ok")
         self.assertEqual(v["execution_outcome"], "8", v)
-        self.assertEqual(v["accepted"], str(32 * MIB), v)
+        self.assertEqual(v["accepted"], "0", v)
 
     def test_missing_metrics_fail_closed_with_telemetry_missing_reason(self):
         v = self.run_mode({
