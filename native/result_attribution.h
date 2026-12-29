@@ -119,6 +119,8 @@ static inline int mr_ra_stop_is_error(const char *stop)
     if (stop == NULL) return 0;
     return strcmp(stop, "error") == 0 ||
            strcmp(stop, "scope_open_failed") == 0 ||
+           strcmp(stop, "scope_gone") == 0 ||
+           strcmp(stop, "scope_permission") == 0 ||
            strcmp(stop, "write_error") == 0 ||
            strcmp(stop, "short_write") == 0 ||
            strcmp(stop, "identity_changed") == 0;

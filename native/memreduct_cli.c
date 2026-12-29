@@ -362,6 +362,18 @@ static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_con
         else
             fprintf(f, "  \"zram_devices\": [],\n");
     }
+    {
+        char batch_json[65536];
+        if (mr_pc_batches_json(batch_json, sizeof batch_json) != 0)
+            snprintf(batch_json, sizeof batch_json, "[]");
+        fprintf(f, "  \"batch_count\": %d,\n", mr_pc_batch_count());
+        fprintf(f, "  \"batch_records\": %s,\n", batch_json);
+        char cand_json[65536];
+        if (mr_pc_candidates_json(cand_json, sizeof cand_json) != 0)
+            snprintf(cand_json, sizeof cand_json, "[]");
+        fprintf(f, "  \"candidate_count\": %d,\n", mr_pc_candidate_count());
+        fprintf(f, "  \"candidate_audit\": %s,\n", cand_json);
+    }
     fprintf(f, "  \"target_bytes\": %" PRIu64 ",\n", r->target_bytes);
     fprintf(f, "  \"target_met\": %d,\n", r->target_met);
     fprintf(f, "  \"requested_bytes\": %" PRIu64 ",\n", r->requested_bytes);
@@ -456,6 +468,12 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
         if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
                                     zdev, sizeof zdev) != 0)
             snprintf(zdev, sizeof zdev, "[]");
+        char batch_json[65536];
+        if (mr_pc_batches_json(batch_json, sizeof batch_json) != 0)
+            snprintf(batch_json, sizeof batch_json, "[]");
+        char cand_json[65536];
+        if (mr_pc_candidates_json(cand_json, sizeof cand_json) != 0)
+            snprintf(cand_json, sizeof cand_json, "[]");
         printf("{\"schema\":2,\"format\":\"memreduct-cli-result\",\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
                ",\"execution_outcome_name\":\"%s\",\"execution_outcome_code\":%d"
                ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"]"
@@ -576,7 +594,9 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                ",\"host_counter_window\":\"%s\""
                ",\"host_counter_samples\":%d"
                ",\"causal_attribution_possible\":%d"
-               ",\"zram_device_count\":%d,\"zram_devices\":%s}\n",
+               ",\"zram_device_count\":%d,\"zram_devices\":%s"
+               ",\"batch_count\":%d,\"batch_records\":%s"
+               ",\"candidate_count\":%d,\"candidate_audit\":%s}\n",
                r->host_observation_valid, r->mem_available_before,
                r->mem_available_after, r->mem_available_delta,
                r->mem_free_before, r->mem_free_after,
@@ -589,7 +609,9 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                r->settled_300s_delta,
                r->host_observation_source, r->host_observation_window,
                r->host_counter_window, r->host_counter_samples,
-               r->causal_attribution_possible, r->zram_device_count, zdev);
+               r->causal_attribution_possible, r->zram_device_count, zdev,
+               mr_pc_batch_count(), batch_json,
+               mr_pc_candidate_count(), cand_json);
         return;
     }
     printf("status: %d  stop: %s  execution outcome: %s  target_met: %s\n", r->status,

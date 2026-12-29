@@ -166,6 +166,11 @@ int64_t mr_bal_bridge_product_causal_attribution_possible(void);
 int64_t mr_bal_bridge_product_zram_device_count(void);
 const char *mr_bal_bridge_product_zram_devices_json(void);
 const char *mr_bal_bridge_product_zram_devices_text(void);
+int64_t mr_bal_bridge_product_batch_count(void);
+const char *mr_bal_bridge_product_batch_records_json(void);
+const char *mr_bal_bridge_product_candidate_reason(void);
+int64_t mr_bal_bridge_product_candidate_count(void);
+const char *mr_bal_bridge_product_candidate_audit_json(void);
 
 /* R18 automatic cleanup: one low-risk quick round through the unified
  * product_clean engine, paced by the GUI tick.  start returns 0 started,

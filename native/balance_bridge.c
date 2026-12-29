@@ -2393,6 +2393,30 @@ const char *mr_bal_bridge_product_zram_devices_text(void)
         return "";
     return buf;
 }
+int64_t mr_bal_bridge_product_batch_count(void)
+{
+    return mr_pc_batch_count();
+}
+const char *mr_bal_bridge_product_batch_records_json(void)
+{
+    static char buf[65536];
+    if (mr_pc_batches_json(buf, sizeof buf) != 0) return "[]";
+    return buf;
+}
+const char *mr_bal_bridge_product_candidate_reason(void)
+{
+    return mr_pc_candidate_reason();
+}
+int64_t mr_bal_bridge_product_candidate_count(void)
+{
+    return mr_pc_candidate_count();
+}
+const char *mr_bal_bridge_product_candidate_audit_json(void)
+{
+    static char buf[65536];
+    if (mr_pc_candidates_json(buf, sizeof buf) != 0) return "[]";
+    return buf;
+}
 
 /* R18 automatic cleanup: low-risk quick round through product_clean. */
 int64_t mr_bal_bridge_auto_start(void)

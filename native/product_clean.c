@@ -19,6 +19,7 @@
 #include "product_clean.h"
 #include "balance_exec.h"
 #include "anon_reclaim.h"
+#include "reclaim_score.h"
 #include "zram_stats.h"
 
 #define MIB (1024ull * 1024ull)
@@ -42,9 +43,16 @@ struct pc_scope {
     int64_t inactive_anon;
     int64_t refault_file;
     int64_t refault_anon;
+    int64_t file_dirty;
+    int64_t file_writeback;
+    int64_t events_high;
+    int64_t events_max;
+    int64_t events_oom;
+    int64_t events_oom_kill;
     int64_t swap_current;
     int64_t swapcached;
     int64_t local_psi;
+    int64_t batch_cap;
     int64_t write_bytes_at_scan;
     int64_t scan_ms;
     int proc_count;
@@ -104,6 +112,12 @@ struct pc_scope_stats {
     int64_t inactive_anon;
     int64_t refault_file;
     int64_t refault_anon;
+    int64_t file_dirty;
+    int64_t file_writeback;
+    int64_t events_high;
+    int64_t events_max;
+    int64_t events_oom;
+    int64_t events_oom_kill;
     int64_t swap_current;
     int64_t swapcached;
     int64_t local_psi;
@@ -185,6 +199,13 @@ struct pc_state {
     int64_t host_refault_file_before;
     int host_counter_begin_valid;
     uint64_t batches_accepted;
+    struct mr_pc_batch_record batch_records[MR_PC_MAX_BATCH_RECORDS];
+    int batch_record_count;
+    struct mr_pc_candidate_audit candidate_audit[MR_PC_MAX_CANDIDATE_AUDIT];
+    int candidate_audit_count;
+    int no_progress_streak;
+    int64_t pending_candidate_score;
+    char pending_candidate_reason[64];
 };
 
 static struct pc_state pc;
@@ -364,6 +385,9 @@ static int pc_read_scope_stats(const char *root, const char *rel,
     out->current = out->anon = out->file = out->active_file = -1;
     out->inactive_file = out->active_anon = out->inactive_anon = -1;
     out->refault_file = out->refault_anon = out->swap_current = -1;
+    out->file_dirty = out->file_writeback = -1;
+    out->events_high = out->events_max = out->events_oom = -1;
+    out->events_oom_kill = -1;
     out->swapcached = -1;
     out->local_psi = -1;
     int fd = mr_bal_exec_open_scope_rel(root, rel);
@@ -387,7 +411,30 @@ static int pc_read_scope_stats(const char *root, const char *rel,
                     else if (strcmp(key, "inactive_anon") == 0) out->inactive_anon = v;
                     else if (strcmp(key, "workingset_refault_file") == 0) out->refault_file = v;
                     else if (strcmp(key, "workingset_refault_anon") == 0) out->refault_anon = v;
+                    else if (strcmp(key, "file_dirty") == 0) out->file_dirty = v;
+                    else if (strcmp(key, "file_writeback") == 0) out->file_writeback = v;
                     else if (strcmp(key, "swapcached") == 0) out->swapcached = v;
+                }
+                char *nl = strchr(line, '\n');
+                line = nl ? nl + 1 : NULL;
+            }
+        }
+    }
+    int ev_fd = openat(fd, "memory.events", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (ev_fd >= 0) {
+        char text[1024];
+        ssize_t got = read(ev_fd, text, sizeof text - 1);
+        (void)close(ev_fd);
+        if (got > 0) {
+            text[got] = '\0';
+            for (char *line = text; *line != '\0'; ) {
+                char key[64];
+                long long v = 0;
+                if (sscanf(line, "%63s %lld", key, &v) == 2) {
+                    if (strcmp(key, "high") == 0) out->events_high = v;
+                    else if (strcmp(key, "max") == 0) out->events_max = v;
+                    else if (strcmp(key, "oom") == 0) out->events_oom = v;
+                    else if (strcmp(key, "oom_kill") == 0) out->events_oom_kill = v;
                 }
                 char *nl = strchr(line, '\n');
                 line = nl ? nl + 1 : NULL;
@@ -854,6 +901,10 @@ static void pc_scan_scopes(void)
         memset(s, 0, sizeof *s);
         s->initial_file = s->initial_anon = s->initial_swap_current = -1;
         s->initial_refault_file = s->initial_refault_anon = -1;
+        s->file_dirty = s->file_writeback = -1;
+        s->events_high = s->events_max = s->events_oom = -1;
+        s->events_oom_kill = -1;
+        s->batch_cap = 32 * (int64_t)MIB;
         pc_copy(s->rel, sizeof s->rel, rel);
         const char *base = strrchr(rel, '/');
         base = base ? base + 1 : rel;
@@ -872,6 +923,12 @@ static void pc_scan_scopes(void)
             s->inactive_anon = st.inactive_anon;
             s->refault_file = st.refault_file;
             s->refault_anon = st.refault_anon;
+            s->file_dirty = st.file_dirty;
+            s->file_writeback = st.file_writeback;
+            s->events_high = st.events_high;
+            s->events_max = st.events_max;
+            s->events_oom = st.events_oom;
+            s->events_oom_kill = st.events_oom_kill;
             s->swap_current = st.swap_current;
             s->swapcached = st.swapcached;
             s->local_psi = st.local_psi;
@@ -988,33 +1045,88 @@ static int pc_choose_action(void)
     int64_t min_file = pc.cfg.mode == MR_PC_DEEP ? 4 * (int64_t)MIB : 8 * (int64_t)MIB;
     int64_t min_anon = pc.cfg.mode == MR_PC_DEEP ? 8 * (int64_t)MIB : 16 * (int64_t)MIB;
 
-    /* File phase: cold inactive file pages first.  This path degrades when
-     * PSI/vmstat/swaps/zram are missing; only meminfo is mandatory. */
+    /* File phase: rank scopes by cold inactive_file discounted by active,
+     * dirty/writeback, refault and local-PSI risk.  Unknown metrics fail
+     * closed; the chosen scope and every skip reason stay auditable. */
+    struct mr_rs_config rcfg;
+    mr_rs_config_default(&rcfg);
+    rcfg.min_cold_bytes = min_file;
+    pc.candidate_audit_count = 0;
+    pc.pending_candidate_reason[0] = '\0';
+    pc.pending_candidate_score = -1;
     for (;;) {
         int best = -1;
         int64_t best_score = 0;
+        pc.candidate_audit_count = 0;
         for (int i = 0; i < pc.scope_count; i++) {
             struct pc_scope *s = &pc.scopes[i];
-            if (s->protected_reason != 0 || s->file_done || s->file_batches >= 4)
-                continue;
-            if (pc.enrollment_required && !s->enrolled) continue;
-            pc_scope_protection_refresh(s);
-            if (s->protected_reason != 0) continue;
-            if (s->inactive_file < min_file) { s->file_done = 1; continue; }
-            if (s->active_file > 0 && s->inactive_file < s->active_file / 8)
-                continue;
-            if (s->local_psi >= 2000) continue;
-            int64_t score = s->inactive_file;
-            if (s->local_psi > 800) score /= 2;
-            if (score > best_score) { best_score = score; best = i; }
+            struct mr_pc_candidate_audit audit;
+            memset(&audit, 0, sizeof audit);
+            pc_copy(audit.scope_name, sizeof audit.scope_name, s->rel);
+            pc_copy(audit.scope_label, sizeof audit.scope_label, s->label);
+            audit.inactive_file = s->inactive_file;
+            audit.active_file = s->active_file;
+            audit.file_bytes = s->file;
+            audit.file_dirty = s->file_dirty;
+            audit.file_writeback = s->file_writeback;
+            audit.events_high = s->events_high;
+            audit.events_max = s->events_max;
+            audit.events_oom = s->events_oom;
+            audit.events_oom_kill = s->events_oom_kill;
+            audit.refault_file = s->refault_file;
+            audit.local_psi = s->local_psi;
+            audit.score = -1;
+            if (s->protected_reason != 0) {
+                pc_copy(audit.reason, sizeof audit.reason, "protected");
+            } else if (pc.enrollment_required && !s->enrolled) {
+                pc_copy(audit.reason, sizeof audit.reason, "not_enrolled");
+            } else if (s->file_done || s->file_batches >= 4) {
+                pc_copy(audit.reason, sizeof audit.reason, "done");
+            } else {
+                pc_scope_protection_refresh(s);
+                if (s->protected_reason != 0) {
+                    pc_copy(audit.reason, sizeof audit.reason, "protected");
+                } else {
+                    struct mr_rs_scope_input in;
+                    memset(&in, 0, sizeof in);
+                    in.inactive_file = s->inactive_file;
+                    in.active_file = s->active_file;
+                    in.file_bytes = s->file;
+                    in.file_dirty = s->file_dirty;
+                    in.file_writeback = s->file_writeback;
+                    in.refault_file = s->refault_file;
+                    in.local_psi = s->local_psi;
+                    struct mr_rs_scope_score sc;
+                    mr_rs_scope_score(&rcfg, &in, &sc);
+                    audit.eligible = sc.eligible;
+                    audit.score = sc.score;
+                    pc_copy(audit.reason, sizeof audit.reason,
+                            mr_rs_reason_name(sc.reason));
+                    if (sc.reason == MR_RS_NO_COLD_PAGES)
+                        s->file_done = 1;
+                    if (sc.eligible && sc.score > best_score) {
+                        best = i;
+                        best_score = sc.score;
+                        pc_copy(pc.pending_candidate_reason,
+                                sizeof pc.pending_candidate_reason,
+                                mr_rs_reason_name(sc.reason));
+                        pc.pending_candidate_score = sc.score;
+                    }
+                }
+            }
+            if (pc.candidate_audit_count < MR_PC_MAX_CANDIDATE_AUDIT)
+                pc.candidate_audit[pc.candidate_audit_count++] = audit;
         }
         if (best < 0) break;
         struct pc_scope *s = &pc.scopes[best];
         int64_t remaining_file = pc.file_budget - pc.file_requested_total;
         int64_t remaining_max = pc.max_request - (int64_t)pc.res.requested_bytes;
         int64_t request = s->inactive_file * 25 / 100;
-        int64_t cap = 32 * (int64_t)MIB;
-        if ((m.valid_mask & MR_PC_TELEMETRY_PSI) && m.psi_some_centi >= 800)
+        int64_t cap = s->batch_cap;
+        if (cap < 8 * (int64_t)MIB) cap = 8 * (int64_t)MIB;
+        if (cap > 32 * (int64_t)MIB) cap = 32 * (int64_t)MIB;
+        if ((m.valid_mask & MR_PC_TELEMETRY_PSI) && m.psi_some_centi >= 800 &&
+            cap > 16 * (int64_t)MIB)
             cap = 16 * (int64_t)MIB;
         if (request > cap) request = cap;
         if (pc.target_kind != MR_PC_TARGET_NONE && gap > 0 && request > gap)
@@ -1131,6 +1243,9 @@ static int pc_choose_action(void)
         pc.action.batch_bytes = (uint64_t)request;
         pc.action.max_batches = 1;
         pc.action.psi_stop_centi = 1300;
+        pc_copy(pc.pending_candidate_reason,
+                sizeof pc.pending_candidate_reason, "anon");
+        pc.pending_candidate_score = s->inactive_anon;
         pc.have_action = 1;
         return 1;
     }
@@ -1164,9 +1279,19 @@ static int pc_execute_action(const struct mr_pc_action *a)
     if (a == NULL || a->kind == MR_PC_ACTION_NONE) return 0;
     if (a->scope_index < 0 || a->scope_index >= pc.scope_count) return 0;
     const char *root = pc_scope_root();
+    int64_t action_start_ms = pc_now_ms();
+    int64_t batch_cap_before = pc.scopes[a->scope_index].batch_cap;
     int fd = mr_bal_exec_open_scope_rel(root, a->scope_name);
     if (fd < 0) {
-        pc_set_stop("scope_open_failed");
+        int err = errno;
+        if (err == ENOENT || err == ENOTDIR)
+            pc_set_stop("scope_gone");
+        else if (err == EACCES || err == EPERM)
+            pc_set_stop("scope_permission");
+        else
+            pc_set_stop("scope_open_failed");
+        pc.scopes[a->scope_index].file_done = 1;
+        pc.scopes[a->scope_index].anon_done = 1;
         return 0;
     }
     struct pc_scope_stats before, after;
@@ -1178,6 +1303,7 @@ static int pc_execute_action(const struct mr_pc_action *a)
         return 0;
     }
     int64_t requested = 0, accepted = 0, observed_file = 0, observed_anon = 0;
+    int64_t scope_refault_delta_pages = -1;
     int64_t partial_observed = 0;
     int64_t zram_orig_d = -1, zram_compr_d = -1, zram_used_d = -1;
     int64_t disk_delta = -1, swap_in_d = -1, swap_out_d = -1;
@@ -1371,6 +1497,25 @@ static int pc_execute_action(const struct mr_pc_action *a)
     (void)close(fd);
     if (!action_ok) return 0;
     (void)pc_read_scope_stats(root, a->scope_name, &after);
+    if (before.refault_file >= 0 && after.refault_file >= 0)
+        (void)mr_ra_counter_delta(before.refault_file, after.refault_file,
+                                  &scope_refault_delta_pages);
+    int next_streak = pc.no_progress_streak;
+    int64_t observed_for_streak = a->kind == MR_PC_ACTION_FILE
+        ? observed_file : observed_anon;
+    int no_progress_stop = mr_rs_no_progress_step(pc.no_progress_streak,
+                                                  observed_for_streak,
+                                                  &next_streak);
+    pc.no_progress_streak = next_streak;
+    int64_t page_size_now = mr_pc_page_size();
+    if (scope_refault_delta_pages > 0 && page_size_now > 0) {
+        int64_t limit_pages = (8LL * 1024LL * 1024LL) / page_size_now;
+        if (limit_pages < 1) limit_pages = 1;
+        if (scope_refault_delta_pages > limit_pages) {
+            pc_set_stop("refault");
+            pc.phase_done = 1;
+        }
+    }
     if (pc_read_machine(&m_after) == 0) {
         psi_after = m_after.psi_some_centi;
         if (psi_after > psi_peak) psi_peak = psi_after;
@@ -1436,9 +1581,25 @@ static int pc_execute_action(const struct mr_pc_action *a)
                 pc_set_stop("no_anon");
                 pc.phase_done = 1;
             }
-        } else if (refault_file_d > 0 &&
-                   (uint64_t)refault_file_d * (uint64_t)mr_pc_page_size() > 32ull * MIB) {
-            pc_set_stop("refault");
+        } else {
+            struct mr_rs_guard_input gi;
+            memset(&gi, 0, sizeof gi);
+            gi.psi_before_centi = psi_before;
+            gi.psi_after_centi = psi_after;
+            gi.swap_in_pages = swap_in_d;
+            gi.swap_out_pages = swap_out_d;
+            gi.refault_file_pages = refault_file_d;
+            gi.accepted_bytes = accepted;
+            gi.page_size = page_size_now;
+            gi.no_progress_streak = pc.no_progress_streak;
+            struct mr_rs_guard_result gr;
+            if (mr_rs_guard_eval(&gi, &gr)) {
+                pc_set_stop(mr_rs_guard_name(gr.stop));
+                pc.phase_done = 1;
+            }
+        }
+        if (no_progress_stop && !pc.phase_done) {
+            pc_set_stop("no_progress");
             pc.phase_done = 1;
         }
         if (psi_after >= 0 &&
@@ -1475,6 +1636,12 @@ static int pc_execute_action(const struct mr_pc_action *a)
         s->inactive_anon = after.inactive_anon;
         s->refault_file = after.refault_file;
         s->refault_anon = after.refault_anon;
+        s->file_dirty = after.file_dirty;
+        s->file_writeback = after.file_writeback;
+        s->events_high = after.events_high;
+        s->events_max = after.events_max;
+        s->events_oom = after.events_oom;
+        s->events_oom_kill = after.events_oom_kill;
         s->swap_current = after.swap_current;
         s->local_psi = after.local_psi;
         if (a->kind == MR_PC_ACTION_FILE && s->inactive_file < 8 * (int64_t)MIB)
@@ -1521,6 +1688,56 @@ static int pc_execute_action(const struct mr_pc_action *a)
     pc.last_action_scope_psi_before = scope_psi_before;
     pc.last_action_scope_psi_after = scope_psi_after;
     pc.last_action_scope_psi_peak = scope_psi_peak;
+    int64_t batch_cap_after = batch_cap_before;
+    if (requested > 0) {
+        int64_t observed_for_cap = a->kind == MR_PC_ACTION_FILE
+            ? observed_file : observed_anon;
+        batch_cap_after = mr_rs_next_batch_cap(batch_cap_before, requested,
+                                               accepted, observed_for_cap,
+                                               8 * (int64_t)MIB,
+                                               32 * (int64_t)MIB);
+        s->batch_cap = batch_cap_after;
+    }
+    if (pc.batch_record_count < MR_PC_MAX_BATCH_RECORDS) {
+        struct mr_pc_batch_record *br =
+            &pc.batch_records[pc.batch_record_count++];
+        memset(br, 0, sizeof *br);
+        br->kind = a->kind;
+        br->scope_index = a->scope_index;
+        pc_copy(br->scope_name, sizeof br->scope_name, a->scope_name);
+        pc_copy(br->scope_label, sizeof br->scope_label, a->scope_label);
+        br->requested_bytes = requested;
+        br->accepted_bytes = accepted;
+        br->observed_file_bytes = observed_file;
+        br->observed_anon_bytes = observed_anon;
+        br->duration_ms = pc_now_ms() - action_start_ms;
+        br->psi_before_centi = psi_before;
+        br->psi_after_centi = psi_after;
+        br->scope_inactive_file_before = before.inactive_file;
+        br->scope_inactive_file_after = after.readable ? after.inactive_file : -1;
+        br->scope_active_file_before = before.active_file;
+        br->scope_active_file_after = after.readable ? after.active_file : -1;
+        br->scope_dirty_before = before.file_dirty;
+        br->scope_writeback_before = before.file_writeback;
+        br->scope_events_high_before = before.events_high;
+        br->scope_events_max_before = before.events_max;
+        br->scope_events_oom_before = before.events_oom;
+        br->scope_events_oom_kill_before = before.events_oom_kill;
+        br->scope_refault_file_before = before.refault_file;
+        br->scope_refault_file_after = after.readable ? after.refault_file : -1;
+        br->scope_refault_delta_pages = scope_refault_delta_pages;
+        br->swap_in_pages = swap_in_d;
+        br->swap_out_pages = swap_out_d;
+        br->host_refault_file_pages = refault_file_d;
+        br->zram_used_delta_bytes = zram_used_d;
+        br->batch_cap_before = batch_cap_before;
+        br->batch_cap_after = batch_cap_after;
+        br->candidate_score = pc.pending_candidate_score;
+        br->no_progress_streak = pc.no_progress_streak;
+        pc_copy(br->candidate_reason, sizeof br->candidate_reason,
+                pc.pending_candidate_reason);
+        pc_copy(br->stop, sizeof br->stop, pc.stop);
+    }
     return 1;
 }
 
@@ -2327,6 +2544,146 @@ const char *mr_pc_target_kind_name(int kind)
     if (kind == MR_PC_TARGET_USED) return "used";
     if (kind == MR_PC_TARGET_AVAILABLE) return "available";
     return "none";
+}
+
+int mr_pc_batch_count(void) { return pc.batch_record_count; }
+
+int mr_pc_batch_get(int index, struct mr_pc_batch_record *out)
+{
+    if (out == NULL || index < 0 || index >= pc.batch_record_count) return -1;
+    *out = pc.batch_records[index];
+    return 0;
+}
+
+const char *mr_pc_candidate_reason(void)
+{
+    return pc.pending_candidate_reason;
+}
+
+int mr_pc_candidate_count(void) { return pc.candidate_audit_count; }
+
+int mr_pc_candidate_get(int index, struct mr_pc_candidate_audit *out)
+{
+    if (out == NULL || index < 0 || index >= pc.candidate_audit_count) return -1;
+    *out = pc.candidate_audit[index];
+    return 0;
+}
+
+int mr_pc_batches_json(char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return -1;
+    buf[0] = '\0';
+    struct mr_ra_writer w;
+    mr_ra_writer_init(&w, buf, cap);
+    mr_ra_writer_append(&w, "[");
+    for (int i = 0; i < pc.batch_record_count; i++) {
+        const struct mr_pc_batch_record *b = &pc.batch_records[i];
+        char scope[1024], label[512], reason[256], stop[256];
+        mr_ra_json_escape(b->scope_name, scope, sizeof scope);
+        mr_ra_json_escape(b->scope_label, label, sizeof label);
+        mr_ra_json_escape(b->candidate_reason, reason, sizeof reason);
+        mr_ra_json_escape(b->stop, stop, sizeof stop);
+        if (i > 0) mr_ra_writer_append(&w, ",");
+        mr_ra_writer_append(&w, "{");
+        mr_ra_writer_appendf(&w,
+            "\"kind\":%d,\"scope\":\"%s\",\"scope_label\":\"%s\","
+            "\"requested_bytes\":%lld,\"accepted_bytes\":%lld,",
+            b->kind, scope, label,
+            (long long)b->requested_bytes, (long long)b->accepted_bytes);
+        mr_ra_writer_appendf(&w,
+            "\"observed_file_bytes\":%lld,\"observed_anon_bytes\":%lld,"
+            "\"duration_ms\":%lld,\"psi_before_centi\":%lld,"
+            "\"psi_after_centi\":%lld,",
+            (long long)b->observed_file_bytes, (long long)b->observed_anon_bytes,
+            (long long)b->duration_ms, (long long)b->psi_before_centi,
+            (long long)b->psi_after_centi);
+        mr_ra_writer_appendf(&w,
+            "\"scope_inactive_file_before\":%lld,"
+            "\"scope_inactive_file_after\":%lld,"
+            "\"scope_active_file_before\":%lld,"
+            "\"scope_active_file_after\":%lld,",
+            (long long)b->scope_inactive_file_before,
+            (long long)b->scope_inactive_file_after,
+            (long long)b->scope_active_file_before,
+            (long long)b->scope_active_file_after);
+        mr_ra_writer_appendf(&w,
+            "\"scope_dirty_before\":%lld,"
+            "\"scope_writeback_before\":%lld,"
+            "\"scope_events_high_before\":%lld,"
+            "\"scope_events_max_before\":%lld,",
+            (long long)b->scope_dirty_before,
+            (long long)b->scope_writeback_before,
+            (long long)b->scope_events_high_before,
+            (long long)b->scope_events_max_before);
+        mr_ra_writer_appendf(&w,
+            "\"scope_events_oom_before\":%lld,"
+            "\"scope_events_oom_kill_before\":%lld,"
+            "\"scope_refault_file_before\":%lld,"
+            "\"scope_refault_file_after\":%lld,",
+            (long long)b->scope_events_oom_before,
+            (long long)b->scope_events_oom_kill_before,
+            (long long)b->scope_refault_file_before,
+            (long long)b->scope_refault_file_after);
+        mr_ra_writer_appendf(&w,
+            "\"scope_refault_delta_pages\":%lld,"
+            "\"swap_in_pages\":%lld,\"swap_out_pages\":%lld,"
+            "\"host_refault_file_pages\":%lld,",
+            (long long)b->scope_refault_delta_pages,
+            (long long)b->swap_in_pages, (long long)b->swap_out_pages,
+            (long long)b->host_refault_file_pages);
+        mr_ra_writer_appendf(&w,
+            "\"zram_used_delta_bytes\":%lld,"
+            "\"batch_cap_before\":%lld,\"batch_cap_after\":%lld,"
+            "\"candidate_score\":%lld,\"no_progress_streak\":%d,",
+            (long long)b->zram_used_delta_bytes,
+            (long long)b->batch_cap_before, (long long)b->batch_cap_after,
+            (long long)b->candidate_score, b->no_progress_streak);
+        mr_ra_writer_appendf(&w,
+            "\"candidate_reason\":\"%s\",\"stop\":\"%s\"}",
+            reason, stop);
+    }
+    mr_ra_writer_append(&w, "]");
+    if (w.overflow) { buf[0] = '\0'; return -1; }
+    return 0;
+}
+
+int mr_pc_candidates_json(char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return -1;
+    buf[0] = '\0';
+    struct mr_ra_writer w;
+    mr_ra_writer_init(&w, buf, cap);
+    mr_ra_writer_append(&w, "[");
+    for (int i = 0; i < pc.candidate_audit_count; i++) {
+        const struct mr_pc_candidate_audit *c = &pc.candidate_audit[i];
+        char scope[1024], label[512], reason[128];
+        mr_ra_json_escape(c->scope_name, scope, sizeof scope);
+        mr_ra_json_escape(c->scope_label, label, sizeof label);
+        mr_ra_json_escape(c->reason, reason, sizeof reason);
+        if (i > 0) mr_ra_writer_append(&w, ",");
+        mr_ra_writer_append(&w, "{");
+        mr_ra_writer_appendf(&w,
+            "\"scope\":\"%s\",\"scope_label\":\"%s\","
+            "\"eligible\":%d,\"reason\":\"%s\",\"score\":%lld,",
+            scope, label, c->eligible, reason, (long long)c->score);
+        mr_ra_writer_appendf(&w,
+            "\"inactive_file\":%lld,\"active_file\":%lld,"
+            "\"file_bytes\":%lld,\"file_dirty\":%lld,"
+            "\"file_writeback\":%lld,",
+            (long long)c->inactive_file, (long long)c->active_file,
+            (long long)c->file_bytes, (long long)c->file_dirty,
+            (long long)c->file_writeback);
+        mr_ra_writer_appendf(&w,
+            "\"events_high\":%lld,\"events_max\":%lld,"
+            "\"events_oom\":%lld,\"events_oom_kill\":%lld,"
+            "\"refault_file\":%lld,\"local_psi\":%lld}",
+            (long long)c->events_high, (long long)c->events_max,
+            (long long)c->events_oom, (long long)c->events_oom_kill,
+            (long long)c->refault_file, (long long)c->local_psi);
+    }
+    mr_ra_writer_append(&w, "]");
+    if (w.overflow) { buf[0] = '\0'; return -1; }
+    return 0;
 }
 
 int mr_pc_run_enrolled_v2(const struct mr_pc_config *cfg,
