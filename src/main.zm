@@ -239,6 +239,7 @@ extern fn mr_bal_bridge_product_zram_devices_text() -> string
 extern fn mr_bal_bridge_product_batch_count() -> i64
 extern fn mr_bal_bridge_product_batch_records_json() -> string
 extern fn mr_bal_bridge_product_candidate_reason() -> string
+extern fn mr_bal_bridge_product_candidate_score() -> i64
 extern fn mr_bal_bridge_product_candidate_count() -> i64
 extern fn mr_bal_bridge_product_candidate_audit_json() -> string
 extern fn mr_bal_bridge_product_kernel_release() -> string
@@ -913,6 +914,7 @@ struct MainWindow:
     smart_batch_record_count: i64
     smart_batch_records_json: string
     smart_candidate_reason: string
+    smart_candidate_score: i64
     smart_candidate_count: i64
     smart_candidate_audit_json: string
     smart_kernel_release: string
@@ -1463,6 +1465,7 @@ fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_batch_record_count = mr_bal_bridge_product_batch_count()
     s.smart_batch_records_json = mr_bal_bridge_product_batch_records_json()
     s.smart_candidate_reason = mr_bal_bridge_product_candidate_reason()
+    s.smart_candidate_score = mr_bal_bridge_product_candidate_score()
     s.smart_candidate_count = mr_bal_bridge_product_candidate_count()
     s.smart_candidate_audit_json = mr_bal_bridge_product_candidate_audit_json()
     s.smart_kernel_release = mr_bal_bridge_product_kernel_release()
@@ -3749,6 +3752,7 @@ fn smart_open_mode(s: &mut MainWindow, mode: i64):
     s.smart_batch_record_count = 0
     s.smart_batch_records_json = "[]"
     s.smart_candidate_reason = ""
+    s.smart_candidate_score = -1
     s.smart_candidate_count = 0
     s.smart_candidate_audit_json = "[]"
     s.smart_kernel_release = ""
@@ -3969,6 +3973,7 @@ fn smart_decline(s: &mut MainWindow, reason: string):
     s.smart_batch_record_count = 0
     s.smart_batch_records_json = "[]"
     s.smart_candidate_reason = ""
+    s.smart_candidate_score = -1
     s.smart_candidate_count = 0
     s.smart_candidate_audit_json = "[]"
     s.smart_kernel_release = ""
@@ -4149,6 +4154,7 @@ fn populate_smart_result(s: &mut MainWindow):
     s.smart_batch_record_count = mr_bal_bridge_product_batch_count()
     s.smart_batch_records_json = mr_bal_bridge_product_batch_records_json()
     s.smart_candidate_reason = mr_bal_bridge_product_candidate_reason()
+    s.smart_candidate_score = mr_bal_bridge_product_candidate_score()
     s.smart_candidate_count = mr_bal_bridge_product_candidate_count()
     s.smart_candidate_audit_json = mr_bal_bridge_product_candidate_audit_json()
     s.smart_kernel_release = mr_bal_bridge_product_kernel_release()
@@ -4974,7 +4980,8 @@ fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Requested ", "请求 ") + bal_mib_short(s.smart_requested) + label(s.zh, " · accepted ", " · 已接受 ") + bal_mib_short(s.smart_accepted) + label(s.zh, " · partial ", " · 部分 ") + bal_mib_short(s.smart_partial_observed) + label(s.zh, " · batches ", " · 批次 ") + result_batches_text(s) + label(s.zh, " · rejected ", " · 拒绝 ") + f"{s.smart_batches_rejected}", w, secondary)
         let mut cand_reason = s.smart_candidate_reason
         if cand_reason == "": cand_reason = "—"
-        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Batch progress: ", "批次进展：") + f"{s.smart_batch_record_count}" + label(s.zh, " recorded · candidate ", " 条 · 候选 ") + cand_reason, w, secondary)
+        let cand_score = if s.smart_candidate_score >= 0: bal_mib_short(s.smart_candidate_score) else: "—"
+        y = draw_detail_block(p, x, y, max_y, label(s.zh, "Batch progress: ", "批次进展：") + f"{s.smart_batch_record_count}" + label(s.zh, " recorded · candidate ", " 条 · 候选 ") + cand_reason + label(s.zh, " · score ", " · 评分 ") + cand_score, w, secondary)
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope observation: ", "目标范围观测：") + result_validity(s.smart_scope_observation_valid, s.zh) + " · " + result_or_dash(s.smart_scope_observation_source) + " · " + result_or_dash(s.smart_scope_observation_window), w, secondary)
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope file ", "范围文件 ") + result_ba_short(s.smart_scope_file_before, s.smart_scope_file_after, s.smart_scope_file_delta) + label(s.zh, " · anon ", " · 匿名 ") + result_ba_short(s.smart_scope_anon_before, s.smart_scope_anon_after, s.smart_scope_anon_delta), w, secondary)
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Scope swap ", "范围 Swap ") + result_ba_short(s.smart_scope_swap_before, s.smart_scope_swap_after, s.smart_scope_swap_delta) + label(s.zh, " · refault ", " · 回读 ") + result_pages(s.smart_scope_refault_file_pages) + "/" + result_pages(s.smart_scope_refault_anon_pages), w, secondary)
@@ -6914,7 +6921,7 @@ fn main():
         smart_causal_attribution_possible: 0, smart_zram_device_count: 0,
         smart_zram_devices_json: "[]", smart_zram_devices_text: "",
         smart_batch_record_count: 0, smart_batch_records_json: "[]",
-        smart_candidate_reason: "", smart_candidate_count: 0,
+        smart_candidate_reason: "", smart_candidate_score: -1, smart_candidate_count: 0,
         smart_candidate_audit_json: "[]",
         smart_kernel_release: "", smart_cgroup_v2_capable: -1,
         auto_product_active: false, auto_product_last_outcome: "", auto_product_last_stop: "",

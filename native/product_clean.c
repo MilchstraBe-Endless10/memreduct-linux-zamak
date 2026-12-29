@@ -2591,6 +2591,11 @@ const char *mr_pc_candidate_reason(void)
     return pc.pending_candidate_reason;
 }
 
+int64_t mr_pc_candidate_score(void)
+{
+    return pc.pending_candidate_score;
+}
+
 int mr_pc_candidate_count(void) { return pc.candidate_audit_count; }
 
 int mr_pc_candidate_get(int index, struct mr_pc_candidate_audit *out)

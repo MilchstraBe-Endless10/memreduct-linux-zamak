@@ -2407,6 +2407,10 @@ const char *mr_bal_bridge_product_candidate_reason(void)
 {
     return mr_pc_candidate_reason();
 }
+int64_t mr_bal_bridge_product_candidate_score(void)
+{
+    return mr_pc_candidate_score();
+}
 int64_t mr_bal_bridge_product_candidate_count(void)
 {
     return mr_pc_candidate_count();

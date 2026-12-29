@@ -368,6 +368,7 @@ struct mr_pc_candidate_audit {
 int mr_pc_batch_count(void);
 int mr_pc_batch_get(int index, struct mr_pc_batch_record *out);
 const char *mr_pc_candidate_reason(void);
+int64_t mr_pc_candidate_score(void);
 int mr_pc_candidate_count(void);
 int mr_pc_candidate_get(int index, struct mr_pc_candidate_audit *out);
 int mr_pc_batches_json(char *buf, size_t cap);
