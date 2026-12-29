@@ -549,3 +549,9 @@
 - 候选审计 JSON/CLI/GUI 增加 `refault_before_pages`/`after_pages`/`delta_pages`/`window_ms`/`rate_bytes_per_s`/`ratio_centi` 与可读摘要；未改冻结的 `mr_pc_result`/`mr_pc_result_v2` ABI，未放宽任何保护或 PSI/Swap I/O/取消门。
 - 定向验证（当前提交）：`test_r19b_reclaim_engine`+`test_r19b_product_fixtures`+`test_r19_result_attribution`+`test_r19_execution_accounting`+`test_publication_hygiene` 52 OK；`test_smart_clean_ui` 45 OK（含 zam test 202/202）；`zam check`/`zam test`/`zam build` OK；shell syntax、diff check OK。完整 Python 全量与远端 CI 绑定最终 head 执行（结果记录于 PR）。
 - 未执行：正式 R19-C 效果实验、日常宿主机强制制造 eligible、真实 Hyprland 输入；下一步按 Issue #69 在隔离环境启动。
+
+## 2026-12-29 R19-C 协议/分析/workload 准备（Issue #69，feat/issue-69-r19c-protocol）
+
+- 新增 `scripts/r19c_effect_experiment.py`（`--plan`/`--preflight`/`--dry-run`/`--analyze`/受保护 `--run`；Control/Quick/Smart 至少 10 组随机平衡 block，T0/T1/+30/+60/+300，difference-in-differences 与 PSI/refault/Swap I/O/延迟安全门，PASS/FAIL/INCONCLUSIVE/NOT_RUN）、`scripts/r19c_workload.py`（冷 file fixture + 热文件延迟探针 + 进度/final JSON 与 SHA-256）、`docs/R19-C-EFFECT-EXPERIMENT.md`、`tests/test_r19c_effect_experiment.py`（24 tests）。
+- 日常宿主机 `--preflight`：`blocked=true`（`not_isolated_vm` + `no_qemu_kvm`/`no_libvirt`/`no_accessible_container_runtime`/`no_other_vm_runtime`/`no_existing_vm_image`/`host_mem_available_below_8gib`）；正式 R19-C 效果实验 NOT RUN，不补造数据；`--run` 在未隔离/未授权时拒绝且不写文件。
+- 验证：`test_r19c_effect_experiment` 24 OK；`test_publication_hygiene` 3 OK；`py_compile`/`git diff --check` OK；正式运行需一次性隔离 VM 或明确授权专用测试机 + Owner 批准。

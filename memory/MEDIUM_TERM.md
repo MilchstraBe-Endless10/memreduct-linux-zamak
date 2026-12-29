@@ -1,5 +1,10 @@
 # 中期记忆 / Roadmap State
 
+## 2026-12-29 R19-C：隔离效果实验协议与预检（正式实验 NOT RUN）
+
+- R19-C 协议、分析脚本、workload 与受保护运行入口已加入（Issue #69）：Control/Quick/Smart 至少 10 组配对、T0/T1/+30/+60/+300、对照校正 MemAvailable、PSI/refault/Swap I/O/延迟安全门；缺失/不完整观测归 INCONCLUSIVE/NOT_RUN，不宣称单次实验的持续收益。
+- 当前日常宿主机预检 blocked=true（未检测到隔离 VM、无可用隔离运行时/镜像、MemAvailable 低于 8 GiB）；正式高影响效果实验 NOT RUN/BLOCKED，需一次性隔离 VM 或明确授权的专用测试机；不得为 8–9 GiB used 目标扩大预算。
+
 ## 2026-12-29 R19-B.1：refault 窗口语义修复，R19-C 仍待隔离实验
 
 - R19-A.1（PR #66）与 R19-B（PR #67）已合入 `feat/r18-product-completeness`；Issue #68 修复提交 `a0070f8`（分支 `fix/issue-68-refault-window`）：候选评分改用 250ms 窗口近期 refault 增量，unknown/重置/scope 替换 fail-closed，`active_file<0` 归 telemetry_missing，溢出安全比例运算，JSON/CLI/GUI 候选审计显示窗口与 delta。

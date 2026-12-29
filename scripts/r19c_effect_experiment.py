@@ -1,0 +1,1347 @@
+#!/usr/bin/env python3
+"""R19-C isolated effect experiment: protocol, preflight, analysis and guarded run.
+
+Protocol summary:
+  - arms: control (no cleanup), quick (file-only product Quick), smart
+    (file-only product Smart with R19-B.1 candidate scoring);
+  - randomized balanced blocks, at least 10 blocks, each block runs every arm
+    exactly once in a seeded order;
+  - observations at T0 (before action), T1 (after action), +30s, +60s, +300s
+    on host, scope and workload; all windows carry monotonic start/end and
+    sample count; incomplete windows are unknown;
+  - primary analysis: control-adjusted difference-in-differences for host
+    MemAvailable at T1/30/60/300, with mean/median/stdev/95% CI and retained
+    invalid/anomalous blocks;
+  - safety: PSI, refault delta, swap I/O and workload latency/errors must stay
+    within the predefined gates; a single experiment never claims sustained
+    benefit or universal performance improvement.
+
+Safety: --plan, --preflight, --dry-run and --analyze are read-only and never
+start a workload, write a cgroup or touch swap/ZRAM.  --run refuses unless an
+isolated VM is detected, preflight is unblocked, --owner-approved and
+--inside-isolated-vm are both passed, and explicit --out/--workroot are given.
+"""
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import pathlib
+import random
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+sys.path.insert(0, str(SCRIPTS))
+import r12_anon_experiment as r12  # noqa: E402
+import r14_isolated_experiment as r14  # noqa: E402
+
+ARMS = ("control", "quick", "smart")
+POST_LABELS = ("t1", "30", "60", "300")
+SAMPLE_KEYS = ("t0",) + POST_LABELS
+T_CRIT = {
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447,
+    7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179,
+    13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101,
+    19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064,
+    25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
+}
+
+METRICS = (
+    "mem_available_delta",
+    "mem_free_delta",
+    "cached_delta",
+    "anon_pages_delta",
+    "psi_some_avg10_delta",
+    "psi_full_avg10_delta",
+    "psi_some_total_delta",
+    "psi_full_total_delta",
+    "refault_file_pages_per_s",
+    "refault_anon_pages_per_s",
+    "pswpin_pages_per_s",
+    "pswpout_pages_per_s",
+    "scope_file_delta",
+    "scope_inactive_file_delta",
+    "scope_active_file_delta",
+    "scope_current_delta",
+    "scope_swap_current_delta",
+    "scope_workingset_refault_file_delta",
+    "swap_used_delta",
+    "zram_used_delta",
+    "zram_orig_delta",
+    "zram_compr_delta",
+    "workload_p95_ms_delta",
+    "workload_p99_ms_delta",
+    "workload_errors_delta",
+)
+
+SAFETY_METRICS = (
+    "psi_some_avg10_delta",
+    "psi_full_avg10_delta",
+    "refault_file_pages_per_s",
+    "refault_anon_pages_per_s",
+    "pswpin_pages_per_s",
+    "pswpout_pages_per_s",
+    "workload_p95_ms_delta",
+    "workload_errors_delta",
+)
+
+DEFAULT_CFG = {
+    "required_blocks": 10,
+    "min_mem_available_benefit_bytes": 8 * MIB,
+    "max_psi_some_avg10": 10.0,
+    "max_psi_full_avg10": 5.0,
+    "max_psi_some_avg10_increase": 1.0,
+    "max_psi_full_avg10_increase": 1.0,
+    "max_refault_file_pages_per_s": 64.0,
+    "max_refault_anon_pages_per_s": 64.0,
+    "max_swap_pages_per_s": 2000.0,
+    "max_workload_p95_increase_ms": 5.0,
+    "max_workload_p95_increase_fraction": 0.10,
+    "max_workload_errors": 0,
+    "min_host_mem_available_bytes": 512 * MIB,
+}
+
+
+def merge_cfg(cfg=None):
+    out = dict(DEFAULT_CFG)
+    if cfg:
+        out.update(cfg)
+    return out
+
+
+def detect_virt_vm():
+    """Read-only VM detection; returns e.g. 'kvm' or None."""
+    try:
+        r = subprocess.run(["systemd-detect-virt", "--vm"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = r.stdout.strip()
+    if r.returncode != 0 or not value or value == "none":
+        return None
+    return value
+
+
+def cgroup_v2_available():
+    return os.path.exists("/sys/fs/cgroup/cgroup.controllers")
+
+
+def preflight():
+    base = r14.preflight()
+    virt = detect_virt_vm()
+    mem = r14.read_meminfo()
+    disk = r14.disk_free_bytes("/")
+    psi = r14.read_psi()
+    reasons = []
+    if not virt:
+        reasons.append("not_isolated_vm")
+        reasons.extend(base.get("reasons") or [])
+    else:
+        if not cgroup_v2_available():
+            reasons.append("no_cgroup_v2")
+        mem_total = mem.get("MemTotal")
+        mem_avail = mem.get("MemAvailable")
+        if mem_total is None or mem_total < 2 * GIB:
+            reasons.append("vm_mem_total_below_2gib")
+        if mem_avail is None or mem_avail < 1 * GIB:
+            reasons.append("vm_mem_available_below_1gib")
+        if disk is None or disk < 2 * GIB:
+            reasons.append("vm_disk_free_below_2gib")
+        if psi.get("some_avg10", 0.0) > 10.0:
+            reasons.append("vm_psi_high")
+        if not shutil.which("systemd-run"):
+            reasons.append("no_systemd_run")
+        if not shutil.which("systemctl"):
+            reasons.append("no_systemctl")
+    return {
+        "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "read_only": True,
+        "blocked": bool(reasons),
+        "reasons": reasons,
+        "host_preflight": base,
+        "isolation": {
+            "systemd_detect_virt_vm": virt,
+            "inside_isolated_vm": bool(virt),
+            "requirement": "isolated VM/one-shot image or explicitly "
+                           "approved dedicated test machine; namespaces "
+                           "sharing the host kernel are not sufficient",
+        },
+        "local_capacity": {
+            "mem_total_bytes": mem.get("MemTotal"),
+            "mem_available_bytes": mem.get("MemAvailable"),
+            "disk_free_bytes": disk,
+            "psi_some_avg10": psi.get("some_avg10"),
+            "cgroup_v2": cgroup_v2_available(),
+        },
+        "note": "No VM was started, no workload was run, no cgroup or "
+                "swap/ZRAM setting was changed.",
+    }
+
+
+def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
+              cold_mib=256, hot_mib=16, anon_mib=64, budget_mib=128,
+              max_batches=8, age_s=5.0, cfg=None):
+    if blocks < 1:
+        raise ValueError("blocks must be >= 1")
+    arms = list(arms)
+    if "control" not in arms or len(set(arms)) != len(arms):
+        raise ValueError("arms must be unique and include control")
+    if cold_mib < 1 or hot_mib < 1 or anon_mib < 0:
+        raise ValueError("invalid fixture sizes")
+    if budget_mib < 1 or max_batches < 1 or age_s < 0:
+        raise ValueError("invalid action/age settings")
+    rng = random.Random(seed)
+    order = []
+    for _ in range(blocks):
+        perm = list(arms)
+        rng.shuffle(perm)
+        order.append(perm)
+    return {
+        "protocol_version": "R19-C-v1",
+        "design": "randomized balanced blocks: every block contains each arm "
+                  "exactly once; within-block order shuffled by recorded seed",
+        "seed": seed,
+        "blocks": blocks,
+        "arms": arms,
+        "order": order,
+        "samples_s": list(samples_s),
+        "sample_keys": list(SAMPLE_KEYS),
+        "post_action_labels": list(POST_LABELS),
+        "fixture": {
+            "cold_mib": cold_mib,
+            "hot_mib": hot_mib,
+            "anon_mib": anon_mib,
+            "cold_cold_mode": "madv-cold",
+            "workload_script": "scripts/r19c_workload.py",
+            "age_s": age_s,
+        },
+        "action": {
+            "quick": "memreduct-cli --clean --mode quick --no-anon --scope "
+                     "<workload-scope> --max-request <budget> --max-batches "
+                     "<max-batches> --json",
+            "smart": "memreduct-cli --clean --mode smart --no-anon --scope "
+                     "<workload-scope> --max-request <budget> --max-batches "
+                     "<max-batches> --json",
+            "control": "no cleanup; same workload and observation schedule",
+            "budget_mib": budget_mib,
+            "max_batches": max_batches,
+            "no_anon": True,
+            "no_drop_caches": True,
+            "no_swap_zram_changes": True,
+        },
+        "analysis_config": merge_cfg(cfg),
+        "primary_metric": "mem_available_delta",
+        "timepoint_rule": "T0 before action; T1 after action; +30/+60/+300 "
+                          "seconds after T1; all windows record monotonic "
+                          "start/end and sample count",
+        "acceptance": {
+            "required_blocks": merge_cfg(cfg)["required_blocks"],
+            "benefit": "control-adjusted MemAvailable mean >= "
+                       "min_mem_available_benefit_bytes and 95% CI low > 0 "
+                       "at T1; 30/60/300 reported separately",
+            "safety": "no PSI/refault/Swap I/O/latency/error gate violation",
+            "inconclusive": "incomplete blocks/windows/observations or "
+                            "benefit cannot be distinguished from natural drift",
+            "fail": "any safety gate violation or explicit protocol failure",
+        },
+        "safety_boundaries": [
+            "isolated VM/one-shot image or explicitly approved dedicated test machine",
+            "only existing bounded per-scope file reclaim path; no global drop_caches",
+            "no swapoff, ZRAM creation/removal/resize, swappiness/priority/mem_limit changes",
+            "no system PAGEOUT, no anon expansion, no kill/freeze/inject, no root helper/daemon",
+            "stop on any safety gate; never chase an 8-9 GiB used-memory target",
+            "missing/invalid observations remain unknown; never fabricate data",
+        ],
+        "owner_approval_required": [
+            "allocating/using an isolated VM or dedicated test host",
+            "running any real reclaim effect experiment",
+        ],
+        "claims": {
+            "sustained_benefit": False,
+            "performance_improvement": False,
+        },
+    }
+
+
+def _num(obj, *path):
+    cur = obj
+    for key in path:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    if isinstance(cur, bool) or not isinstance(cur, (int, float)):
+        return None
+    if isinstance(cur, float) and (math.isnan(cur) or math.isinf(cur)):
+        return None
+    return cur
+
+
+def _counter_delta(base, cur):
+    if base is None or cur is None or cur < base:
+        return None
+    return cur - base
+
+
+def _gauge_delta(base, cur):
+    if base is None or cur is None:
+        return None
+    return cur - base
+
+
+def metric_value(rec, label, metric):
+    samples = rec.get("samples") or {}
+    base = samples.get("t0")
+    sample = samples.get(label)
+    if not isinstance(base, dict) or not isinstance(sample, dict):
+        return None
+    b_host = base.get("host") or {}
+    s_host = sample.get("host") or {}
+    b_scope = base.get("scope") or {}
+    s_scope = sample.get("scope") or {}
+    b_wl = base.get("workload") or {}
+    s_wl = sample.get("workload") or {}
+    elapsed = None
+    b_mono = _num(base, "monotonic")
+    s_mono = _num(sample, "monotonic")
+    if b_mono is not None and s_mono is not None and s_mono > b_mono:
+        elapsed = s_mono - b_mono
+    if metric == "mem_available_delta":
+        return _gauge_delta(_num(b_host, "mem_available"),
+                            _num(s_host, "mem_available"))
+    if metric == "mem_free_delta":
+        return _gauge_delta(_num(b_host, "mem_free"),
+                            _num(s_host, "mem_free"))
+    if metric == "cached_delta":
+        return _gauge_delta(_num(b_host, "cached"), _num(s_host, "cached"))
+    if metric == "anon_pages_delta":
+        return _gauge_delta(_num(b_host, "anon_pages"),
+                            _num(s_host, "anon_pages"))
+    if metric == "psi_some_avg10_delta":
+        return _gauge_delta(_num(b_host, "psi_some_avg10"),
+                            _num(s_host, "psi_some_avg10"))
+    if metric == "psi_full_avg10_delta":
+        return _gauge_delta(_num(b_host, "psi_full_avg10"),
+                            _num(s_host, "psi_full_avg10"))
+    if metric == "psi_some_total_delta":
+        return _counter_delta(_num(b_host, "psi_some_total"),
+                              _num(s_host, "psi_some_total"))
+    if metric == "psi_full_total_delta":
+        return _counter_delta(_num(b_host, "psi_full_total"),
+                              _num(s_host, "psi_full_total"))
+    if metric in ("refault_file_pages_per_s", "refault_anon_pages_per_s"):
+        key = "refault_file" if metric.startswith("refault_file") else "refault_anon"
+        d = _counter_delta(_num(b_host, key), _num(s_host, key))
+        if d is None or elapsed is None or elapsed <= 0:
+            return None
+        return d / elapsed
+    if metric in ("pswpin_pages_per_s", "pswpout_pages_per_s"):
+        key = "pswpin" if metric.startswith("pswpin") else "pswpout"
+        d = _counter_delta(_num(b_host, key), _num(s_host, key))
+        if d is None or elapsed is None or elapsed <= 0:
+            return None
+        return d / elapsed
+    if metric == "scope_file_delta":
+        return _gauge_delta(_num(b_scope, "file"), _num(s_scope, "file"))
+    if metric == "scope_inactive_file_delta":
+        return _gauge_delta(_num(b_scope, "inactive_file"),
+                            _num(s_scope, "inactive_file"))
+    if metric == "scope_active_file_delta":
+        return _gauge_delta(_num(b_scope, "active_file"),
+                            _num(s_scope, "active_file"))
+    if metric == "scope_current_delta":
+        return _gauge_delta(_num(b_scope, "current"),
+                            _num(s_scope, "current"))
+    if metric == "scope_swap_current_delta":
+        return _gauge_delta(_num(b_scope, "swap_current"),
+                            _num(s_scope, "swap_current"))
+    if metric == "scope_workingset_refault_file_delta":
+        return _counter_delta(_num(b_scope, "workingset_refault_file"),
+                              _num(s_scope, "workingset_refault_file"))
+    if metric == "swap_used_delta":
+        return _gauge_delta(_num(b_host, "swap_used"),
+                            _num(s_host, "swap_used"))
+    if metric == "zram_used_delta":
+        return _gauge_delta(_num(b_host, "zram_used"),
+                            _num(s_host, "zram_used"))
+    if metric == "zram_orig_delta":
+        return _gauge_delta(_num(b_host, "zram_orig"),
+                            _num(s_host, "zram_orig"))
+    if metric == "zram_compr_delta":
+        return _gauge_delta(_num(b_host, "zram_compr"),
+                            _num(s_host, "zram_compr"))
+    if metric == "workload_p95_ms_delta":
+        return _gauge_delta(_num(b_wl, "p95_ms"), _num(s_wl, "p95_ms"))
+    if metric == "workload_p99_ms_delta":
+        return _gauge_delta(_num(b_wl, "p99_ms"), _num(s_wl, "p99_ms"))
+    if metric == "workload_errors_delta":
+        return _counter_delta(_num(b_wl, "errors"), _num(s_wl, "errors"))
+    return None
+
+
+def summarize(vals):
+    n = len(vals)
+    if n == 0:
+        return {"n": 0, "mean": None, "median": None, "stdev": None,
+                "sem": None, "ci95_low": None, "ci95_high": None,
+                "min": None, "max": None}
+    mean = sum(vals) / n
+    median = statistics.median(vals)
+    stdev = statistics.stdev(vals) if n > 1 else None
+    sem = (stdev / math.sqrt(n)) if stdev is not None else None
+    t = T_CRIT.get(n - 1, 1.96)
+    ci_low = (mean - t * sem) if sem is not None else None
+    ci_high = (mean + t * sem) if sem is not None else None
+    return {"n": n, "mean": mean, "median": median, "stdev": stdev,
+            "sem": sem, "ci95_low": ci_low, "ci95_high": ci_high,
+            "min": min(vals), "max": max(vals)}
+
+
+def action_summary(rec):
+    action = rec.get("action") or {}
+    arm = rec.get("arm")
+    if arm == "control":
+        return {"kind": "none", "rc": action.get("rc"),
+                "duration_s": action.get("duration_s")}
+    result = action.get("result")
+    if not isinstance(result, dict):
+        result = {}
+    accepted = _num(result, "accepted_bytes")
+    observed = _num(result, "observed_file_bytes")
+    requested = _num(result, "requested_bytes")
+    batches = _num(result, "batches")
+    cand = result.get("candidate_audit")
+    eligible = 0
+    if isinstance(cand, list):
+        eligible = sum(1 for c in cand if isinstance(c, dict) and
+                       c.get("eligible"))
+    ratio = None
+    if accepted is not None and observed is not None and observed > 0:
+        ratio = accepted / observed
+    return {
+        "kind": action.get("kind", "cli"),
+        "rc": action.get("rc"),
+        "status": result.get("status"),
+        "stop": result.get("stop"),
+        "execution_outcome_name": result.get("execution_outcome_name"),
+        "requested_bytes": requested,
+        "accepted_bytes": accepted,
+        "observed_file_bytes": observed,
+        "accepted_over_observed": ratio,
+        "kernel_accepted_without_scope_observation": bool(
+            accepted is not None and accepted > 0 and
+            observed is not None and observed == 0),
+        "batches": batches,
+        "candidate_count": result.get("candidate_count"),
+        "eligible_candidates": eligible,
+        "duration_ms": result.get("duration_ms"),
+        "scope_file_delta_bytes": result.get("scope_file_delta_bytes"),
+        "host_mem_available_delta": result.get("mem_available_delta"),
+    }
+
+
+def evaluate_safety(entry, rec, ctrl, cfg):
+    violations = []
+    missing = []
+    samples = rec.get("samples") or {}
+    c_samples = ctrl.get("samples") or {}
+    for label in POST_LABELS:
+        sample = samples.get(label)
+        c_sample = c_samples.get(label)
+        if not isinstance(sample, dict) or not isinstance(c_sample, dict):
+            continue
+        host = sample.get("host") or {}
+        c_host = c_sample.get("host") or {}
+        psi_some = _num(host, "psi_some_avg10")
+        psi_full = _num(host, "psi_full_avg10")
+        if psi_some is None or psi_full is None:
+            missing.append(f"{label}:psi")
+        else:
+            if psi_some > cfg["max_psi_some_avg10"]:
+                violations.append(f"{label}:psi_some_avg10={psi_some}")
+            if psi_full > cfg["max_psi_full_avg10"]:
+                violations.append(f"{label}:psi_full_avg10={psi_full}")
+        for metric, limit, name in (
+            ("psi_some_avg10_delta", cfg["max_psi_some_avg10_increase"],
+             "psi_some_increase"),
+            ("psi_full_avg10_delta", cfg["max_psi_full_avg10_increase"],
+             "psi_full_increase"),
+            ("refault_file_pages_per_s",
+             cfg["max_refault_file_pages_per_s"], "refault_file"),
+            ("refault_anon_pages_per_s",
+             cfg["max_refault_anon_pages_per_s"], "refault_anon"),
+            ("pswpin_pages_per_s", cfg["max_swap_pages_per_s"], "pswpin"),
+            ("pswpout_pages_per_s", cfg["max_swap_pages_per_s"], "pswpout"),
+        ):
+            adj = entry["adjusted"].get(label, {}).get(metric)
+            if adj is None:
+                missing.append(f"{label}:{metric}")
+            elif adj > limit:
+                violations.append(f"{label}:{name}={adj}>{limit}")
+        p95_adj = entry["adjusted"].get(label, {}).get("workload_p95_ms_delta")
+        c_wl = c_sample.get("workload") or {}
+        c_p95 = _num(c_wl, "p95_ms")
+        if p95_adj is None:
+            missing.append(f"{label}:workload_p95_ms_delta")
+        else:
+            allowed = cfg["max_workload_p95_increase_ms"]
+            if c_p95 is not None and c_p95 > 0:
+                allowed = max(allowed,
+                              cfg["max_workload_p95_increase_fraction"] * c_p95)
+            if p95_adj > allowed:
+                violations.append(
+                    f"{label}:workload_p95_increase_ms={p95_adj}>{allowed}")
+        err_adj = entry["adjusted"].get(label, {}).get("workload_errors_delta")
+        if err_adj is None:
+            missing.append(f"{label}:workload_errors_delta")
+        elif err_adj > cfg["max_workload_errors"]:
+            violations.append(f"{label}:workload_errors={err_adj}")
+    return violations, sorted(set(missing))
+
+
+def analyze(records, cfg=None, required_blocks=None):
+    cfg = merge_cfg(cfg)
+    if required_blocks is not None:
+        cfg["required_blocks"] = int(required_blocks)
+    records = list(records or [])
+    if not records:
+        return {
+            "n_records": 0,
+            "n_blocks": 0,
+            "required_blocks": cfg["required_blocks"],
+            "verdict": "NOT_RUN",
+            "reasons": ["no_records"],
+            "labels": list(POST_LABELS),
+            "metrics": list(METRICS),
+            "per_block": [],
+            "aggregate": {},
+            "invalid_samples": [],
+            "anomalies": [],
+            "complete": False,
+            "arm_verdicts": {},
+            "action_summary": {},
+            "claims": {"net_benefit_claimed": False,
+                       "sustained_benefit_claimed": False,
+                       "performance_improvement_claimed": False,
+                       "note": "no records: NOT RUN, no benefit claim"},
+            "next_step": "run the protocol in an isolated VM with Owner approval",
+        }
+    blocks = {}
+    duplicates = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        block = rec.get("block")
+        arm = rec.get("arm")
+        if block is None or arm is None:
+            continue
+        bucket = blocks.setdefault(block, {})
+        if arm in bucket:
+            duplicates.append({"block": block, "arm": arm})
+            continue
+        bucket[arm] = rec
+    labels = list(POST_LABELS)
+    per_block = []
+    action_summaries = {"control": [], "quick": [], "smart": []}
+    for block in sorted(blocks, key=lambda x: str(x)):
+        arms = blocks[block]
+        ctrl = arms.get("control")
+        if isinstance(ctrl, dict):
+            action_summaries["control"].append(action_summary(ctrl))
+        for arm in ("quick", "smart"):
+            rec = arms.get(arm)
+            entry = {
+                "block": block,
+                "arm": arm,
+                "valid": True,
+                "invalid_reasons": [],
+                "missing_metrics": [],
+                "adjusted": {},
+                "safety": {"violations": [], "missing": []},
+                "action": action_summary(rec) if isinstance(rec, dict) else None,
+                "benefit": {},
+            }
+            if isinstance(rec, dict):
+                action_summaries[arm].append(action_summary(rec))
+                if rec.get("safety_stop"):
+                    entry["safety"]["violations"].append(
+                        f"safety_stop:{rec['safety_stop']}")
+            if rec is None:
+                entry["valid"] = False
+                entry["invalid_reasons"].append("missing_arm")
+            elif not rec.get("valid", True):
+                entry["valid"] = False
+                entry["invalid_reasons"].extend(
+                    rec.get("invalid_reasons") or ["arm_invalid"])
+            if ctrl is None:
+                entry["valid"] = False
+                entry["invalid_reasons"].append("missing_control")
+            elif not ctrl.get("valid", True):
+                entry["valid"] = False
+                entry["invalid_reasons"].append("control_invalid")
+                entry["invalid_reasons"].extend(
+                    ctrl.get("invalid_reasons") or [])
+            if entry["valid"]:
+                for label in SAMPLE_KEYS:
+                    for side, obj in (("arm", rec), ("control", ctrl)):
+                        sample = (obj.get("samples") or {}).get(label)
+                        if not isinstance(sample, dict):
+                            entry["valid"] = False
+                            entry["invalid_reasons"].append(
+                                f"missing_{side}_sample_{label}")
+                        elif sample.get("window_complete") is False:
+                            entry["valid"] = False
+                            entry["invalid_reasons"].append(
+                                f"incomplete_{side}_window_{label}")
+            if entry["valid"]:
+                for label in labels:
+                    entry["adjusted"][label] = {}
+                    for metric in METRICS:
+                        av = metric_value(rec, label, metric)
+                        cv = metric_value(ctrl, label, metric)
+                        if av is None or cv is None:
+                            entry["adjusted"][label][metric] = None
+                            entry["missing_metrics"].append(
+                                f"{label}:{metric}")
+                        else:
+                            entry["adjusted"][label][metric] = av - cv
+                violations, safety_missing = evaluate_safety(
+                    entry, rec, ctrl, cfg)
+                entry["safety"]["violations"] = (
+                    list(entry["safety"]["violations"]) + violations)
+                entry["safety"]["missing"] = safety_missing
+                if safety_missing:
+                    entry["missing_metrics"].extend(
+                        f"safety:{m}" for m in safety_missing)
+                entry["missing_metrics"] = sorted(set(entry["missing_metrics"]))
+                mem = entry["adjusted"]["t1"].get("mem_available_delta")
+                entry["benefit"] = {
+                    "t1_adjusted_mem_available_delta": mem,
+                    "meets_threshold": bool(
+                        mem is not None and
+                        mem >= cfg["min_mem_available_benefit_bytes"]),
+                }
+            per_block.append(entry)
+    aggregate = {}
+    for arm in ARMS:
+        aggregate[arm] = {}
+        for label in labels:
+            aggregate[arm][label] = {}
+            for metric in METRICS:
+                vals = []
+                for rec in records:
+                    if rec.get("arm") != arm:
+                        continue
+                    if arm == "control":
+                        v = metric_value(rec, label, metric)
+                    else:
+                        v = None
+                    if v is not None:
+                        vals.append(v)
+                if arm != "control":
+                    vals = []
+                    for e in per_block:
+                        if e["arm"] != arm or not e["valid"]:
+                            continue
+                        v = e["adjusted"].get(label, {}).get(metric)
+                        if v is not None:
+                            vals.append(v)
+                aggregate[arm][label][metric] = summarize(vals)
+    anomalies = []
+    invalid_samples = []
+    for e in per_block:
+        if (not e["valid"] or e["invalid_reasons"] or
+                e["safety"]["violations"] or e["missing_metrics"]):
+            item = {
+                "block": e["block"],
+                "arm": e["arm"],
+                "invalid": not e["valid"],
+                "invalid_reasons": e["invalid_reasons"],
+                "safety_violations": e["safety"]["violations"],
+                "missing_metrics": e["missing_metrics"],
+            }
+            anomalies.append(item)
+            if not e["valid"]:
+                invalid_samples.append(item)
+    complete_blocks = 0
+    for block in sorted(blocks, key=lambda x: str(x)):
+        arms = blocks[block]
+        entries = [e for e in per_block if e["block"] == block]
+        ok = len(entries) == 2
+        for e in entries:
+            if not e["valid"] or e["missing_metrics"]:
+                ok = False
+        if ok and isinstance(arms.get("control"), dict):
+            complete_blocks += 1
+    complete = (complete_blocks >= cfg["required_blocks"] and
+                len(blocks) >= cfg["required_blocks"] and
+                not duplicates)
+    arm_verdicts = {}
+    safety_fail = False
+    any_supported = False
+    for arm in ("quick", "smart"):
+        entries = [e for e in per_block if e["arm"] == arm]
+        valid_entries = [e for e in entries if e["valid"]]
+        safety_violations = []
+        missing_safety = []
+        for e in entries:
+            safety_violations.extend(e["safety"]["violations"])
+            missing_safety.extend(e["safety"]["missing"])
+        if safety_violations:
+            safety_fail = True
+        t1 = aggregate[arm]["t1"]["mem_available_delta"]
+        benefit_supported = bool(
+            t1["n"] >= cfg["required_blocks"] and
+            t1["mean"] is not None and
+            t1["mean"] >= cfg["min_mem_available_benefit_bytes"] and
+            t1["ci95_low"] is not None and t1["ci95_low"] > 0)
+        duration = []
+        for label in labels:
+            s = aggregate[arm][label]["mem_available_delta"]
+            if (s["n"] >= cfg["required_blocks"] and s["mean"] is not None and
+                    s["mean"] > 0 and s["ci95_low"] is not None and
+                    s["ci95_low"] > 0):
+                duration.append(label)
+        sustained_through = None
+        for label in labels:
+            if label in duration:
+                sustained_through = label
+            else:
+                break
+        arm_complete = (len(valid_entries) >= cfg["required_blocks"] and
+                        all(not e["missing_metrics"] for e in valid_entries))
+        if safety_violations:
+            verdict = "FAIL"
+        elif not arm_complete:
+            verdict = "INCONCLUSIVE"
+        elif benefit_supported:
+            verdict = "PASS"
+            any_supported = True
+        else:
+            verdict = "INCONCLUSIVE"
+        arm_verdicts[arm] = {
+            "verdict": verdict,
+            "complete": arm_complete,
+            "valid_blocks": len(valid_entries),
+            "required_blocks": cfg["required_blocks"],
+            "benefit_supported_at_t1": benefit_supported,
+            "benefit_supported_labels": duration,
+            "sustained_through": sustained_through,
+            "safety_violations": safety_violations,
+            "missing_safety_observations": sorted(set(missing_safety)),
+            "t1_mem_available_adjusted": t1,
+        }
+    reasons = []
+    if duplicates:
+        reasons.append("duplicate_arm_records")
+    if complete_blocks < cfg["required_blocks"]:
+        reasons.append(
+            f"incomplete_blocks:{complete_blocks}/{cfg['required_blocks']}")
+    if not complete:
+        if "incomplete_blocks" not in " ".join(reasons):
+            reasons.append("incomplete_protocol")
+    if safety_fail:
+        reasons.append("safety_gate_violation")
+        verdict = "FAIL"
+    elif not complete:
+        verdict = "INCONCLUSIVE"
+    elif (arm_verdicts["quick"]["verdict"] == "PASS" and
+          arm_verdicts["smart"]["verdict"] == "PASS"):
+        verdict = "PASS"
+    elif any(v["verdict"] == "FAIL" for v in arm_verdicts.values()):
+        verdict = "FAIL"
+    else:
+        verdict = "INCONCLUSIVE"
+        if any_supported:
+            reasons.append("partial_arm_support")
+        else:
+            reasons.append("benefit_not_distinguishable_from_drift")
+    if verdict == "PASS":
+        next_step = ("proceed to R20 evaluation with caveats; report the "
+                     "per-timepoint CIs and do not claim sustained benefit "
+                     "from one experiment")
+    elif verdict == "FAIL":
+        next_step = "stop; investigate safety gate failure before any R20 work"
+    elif verdict == "NOT_RUN":
+        next_step = "run in an isolated VM with Owner approval"
+    else:
+        next_step = ("do not claim net benefit; complete missing blocks/windows "
+                     "or repeat in an isolated VM with sufficient signal")
+    return {
+        "n_records": len(records),
+        "n_blocks": len(blocks),
+        "required_blocks": cfg["required_blocks"],
+        "complete_blocks": complete_blocks,
+        "complete": complete,
+        "verdict": verdict,
+        "reasons": reasons,
+        "labels": labels,
+        "metrics": list(METRICS),
+        "per_block": per_block,
+        "aggregate": aggregate,
+        "invalid_samples": invalid_samples,
+        "anomalies": anomalies,
+        "arm_verdicts": arm_verdicts,
+        "action_summary": action_summaries,
+        "analysis_config": cfg,
+        "claims": {
+            "net_benefit_claimed": verdict == "PASS",
+            "sustained_benefit_claimed": False,
+            "performance_improvement_claimed": False,
+            "note": "difference-in-differences descriptive result; PASS "
+                    "means control-adjusted benefit with no safety gate "
+                    "violation in this isolated experiment, not a universal "
+                    "sustained or performance claim",
+        },
+        "next_step": next_step,
+    }
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _read_scope_extra(cg):
+    out = {}
+    try:
+        lines = pathlib.Path(cg, "memory.events").read_text().splitlines()
+        for line in lines:
+            parts = line.split()
+            if len(parts) == 2:
+                try:
+                    out[parts[0]] = int(parts[1])
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    try:
+        lines = pathlib.Path(cg, "memory.pressure").read_text().splitlines()
+        for line in lines:
+            parts = line.split()
+            if not parts:
+                continue
+            kind = parts[0]
+            for item in parts[1:]:
+                if "=" in item:
+                    k, v = item.split("=", 1)
+                    try:
+                        out[f"pressure_{kind}_{k}"] = float(v)
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def snapshot(cg, progress_path, window_start, window_end, samples):
+    snap = r12.snapshot(cg)
+    mem = snap.get("meminfo") or {}
+    psi = snap.get("psi") or {}
+    vm = snap.get("vmstat") or {}
+    zram = snap.get("zram") or {}
+    swaps = snap.get("swaps") or []
+    scope = snap.get("scope") or {}
+    extra = _read_scope_extra(cg)
+    progress = _read_json(progress_path) or {}
+    swap_used = None
+    if swaps:
+        try:
+            swap_used = sum(int(s.get("used_kb", 0)) * 1024 for s in swaps)
+        except (TypeError, ValueError):
+            swap_used = None
+    now_mono = time.monotonic()
+    complete = bool(window_start is not None and window_end is not None and
+                    window_end > window_start and samples > 0)
+    return {
+        "monotonic": now_mono,
+        "wall_unix": time.time(),
+        "window_start_monotonic": window_start,
+        "window_end_monotonic": window_end,
+        "window_samples": samples,
+        "window_complete": complete,
+        "host": {
+            "mem_total": mem.get("MemTotal"),
+            "mem_available": mem.get("MemAvailable"),
+            "mem_free": mem.get("MemFree"),
+            "cached": mem.get("Cached"),
+            "anon_pages": mem.get("AnonPages"),
+            "swap_cached": mem.get("SwapCached"),
+            "psi_some_avg10": psi.get("some_avg10"),
+            "psi_some_avg60": psi.get("some_avg60"),
+            "psi_some_avg300": psi.get("some_avg300"),
+            "psi_some_total": psi.get("some_total"),
+            "psi_full_avg10": psi.get("full_avg10"),
+            "psi_full_avg60": psi.get("full_avg60"),
+            "psi_full_avg300": psi.get("full_avg300"),
+            "psi_full_total": psi.get("full_total"),
+            "pswpin": vm.get("pswpin"),
+            "pswpout": vm.get("pswpout"),
+            "major_faults": vm.get("pgmajfault"),
+            "refault_file": vm.get("workingset_refault_file"),
+            "refault_anon": vm.get("workingset_refault_anon"),
+            "swap_used": swap_used,
+            "zram_orig": zram.get("orig"),
+            "zram_compr": zram.get("compr"),
+            "zram_used": zram.get("used"),
+            "zram_disksize": zram.get("disksize"),
+        },
+        "scope": {
+            "current": scope.get("current"),
+            "swap_current": scope.get("swap_current"),
+            "file": scope.get("file"),
+            "anon": scope.get("anon"),
+            "inactive_file": scope.get("inactive_file"),
+            "active_file": scope.get("active_file"),
+            "inactive_anon": scope.get("inactive_anon"),
+            "active_anon": scope.get("active_anon"),
+            "file_dirty": scope.get("file_dirty"),
+            "file_writeback": scope.get("file_writeback"),
+            "workingset_refault_file": scope.get("workingset_refault_file"),
+            "workingset_refault_anon": scope.get("workingset_refault_anon"),
+            "events_high": extra.get("high"),
+            "events_max": extra.get("max"),
+            "events_oom": extra.get("oom"),
+            "events_oom_kill": extra.get("oom_kill"),
+            "pressure_some_avg10": extra.get("pressure_some_avg10"),
+            "pressure_full_avg10": extra.get("pressure_full_avg10"),
+        },
+        "workload": {
+            "requests": progress.get("requests"),
+            "errors": progress.get("errors"),
+            "p50_ms": _num(progress, "latency", "p50_ms"),
+            "p95_ms": _num(progress, "latency", "p95_ms"),
+            "p99_ms": _num(progress, "latency", "p99_ms"),
+            "max_ms": _num(progress, "latency", "max_ms"),
+            "updated_monotonic": progress.get("updated_monotonic"),
+        },
+    }
+
+
+def _scope_rel(cg):
+    root = "/sys/fs/cgroup"
+    if cg.startswith(root + "/"):
+        cg = cg[len(root) + 1:]
+    marker = "/app.slice/"
+    if marker in cg:
+        return cg.split(marker, 1)[1]
+    return os.path.basename(cg)
+
+
+def _wait_file(path, timeout_s, proc=None):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if os.path.exists(path):
+            return True
+        if proc is not None and proc.poll() is not None:
+            return os.path.exists(path)
+        time.sleep(0.2)
+    return os.path.exists(path)
+
+
+def start_workload(block, arm, args, plan):
+    workdir = os.path.join(args.workroot, f"block-{block}-{arm}")
+    os.makedirs(workdir, exist_ok=True)
+    unit = f"app-r19c-exp-{int(time.time())}-{block}-{arm}"
+    ready = os.path.join(workdir, "ready.json")
+    progress = os.path.join(workdir, "progress.json")
+    out = os.path.join(workdir, "workload.json")
+    fixture = plan["fixture"]
+    cmd = [
+        "systemd-run", "--user", "--scope", "--quiet", "-u", unit, "--",
+        sys.executable, str(ROOT / "scripts" / "r19c_workload.py"),
+        "--workdir", workdir, "--ready-file", ready,
+        "--progress-file", progress, "--out", out,
+        "--cold-mib", str(fixture["cold_mib"]),
+        "--hot-mib", str(fixture["hot_mib"]),
+        "--anon-mib", str(fixture["anon_mib"]),
+        "--duration", str(max(330.0, args.settle_s + 30.0)),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+    if not _wait_file(ready, 120.0, proc):
+        err = ""
+        try:
+            err = proc.stderr.read()[:400]
+        except Exception:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+        raise RuntimeError(f"workload failed to become ready: {err!r}")
+    cg = r12.scope_cgroup(unit + ".scope")
+    if not cg or not os.path.isdir(cg):
+        if proc.poll() is None:
+            proc.kill()
+        raise RuntimeError(f"workload cgroup not found: {cg}")
+    return {"arm": arm, "unit": unit + ".scope", "cgroup": cg,
+            "workdir": workdir, "proc": proc, "ready_path": ready,
+            "progress_path": progress, "out_path": out,
+            "ready": _read_json(ready) or {}}
+
+
+def stop_workload(fx):
+    proc = fx["proc"]
+    unit = fx["unit"]
+    killed = False
+    try:
+        r = subprocess.run(["systemctl", "--user", "kill",
+                            "--signal=SIGTERM", unit],
+                           capture_output=True, text=True, timeout=10)
+        killed = r.returncode == 0
+    except Exception:
+        pass
+    if not killed and proc.poll() is None:
+        proc.terminate()
+    deadline = time.monotonic() + 45.0
+    while time.monotonic() < deadline and not os.path.exists(fx["out_path"]):
+        if proc.poll() is not None and not os.path.exists(fx["out_path"]):
+            break
+        time.sleep(0.2)
+    if not os.path.exists(fx["out_path"]) and proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    try:
+        subprocess.run(["systemctl", "--user", "stop", unit],
+                       capture_output=True, text=True, timeout=10)
+    except Exception:
+        pass
+    return _read_json(fx["out_path"])
+
+
+def _safety_gate(snap, baseline, cfg):
+    host = snap.get("host") or {}
+    base = baseline.get("host") or {}
+    reasons = []
+    psi_some = _num(host, "psi_some_avg10")
+    psi_full = _num(host, "psi_full_avg10")
+    b_some = _num(base, "psi_some_avg10")
+    b_full = _num(base, "psi_full_avg10")
+    if psi_some is None or psi_full is None:
+        reasons.append("missing_psi")
+    else:
+        if psi_some > cfg["max_psi_some_avg10"]:
+            reasons.append(f"psi_some_avg10={psi_some}")
+        if psi_full > cfg["max_psi_full_avg10"]:
+            reasons.append(f"psi_full_avg10={psi_full}")
+        if b_some is not None and psi_some > b_some + cfg["max_psi_some_avg10_increase"]:
+            reasons.append(f"psi_some_increase={psi_some - b_some}")
+        if b_full is not None and psi_full > b_full + cfg["max_psi_full_avg10_increase"]:
+            reasons.append(f"psi_full_increase={psi_full - b_full}")
+    mem_avail = _num(host, "mem_available")
+    if mem_avail is None:
+        reasons.append("missing_mem_available")
+    elif mem_avail < cfg["min_host_mem_available_bytes"]:
+        reasons.append(f"mem_available={mem_avail}")
+    return reasons
+
+
+def run_arm(block, arm, args, cfg, plan):
+    fx = start_workload(block, arm, args, plan)
+    record = {
+        "block": block, "arm": arm, "unit": fx["unit"],
+        "scope_rel": _scope_rel(fx["cgroup"]), "ready": fx["ready"],
+        "valid": True, "invalid_reasons": [], "safety_stop": None,
+        "samples": {}, "action": None, "workload": None,
+        "comparability": None,
+    }
+    try:
+        fixture = plan["fixture"]
+        if fixture.get("age_s", 0) > 0:
+            time.sleep(fixture["age_s"])
+        t0_start = time.monotonic()
+        t0 = snapshot(fx["cgroup"], fx["progress_path"],
+                      fx["ready"].get("start_monotonic"), t0_start, 1)
+        record["samples"]["t0"] = t0
+        t0_gate = _safety_gate(t0, t0, cfg)
+        comparable = True
+        comp_reasons = list(t0_gate)
+        if _num(t0, "host", "mem_available") is None:
+            comp_reasons.append("missing_host_mem_available")
+        if _num(t0, "scope", "file") is None:
+            comp_reasons.append("missing_scope_file")
+        if _num(t0, "workload", "p95_ms") is None:
+            comp_reasons.append("missing_workload_latency")
+        if comp_reasons:
+            comparable = False
+            record["valid"] = False
+            record["invalid_reasons"].extend(comp_reasons)
+        record["comparability"] = {
+            "comparable": comparable, "reasons": sorted(set(comp_reasons))}
+        if not comparable:
+            record["action"] = {"kind": "skipped_not_comparable"}
+            return record
+        action_start = time.monotonic()
+        if arm == "control":
+            time.sleep(1.0)
+            record["action"] = {
+                "kind": "none", "rc": 0,
+                "duration_s": time.monotonic() - action_start,
+            }
+        else:
+            budget_bytes = int(plan["action"]["budget_mib"]) * MIB
+            max_batches = int(plan["action"]["max_batches"])
+            cmd = [args.cli, "--clean", "--mode", arm, "--no-anon",
+                   "--scope", record["scope_rel"],
+                   "--max-request", str(budget_bytes),
+                   "--max-batches", str(max_batches), "--json"]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                   timeout=args.action_timeout)
+                parsed = None
+                try:
+                    parsed = json.loads(r.stdout)
+                except ValueError:
+                    parsed = None
+                record["action"] = {
+                    "kind": "cli", "mode": arm, "rc": r.returncode,
+                    "duration_s": time.monotonic() - action_start,
+                    "result": parsed,
+                    "stderr": r.stderr[-1000:],
+                }
+                if r.returncode != 0 or parsed is None:
+                    record["valid"] = False
+                    record["invalid_reasons"].append(
+                        "cli_failed" if r.returncode != 0
+                        else "cli_json_parse_failed")
+            except subprocess.TimeoutExpired:
+                record["action"] = {
+                    "kind": "cli", "mode": arm, "rc": None,
+                    "duration_s": time.monotonic() - action_start,
+                    "result": None, "stderr": "timeout",
+                }
+                record["valid"] = False
+                record["invalid_reasons"].append("cli_timeout")
+        t1_end = time.monotonic()
+        t1 = snapshot(fx["cgroup"], fx["progress_path"],
+                      action_start, t1_end, 1)
+        record["samples"]["t1"] = t1
+        prev_mono = t1_end
+        prev_label = "t1"
+        for label, secs in (("30", 30.0), ("60", 60.0), ("300", 300.0)):
+            target = t1_end + secs
+            while time.monotonic() < target:
+                time.sleep(min(2.0, max(0.1, target - time.monotonic())))
+            end_mono = time.monotonic()
+            snap = snapshot(fx["cgroup"], fx["progress_path"],
+                            prev_mono, end_mono, 1)
+            record["samples"][label] = snap
+            gate = _safety_gate(snap, t0, cfg)
+            if gate:
+                record["safety_stop"] = {
+                    "at": label, "reasons": gate,
+                    "previous": prev_label,
+                }
+                record["valid"] = False
+                record["invalid_reasons"].append(f"safety_stop_{label}")
+                break
+            prev_mono = end_mono
+            prev_label = label
+    finally:
+        final = stop_workload(fx)
+        record["workload"] = final or {}
+        if not final:
+            record["valid"] = False
+            record["invalid_reasons"].append("missing_workload_final")
+        elif not (final.get("verify") or {}).get("ok"):
+            record["valid"] = False
+            record["invalid_reasons"].append("workload_integrity_failed")
+        if args.keep_workdir:
+            record["workdir"] = fx["workdir"]
+        else:
+            shutil.rmtree(fx["workdir"], ignore_errors=True)
+    return record
+
+
+def _csv_rows(records):
+    yield ["block", "arm", "label", "metric", "value"]
+    for rec in records:
+        for label in POST_LABELS:
+            for metric in METRICS:
+                yield [rec.get("block"), rec.get("arm"), label, metric,
+                       metric_value(rec, label, metric)]
+
+
+def write_outputs(out_dir, plan, records, analysis, meta):
+    os.makedirs(out_dir, exist_ok=True)
+    files = {}
+    plan_path = os.path.join(out_dir, "plan.json")
+    with open(plan_path, "w", encoding="utf-8") as f:
+        json.dump(plan, f, indent=1, sort_keys=True)
+    files["plan.json"] = plan_path
+    records_path = os.path.join(out_dir, "records.json")
+    with open(records_path, "w", encoding="utf-8") as f:
+        json.dump({"meta": meta, "records": records}, f, indent=1,
+                  sort_keys=True)
+    files["records.json"] = records_path
+    analysis_path = os.path.join(out_dir, "analysis.json")
+    with open(analysis_path, "w", encoding="utf-8") as f:
+        json.dump(analysis, f, indent=1, sort_keys=True)
+    files["analysis.json"] = analysis_path
+    csv_path = os.path.join(out_dir, "samples.csv")
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        for row in _csv_rows(records):
+            w.writerow(row)
+    files["samples.csv"] = csv_path
+    manifest = []
+    for name, path in files.items():
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while True:
+                block = f.read(1024 * 1024)
+                if not block:
+                    break
+                h.update(block)
+        manifest.append(f"{h.hexdigest()}  {name}")
+    manifest_path = os.path.join(out_dir, "manifest.sha256")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(manifest) + "\n")
+    return files
+
+
+def run_experiment(args, cfg):
+    plan = make_plan(seed=args.seed, blocks=args.blocks,
+                     cold_mib=args.cold_mib, hot_mib=args.hot_mib,
+                     anon_mib=args.anon_mib, budget_mib=args.budget_mib,
+                     max_batches=args.max_batches, age_s=args.age,
+                     cfg=cfg)
+    meta = {
+        "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "kernel_release": os.uname().release,
+        "commit": args.commit,
+        "image": args.image,
+        "owner_approved": True,
+        "inside_isolated_vm": True,
+        "cli": args.cli,
+        "preflight": preflight(),
+        "workload_script": "scripts/r19c_workload.py",
+        "workload_version": "R19-C-v1",
+    }
+    os.makedirs(args.workroot, exist_ok=True)
+    records = []
+    for block, order in enumerate(plan["order"]):
+        for arm in order:
+            print(f"== block {block} arm {arm} ==", flush=True)
+            rec = run_arm(block, arm, args, cfg, plan)
+            records.append(rec)
+            analysis = analyze(records, cfg, required_blocks=args.blocks)
+            write_outputs(args.out, plan, records, analysis, meta)
+    analysis = analyze(records, cfg, required_blocks=args.blocks)
+    write_outputs(args.out, plan, records, analysis, meta)
+    return analysis
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plan", action="store_true")
+    ap.add_argument("--preflight", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--analyze", default=None,
+                    help="read a JSON records file or a result JSON object")
+    ap.add_argument("--run", action="store_true")
+    ap.add_argument("--owner-approved", action="store_true")
+    ap.add_argument("--inside-isolated-vm", action="store_true")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--workroot", default=None)
+    ap.add_argument("--cli", default=str(ROOT / "build" / "memreduct-cli"))
+    ap.add_argument("--seed", type=int, default=20261229)
+    ap.add_argument("--blocks", type=int, default=10)
+    ap.add_argument("--cold-mib", type=int, default=256)
+    ap.add_argument("--hot-mib", type=int, default=16)
+    ap.add_argument("--anon-mib", type=int, default=64)
+    ap.add_argument("--budget-mib", type=int, default=128)
+    ap.add_argument("--max-batches", type=int, default=8)
+    ap.add_argument("--age", type=float, default=5.0)
+    ap.add_argument("--settle-s", type=float, default=300.0)
+    ap.add_argument("--action-timeout", type=float, default=180.0)
+    ap.add_argument("--commit", default=None)
+    ap.add_argument("--image", default=None)
+    ap.add_argument("--keep-workdir", action="store_true")
+    args = ap.parse_args(argv)
+    if args.plan:
+        print(json.dumps({"read_only": True, "plan": make_plan(
+            seed=args.seed, blocks=args.blocks, cold_mib=args.cold_mib,
+            hot_mib=args.hot_mib, anon_mib=args.anon_mib,
+            budget_mib=args.budget_mib, max_batches=args.max_batches,
+            age_s=args.age)}, indent=1))
+        return 0
+    if args.preflight:
+        print(json.dumps(preflight(), indent=1))
+        return 0
+    if args.analyze:
+        data = _read_json(args.analyze)
+        if data is None:
+            print("cannot read analyze input", file=sys.stderr)
+            return 2
+        records = data.get("records", data) if isinstance(data, dict) else data
+        if not isinstance(records, list):
+            print("analyze input must contain records list", file=sys.stderr)
+            return 2
+        cfg = data.get("analysis_config") if isinstance(data, dict) else None
+        print(json.dumps(analyze(records, cfg), indent=1))
+        return 0
+    if args.run:
+        if not args.owner_approved:
+            print("refusing to run: R19-C requires --owner-approved and an "
+                  "approved isolated environment", file=sys.stderr)
+            return 2
+        if not args.inside_isolated_vm:
+            print("refusing to run: R19-C requires --inside-isolated-vm and "
+                  "an actual isolated VM/dedicated test host", file=sys.stderr)
+            return 2
+        pf = preflight()
+        if pf["blocked"]:
+            print(json.dumps({
+                "refused": True,
+                "reason": "isolated_environment_blocked",
+                "preflight": pf,
+                "note": "no workload started; no cgroup or host setting changed",
+            }, indent=1), file=sys.stderr)
+            return 2
+        if not args.out or not args.workroot:
+            print("refusing to run: --out and --workroot are required",
+                  file=sys.stderr)
+            return 2
+        if args.blocks < 10:
+            print("refusing to run: at least 10 paired blocks are required",
+                  file=sys.stderr)
+            return 2
+        if not args.commit or not args.image:
+            print("refusing to run: --commit and --image are required for "
+                  "traceability", file=sys.stderr)
+            return 2
+        run_experiment(args, merge_cfg())
+        return 0
+    pf = preflight()
+    print(json.dumps({
+        "dry_run": True,
+        "read_only": True,
+        "plan": make_plan(seed=args.seed, blocks=args.blocks,
+                          cold_mib=args.cold_mib, hot_mib=args.hot_mib,
+                          anon_mib=args.anon_mib, budget_mib=args.budget_mib,
+                          max_batches=args.max_batches, age_s=args.age),
+        "preflight": pf,
+        "would_run": False,
+        "note": "no workload started, no cgroup written, no swap/ZRAM change; "
+                "real execution requires isolated VM, --owner-approved, "
+                "--inside-isolated-vm, --out and --workroot",
+    }, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
