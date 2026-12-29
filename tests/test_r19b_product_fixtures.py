@@ -30,6 +30,7 @@ HARNESS = r'''
 
 static const char *g_session;
 static int g_eagain;
+static int g_shrink;
 
 const char *mr_bal_exec_session_root(void)
 {
@@ -43,6 +44,19 @@ static long hook_write(int fd, const char *text, unsigned long len)
     if (g_eagain) {
         mr_bal_test_set_write_errno(EAGAIN);
         return -1;
+    }
+    if (g_shrink) {
+        char path[1024];
+        snprintf(path, sizeof path,
+                 "%s/app.slice/app-shrink.App-1.scope/memory.stat", g_session);
+        FILE *f = fopen(path, "w");
+        if (f != NULL) {
+            fputs("anon 0\nfile 4194304\ninactive_file 4194304\n"
+                  "active_file 0\nfile_dirty 0\nfile_writeback 0\n"
+                  "inactive_anon 0\nactive_anon 0\n"
+                  "workingset_refault_file 0\nworkingset_refault_anon 0\n", f);
+            fclose(f);
+        }
     }
     return (long)len;
 }
@@ -74,6 +88,7 @@ static void print_result(const struct mr_pc_result_v2 *r)
         printf("candidate_json=[]\n");
     printf("candidate_count=%d\n", mr_pc_candidate_count());
     printf("candidate_reason=%s\n", mr_pc_candidate_reason());
+    printf("candidate_score=%lld\n", (long long)mr_pc_candidate_score());
 }
 
 static void fill_config(struct mr_pc_config *cfg)
@@ -95,9 +110,14 @@ int main(int argc, char **argv)
     if (g_session == NULL || g_session[0] == '\0') return 2;
     const char *mode = argv[1];
     g_eagain = strcmp(mode, "eagain") == 0;
+    g_shrink = strcmp(mode, "shrink") == 0;
     mr_bal_set_write_hook(hook_write);
     struct mr_pc_config cfg;
     fill_config(&cfg);
+    if (g_shrink) {
+        cfg.max_batches = 2;
+        cfg.max_request_bytes = 64ull * 1024 * 1024;
+    }
     if (strcmp(mode, "scope_gone") == 0) {
         int brc = mr_pc_begin(&cfg);
         struct mr_pc_action a;
@@ -265,6 +285,15 @@ class R19BProductFixturesTest(unittest.TestCase):
         refault_candidate = next(
             c for c in candidates if c["scope"] == "app-refault.App-1.scope")
         self.assertEqual(refault_candidate["refault_file_pages"], refault_pages)
+
+    def test_exhausted_candidates_keep_last_selected_reason_and_score(self):
+        v = self.run_mode({
+            "app-shrink.App-1.scope": {"file_dirty": 0},
+        }, "shrink")
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["batches"], "1", v)
+        self.assertEqual(v["candidate_reason"], "ok", v)
+        self.assertGreater(int(v["candidate_score"]), 0, v)
 
     def test_missing_metrics_fail_closed_with_telemetry_missing_reason(self):
         v = self.run_mode({

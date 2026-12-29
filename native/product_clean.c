@@ -1053,8 +1053,6 @@ static int pc_choose_action(void)
     mr_rs_config_default(&rcfg);
     rcfg.min_cold_bytes = min_file;
     pc.candidate_audit_count = 0;
-    pc.pending_candidate_reason[0] = '\0';
-    pc.pending_candidate_score = -1;
     for (;;) {
         int best = -1;
         int64_t best_score = 0;
