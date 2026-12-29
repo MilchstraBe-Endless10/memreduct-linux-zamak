@@ -87,6 +87,10 @@ int main(void)
     printf("exec_telemetry_missing=%d\n", mr_ra_classify_execution(&f));
     memset(&f, 0, sizeof f);
     printf("exec_no_request=%d\n", mr_ra_classify_execution(&f));
+    memset(&f, 0, sizeof f);
+    f.batches = 1;
+    f.batches_rejected = 1;
+    printf("exec_rejected_zero_requested=%d\n", mr_ra_classify_execution(&f));
     printf("exec_name_accepted=%s\n", mr_ra_exec_outcome_name(MR_RA_EXEC_ACCEPTED));
     printf("exec_name_partial=%s\n", mr_ra_exec_outcome_name(MR_RA_EXEC_PARTIAL));
     printf("exec_name_not_accepted=%s\n", mr_ra_exec_outcome_name(MR_RA_EXEC_NOT_ACCEPTED));
@@ -613,6 +617,7 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertEqual(v["exec_error"], "4")
         self.assertEqual(v["exec_telemetry_missing"], "2")
         self.assertEqual(v["exec_no_request"], "5")
+        self.assertEqual(v["exec_rejected_zero_requested"], "6")
         self.assertEqual(v["exec_name_accepted"], "accepted")
         self.assertEqual(v["exec_name_partial"], "partial")
         self.assertEqual(v["exec_name_not_accepted"], "not_accepted")
@@ -631,6 +636,10 @@ class R19ResultAttributionTest(unittest.TestCase):
         # Product wiring feeds execution facts, including EAGAIN partial
         # observation and accepted=0, without scope/host deltas.
         self.assertIn("partial_observed = (int64_t)er.observed_on_reject_bytes;", PRODUCT_C)
+        self.assertIn("accepted = er.batches_accepted > 0", PRODUCT_C)
+        self.assertIn("? (int64_t)er.requested_bytes : 0;", PRODUCT_C)
+        self.assertNotIn("accepted = (int64_t)er.accepted_bytes;", PRODUCT_C)
+        self.assertIn("if (f->batches == 0) return MR_RA_EXEC_NO_REQUEST;", RESULT_H)
         self.assertIn("facts.partial_observed_bytes = pc.res.partial_observed_bytes;", PRODUCT_C)
         self.assertIn("facts.cancelled = pc.cancelled;", PRODUCT_C)
         self.assertIn("facts.error = stop_error;", PRODUCT_C)

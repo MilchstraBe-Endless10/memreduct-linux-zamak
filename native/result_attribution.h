@@ -75,7 +75,10 @@ static inline int mr_ra_classify_execution(const struct mr_ra_exec_facts *f)
     if (f->error) return MR_RA_EXEC_ERROR;
     if (f->telemetry_missing) return MR_RA_EXEC_TELEMETRY_MISSING;
     if (f->refused) return MR_RA_EXEC_REFUSED;
-    if (f->batches == 0 || f->requested_bytes == 0) return MR_RA_EXEC_NO_REQUEST;
+    /* A batch attempt is a sent request even when the backend records zero
+     * requested bytes for a rejected write.  Only zero attempted batches mean
+     * no request was sent. */
+    if (f->batches == 0) return MR_RA_EXEC_NO_REQUEST;
     if (f->accepted_bytes == 0) return MR_RA_EXEC_NOT_ACCEPTED;
     if (f->accepted_bytes < f->requested_bytes ||
         f->batches_rejected > 0 || f->partial_observed_bytes > 0)

@@ -1210,7 +1210,12 @@ static int pc_execute_action(const struct mr_pc_action *a)
         if (rc == 0 && er.batches_attempted > 0) {
             action_ok = 1;
             requested = (int64_t)er.requested_bytes;
-            accepted = (int64_t)er.accepted_bytes;
+            /* Execution acceptance is whether the kernel accepted the write,
+             * not whether memory.current happened to fall by the same amount:
+             * concurrent allocations can mask or shrink that observation.
+             * Measured scope change stays in observed_file below. */
+            accepted = er.batches_accepted > 0
+                           ? (int64_t)er.requested_bytes : 0;
             partial_observed = (int64_t)er.observed_on_reject_bytes;
             pc.res.batches_rejected += er.batches_rejected;
             if (er.scope_file_before >= 0 && er.scope_file_after >= 0 &&
