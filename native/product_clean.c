@@ -83,6 +83,7 @@ struct pc_scope {
     int64_t refault_before_pages;
     int64_t refault_after_pages;
     int64_t refault_delta_pages;
+    int64_t refault_before_ms;
     int64_t refault_window_ms;
 };
 
@@ -136,6 +137,7 @@ struct pc_scope_stats {
     int identity_valid;
     uint64_t identity_dev;
     uint64_t identity_ino;
+    int64_t sampled_ms;
 };
 
 struct pc_state {
@@ -445,6 +447,7 @@ static int pc_read_scope_stats(const char *root, const char *rel,
             if (stat_incomplete) out->refault_file = -1;
         }
     }
+    out->sampled_ms = pc_now_ms();
     int ev_fd = openat(fd, "memory.events", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (ev_fd >= 0) {
         char text[1024];
@@ -959,7 +962,7 @@ static void pc_scan_scopes(void)
     char self_rel[PC_PATH_MAX];
     self_rel[0] = '\0';
     (void)pc_self_rel(self_rel, sizeof self_rel);
-    int64_t window_start_ms = pc_now_ms();
+    int64_t max_before_ms = 0;
     for (int64_t i = 0; i < count && pc.scope_count < PC_MAX_SCOPES; i++) {
         const char *rel = mr_bal_exec_tree_scope_name(i);
         if (rel == NULL || rel[0] == '\0') continue;
@@ -976,6 +979,7 @@ static void pc_scan_scopes(void)
         s->refault_before_pages = -1;
         s->refault_after_pages = -1;
         s->refault_delta_pages = -1;
+        s->refault_before_ms = -1;
         s->refault_window_ms = -1;
         s->batch_cap = 32 * (int64_t)MIB;
         pc_copy(s->rel, sizeof s->rel, rel);
@@ -998,22 +1002,26 @@ static void pc_scan_scopes(void)
             s->identity_dev = st.identity_dev;
             s->identity_ino = st.identity_ino;
             s->refault_before_pages = st.refault_file;
+            s->refault_before_ms = st.sampled_ms;
+            if (s->refault_before_ms > max_before_ms)
+                max_before_ms = s->refault_before_ms;
         }
         pc.scope_count++;
     }
-    int64_t target_end_ms = window_start_ms + PC_REFAULT_WINDOW_MS;
+    int64_t target_end_ms = (max_before_ms > 0 ? max_before_ms : pc_now_ms())
+                            + PC_REFAULT_WINDOW_MS;
     int64_t now_ms = pc_now_ms();
     if (now_ms < target_end_ms) pc_sleep_ms(target_end_ms - now_ms);
-    int64_t window_end_ms = pc_now_ms();
-    int64_t window_ms = window_end_ms - window_start_ms;
-    if (window_ms < 0) window_ms = 0;
     for (int i = 0; i < pc.scope_count; i++) {
         struct pc_scope *s = &pc.scopes[i];
-        s->refault_window_ms = window_ms;
         if (s->protected_reason == 5 || !s->initial_readable) continue;
         struct pc_scope_stats after;
-        if (pc_read_scope_stats(root, s->rel, &after) != 0 ||
-            !pc_scope_identity_same(s, &after)) {
+        int read_rc = pc_read_scope_stats(root, s->rel, &after);
+        int64_t after_ms = after.sampled_ms > 0 ? after.sampled_ms
+                                                : pc_now_ms();
+        if (s->refault_before_ms >= 0 && after_ms > s->refault_before_ms)
+            s->refault_window_ms = after_ms - s->refault_before_ms;
+        if (read_rc != 0 || !pc_scope_identity_same(s, &after)) {
             s->refault_after_pages = -1;
             s->refault_delta_pages = -1;
             continue;
@@ -1021,7 +1029,7 @@ static void pc_scan_scopes(void)
         s->refault_after_pages = after.refault_file;
         int64_t delta = -1;
         if (s->refault_before_pages >= 0 && after.refault_file >= 0 &&
-            window_ms > 0 &&
+            s->refault_window_ms > 0 &&
             mr_ra_counter_delta(s->refault_before_pages, after.refault_file,
                                 &delta)) {
             s->refault_delta_pages = delta;

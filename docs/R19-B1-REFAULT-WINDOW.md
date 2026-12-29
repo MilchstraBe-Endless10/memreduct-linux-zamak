@@ -8,7 +8,7 @@ R19-B 在候选评分中把 cgroup v2 `workingset_refault_file` 的**生命周�
 
 ## 修复
 
-- **有界窗口**：`pc_scan_scopes()` 对每个可读 scope 在 `PC_REFAULT_WINDOW_MS = 250` ms 的单调时钟窗口内采样两次 `memory.stat`，记录 before/after 生命周期计数、`refault_delta_pages` 和实际 `refault_window_ms`。
+- **有界窗口**：`pc_scan_scopes()` 对每个可读 scope 采样两次 `memory.stat`，在每次采样完成时记录 per-scope 单调时间戳（`sampled_ms`）；等待至最后一个初始样本后 `PC_REFAULT_WINDOW_MS = 250` ms 再做第二轮采样，并记录该 scope 自身的实际 `refault_window_ms`（≥250 ms，包含非对称读取/调度延迟）。近期 refault 速率按该 scope 的实际窗口归一化，而不是全扫描共享窗口。
 - **scope 身份**：每次采样对打开的 scope 目录 `fstat` 记录 `(st_dev, st_ino)`；两次采样之间 scope 消失、重建或被替换（inode 不同）时 delta 为 unknown（`-1`）。
 - **未知即失败关闭**：计数器下降/重置、scope 重建/消失、字段缺失、采样窗口无效或 `memory.stat` 截断时，`refault_delta_pages = -1`，候选理由为 `refault_unknown`，不得当作 0。
 - **近期风险公式**：`rate_bytes_per_s = refault_delta_pages * page_size * 1000 / refault_window_ms`（饱和乘法防溢出），再与当前 `file_bytes` 做比例比较；默认 `refault_ratio_centi = 1000`（10%/s）判 `refault_high`，评分折扣使用同一近期比例。生命周期计数只作为审计快照保留，不再进入风险输入。
@@ -25,7 +25,7 @@ R19-B 在候选评分中把 cgroup v2 `workingset_refault_file` 的**生命周�
 1. 高生命周期 refault、低近期 delta：不因历史计数被拒绝，候选 `ok` 并可选中。
 2. 近期 delta 高：按阈值判 `refault_high`。
 3. 计数器 reset/decrease：`refault_unknown` + eligible 0。
-4. 两次采样间 scope 消失或被替换：`refault_unknown` + eligible 0。
+4. 两次采样间 scope 消失或被替换：`refault_unknown` + eligible 0；某 scope 首次读取被非对称延迟时，按该 scope 实际窗口归一化并正确判 `refault_high`。
 5. 缺失 `workingset_refault_file`：`refault_unknown` + eligible 0。
 6. `active_file=-1`：`telemetry_missing` + eligible 0。
 7. 极大计数（INT64_MAX 附近）与比例运算：无溢出，结果有界。

@@ -29,8 +29,60 @@ HARNESS = r'''
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include "product_clean.h"
 #include "balance_reclaim.h"
+
+static char g_fd_paths[256][1024];
+static int g_delay_slow_read;
+static int g_delay_slow_read_done;
+
+int __real_openat(int dirfd, const char *pathname, int flags, ...);
+ssize_t __real_read(int fd, void *buf, size_t count);
+
+int __wrap_openat(int dirfd, const char *pathname, int flags, ...)
+{
+    int mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, int);
+        va_end(ap);
+    }
+    int fd = __real_openat(dirfd, pathname, flags, mode);
+    if (fd >= 0 && fd < 256 && pathname != NULL) {
+        if (pathname[0] != '/' && dirfd >= 0) {
+            char link[64], dir[768];
+            snprintf(link, sizeof link, "/proc/self/fd/%d", dirfd);
+            ssize_t n = readlink(link, dir, sizeof dir - 1);
+            if (n > 0) {
+                dir[n] = '\0';
+                snprintf(g_fd_paths[fd], sizeof g_fd_paths[fd], "%s/%s",
+                         dir, pathname);
+            } else {
+                g_fd_paths[fd][0] = '\0';
+            }
+        } else {
+            snprintf(g_fd_paths[fd], sizeof g_fd_paths[fd], "%s", pathname);
+        }
+    }
+    return fd;
+}
+
+ssize_t __wrap_read(int fd, void *buf, size_t count)
+{
+    if (g_delay_slow_read && !g_delay_slow_read_done &&
+        fd >= 0 && fd < 256 &&
+        strstr(g_fd_paths[fd], "app-slow-window.App-2.scope/memory.stat")) {
+        g_delay_slow_read_done = 1;
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 500000000L;
+        while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    }
+    return __real_read(fd, buf, count);
+}
 
 static const char *g_session;
 static int g_eagain;
@@ -246,6 +298,8 @@ int main(int argc, char **argv)
     g_eagain = strcmp(mode, "eagain") == 0;
     g_shrink = strcmp(mode, "shrink") == 0;
     g_reset_on_write = strcmp(mode, "reset_on_write") == 0;
+    const char *delay_slow = getenv("DELAY_SLOW_SCOPE_READ");
+    g_delay_slow_read = delay_slow != NULL && delay_slow[0] != '\0';
     const char *mkind = getenv("MUTATE_KIND");
     const char *mscope = getenv("MUTATE_SCOPE");
     if (mkind != NULL && mkind[0] != '\0' &&
@@ -334,7 +388,8 @@ class R19BProductFixturesTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         )
         subprocess.run(
-            common + [str(src), str(NATIVE / "product_clean.c"),
+            common + ["-Wl,--wrap=openat", "-Wl,--wrap=read",
+                      str(src), str(NATIVE / "product_clean.c"),
                       str(NATIVE / "anon_reclaim.c"),
                       str(NATIVE / "balance_reclaim.c"),
                       str(NATIVE / "balance_policy.c"), str(exec_obj),
@@ -385,8 +440,10 @@ class R19BProductFixturesTest(unittest.TestCase):
         env.pop("MEMREDUCT_PROTECT_APPS", None)
         return env
 
-    def run_mode(self, scopes, mode, mutate=None):
+    def run_mode(self, scopes, mode, mutate=None, delay_slow_read=False):
         env = self.make_session(scopes)
+        if delay_slow_read:
+            env["DELAY_SLOW_SCOPE_READ"] = "1"
         if mutate:
             env.update({
                 "MUTATE_KIND": mutate["kind"],
@@ -530,6 +587,29 @@ class R19BProductFixturesTest(unittest.TestCase):
         self.assertEqual(candidate["refault_after_pages"], -1)
         self.assertEqual(candidate["refault_delta_pages"], -1)
         self.assertGreaterEqual(candidate["refault_window_ms"], 250)
+
+    def test_per_scope_refault_window_uses_actual_scope_interval(self):
+        slow = "app-slow-window.App-2.scope"
+        fast = "app-fast-window.App-1.scope"
+        v = self.run_mode({
+            fast: {"workingset_refault_file": 0},
+            slow: {"workingset_refault_file": 1000},
+        }, "run", mutate={
+            "kind": "refault_delta", "scope": slow,
+            "delta": 1600, "delay_ms": 700,
+        }, delay_slow_read=True)
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["scopes_scanned"], "2", v)
+        candidates = {c["scope"]: c for c in json.loads(v["candidate_json"])}
+        slow_c = candidates[slow]
+        self.assertEqual(slow_c["refault_before_pages"], 1000)
+        self.assertEqual(slow_c["refault_after_pages"], 2600)
+        self.assertEqual(slow_c["refault_delta_pages"], 1600)
+        self.assertGreaterEqual(slow_c["refault_window_ms"], 250, slow_c)
+        self.assertLess(slow_c["refault_window_ms"], 500, slow_c)
+        self.assertGreaterEqual(slow_c["refault_ratio_centi"], 1000, slow_c)
+        self.assertEqual(slow_c["reason"], "refault_high", slow_c)
+        self.assertEqual(slow_c["eligible"], 0, slow_c)
 
     def test_missing_active_file_is_telemetry_missing(self):
         scope = "app-no-active.App-1.scope"
