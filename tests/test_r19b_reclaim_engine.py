@@ -159,6 +159,15 @@ int main(void)
     gi.no_progress_streak = 2;
     grc = mr_rs_guard_eval(&gi, &gr);
     printf("guard_no_progress=%d,%s\n", grc, mr_rs_guard_name(gr.stop));
+
+    gi.psi_before_centi = -1;
+    gi.psi_after_centi = -1;
+    gi.swap_in_pages = -1;
+    gi.swap_out_pages = -1;
+    gi.refault_file_pages = -1;
+    gi.no_progress_streak = 0;
+    grc = mr_rs_guard_eval(&gi, &gr);
+    printf("guard_unknown=%d,%s\n", grc, mr_rs_guard_name(gr.stop));
     return 0;
 }
 '''
@@ -285,6 +294,7 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertEqual(v["guard_swap_io"], "1,swap_io")
         self.assertEqual(v["guard_refault"], "1,refault")
         self.assertEqual(v["guard_no_progress"], "1,no_progress")
+        self.assertEqual(v["guard_unknown"], "0,none")
 
     def test_product_engine_uses_r19b_metrics_scoring_and_records(self):
         for needle in (
@@ -303,6 +313,10 @@ class R19BReclaimEngineTest(unittest.TestCase):
             'pc.candidate_audit[pc.candidate_audit_count++]',
             'mr_pc_batches_json',
             'mr_pc_candidates_json',
+            'mr_ra_counter_delta(before.refault_file, after.refault_file',
+            'strstr(rel, "dsh-")',
+            'strcmp(rel, self_rel) == 0',
+            'pc_protect_scope(s, 8)',
         ):
             self.assertIn(needle, PRODUCT_C)
         for needle in (
