@@ -947,6 +947,10 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         int64_t t0 = now_ms();
         int werr = 0;
         attempted++;
+        /* requested_bytes counts what was asked of memory.reclaim, including a
+         * write the kernel rejects; accepted_bytes only counts successful
+         * writes.  The execution classifier needs both facts distinct. */
+        requested += bytes;
         if (write_reclaim(scope_fd, bytes, cfg->swappiness, &werr) != 0) {
             rej_batches++;
             last_err = werr;
@@ -957,7 +961,6 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
             else stop = MR_ANON_STOP_WRITE_ERROR;
             break;
         }
-        requested += bytes;
         accepted += bytes;
         acc_batches++;
         if (cfg->batch_pause_ms > 0) sleep_ms((int64_t)cfg->batch_pause_ms);

@@ -144,7 +144,7 @@ static void print_mib(int64_t bytes)
 
 static void print_signed_mib(int64_t bytes)
 {
-    if (bytes == INT64_MIN) { printf("—"); return; }
+    if (bytes == -1 || bytes == INT64_MIN) { printf("—"); return; }
     if (bytes < 0) { printf("-"); print_mib(-bytes); return; }
     printf("+"); print_mib(bytes);
 }
@@ -293,7 +293,7 @@ static void mkdir_parents(const char *path)
     (void)mkdir(tmp, 0700);
 }
 
-static void write_report(const struct mr_pc_result *r, const struct mr_pc_config *cfg,
+static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_config *cfg,
                          const char *mode_name)
 {
     const char *dir = state_dir();
@@ -305,11 +305,63 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     if (f == NULL) return;
     (void)fchmod(fileno(f), 0600);
     fprintf(f, "{\n");
-    fprintf(f, "  \"schema\": 1,\n");
+    fprintf(f, "  \"schema\": 2,\n");
+    fprintf(f, "  \"format\": \"memreduct-cli-last-clean\",\n");
     fprintf(f, "  \"timestamp_unix\": %lld,\n", (long long)time(NULL));
     fprintf(f, "  \"mode\": \"%s\",\n", mode_name);
     fprintf(f, "  \"status\": %d,\n", r->status);
     fprintf(f, "  \"stop\": \"%s\",\n", r->stop);
+    fprintf(f, "  \"execution_outcome_name\": \"%s\",\n", mr_pc_execution_outcome_name(r));
+    fprintf(f, "  \"execution_outcome_code\": %d,\n", r->execution_outcome);
+    fprintf(f, "  \"deprecated_fields\": [\"anon_net_estimate_bytes\", \"total_net_estimate_bytes\", \"outcome_name\"],\n");
+    fprintf(f, "  \"scope_observation_valid\": %d,\n", r->scope_observation_valid);
+    fprintf(f, "  \"scope_file_before_bytes\": %" PRId64 ",\n", r->scope_file_before_bytes);
+    fprintf(f, "  \"scope_file_after_bytes\": %" PRId64 ",\n", r->scope_file_after_bytes);
+    fprintf(f, "  \"scope_file_delta_bytes\": %" PRId64 ",\n", r->scope_file_delta_bytes);
+    fprintf(f, "  \"scope_anon_before_bytes\": %" PRId64 ",\n", r->scope_anon_before_bytes);
+    fprintf(f, "  \"scope_anon_after_bytes\": %" PRId64 ",\n", r->scope_anon_after_bytes);
+    fprintf(f, "  \"scope_anon_delta_bytes\": %" PRId64 ",\n", r->scope_anon_delta_bytes);
+    fprintf(f, "  \"scope_swap_before_bytes\": %" PRId64 ",\n", r->scope_swap_before_bytes);
+    fprintf(f, "  \"scope_swap_after_bytes\": %" PRId64 ",\n", r->scope_swap_after_bytes);
+    fprintf(f, "  \"scope_swap_delta_bytes\": %" PRId64 ",\n", r->scope_swap_delta_bytes);
+    fprintf(f, "  \"scope_refault_file_pages\": %" PRId64 ",\n", r->scope_refault_file_pages);
+    fprintf(f, "  \"scope_refault_anon_pages\": %" PRId64 ",\n", r->scope_refault_anon_pages);
+    fprintf(f, "  \"scope_observation_source\": \"%s\",\n", r->scope_observation_source);
+    fprintf(f, "  \"scope_observation_window\": \"%s\",\n", r->scope_observation_window);
+    fprintf(f, "  \"host_observation_valid\": %d,\n", r->host_observation_valid);
+    fprintf(f, "  \"host_mem_available_before\": %" PRId64 ",\n", r->mem_available_before);
+    fprintf(f, "  \"host_mem_available_after\": %" PRId64 ",\n", r->mem_available_after);
+    fprintf(f, "  \"host_mem_available_delta\": %" PRId64 ",\n", r->mem_available_delta);
+    fprintf(f, "  \"host_mem_free_before\": %" PRId64 ",\n", r->mem_free_before);
+    fprintf(f, "  \"host_mem_free_after\": %" PRId64 ",\n", r->mem_free_after);
+    fprintf(f, "  \"host_mem_free_delta\": %" PRId64 ",\n", r->host_mem_free_delta);
+    fprintf(f, "  \"host_swap_cached_before\": %" PRId64 ",\n", r->swap_cached_before);
+    fprintf(f, "  \"host_swap_cached_after\": %" PRId64 ",\n", r->swap_cached_after);
+    fprintf(f, "  \"host_swap_cached_delta\": %" PRId64 ",\n", r->swap_cached_delta);
+    fprintf(f, "  \"host_psi_before_centi\": %" PRId64 ",\n", r->psi_before_centi);
+    fprintf(f, "  \"host_psi_after_centi\": %" PRId64 ",\n", r->psi_after_centi);
+    fprintf(f, "  \"host_psi_peak_centi\": %" PRId64 ",\n", r->psi_peak_centi);
+    fprintf(f, "  \"host_swap_in_pages\": %" PRId64 ",\n", r->swap_in_pages);
+    fprintf(f, "  \"host_swap_out_pages\": %" PRId64 ",\n", r->swap_out_pages);
+    fprintf(f, "  \"host_refault_anon_pages\": %" PRId64 ",\n", r->refault_anon_pages);
+    fprintf(f, "  \"host_refault_file_pages\": %" PRId64 ",\n", r->refault_file_pages);
+    fprintf(f, "  \"host_settled_30s_delta\": %" PRId64 ",\n", r->settled_30s_delta);
+    fprintf(f, "  \"host_settled_60s_delta\": %" PRId64 ",\n", r->settled_60s_delta);
+    fprintf(f, "  \"host_settled_300s_delta\": %" PRId64 ",\n", r->settled_300s_delta);
+    fprintf(f, "  \"host_observation_source\": \"%s\",\n", r->host_observation_source);
+    fprintf(f, "  \"host_observation_window\": \"%s\",\n", r->host_observation_window);
+    fprintf(f, "  \"host_counter_window\": \"%s\",\n", r->host_counter_window);
+    fprintf(f, "  \"host_counter_samples\": %d,\n", r->host_counter_samples);
+    fprintf(f, "  \"causal_attribution_possible\": %d,\n", r->causal_attribution_possible);
+    fprintf(f, "  \"zram_device_count\": %d,\n", r->zram_device_count);
+    {
+        char zdev[32768];
+        if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
+                                    zdev, sizeof zdev) == 0)
+            fprintf(f, "  \"zram_devices\": %s,\n", zdev);
+        else
+            fprintf(f, "  \"zram_devices\": [],\n");
+    }
     fprintf(f, "  \"target_bytes\": %" PRIu64 ",\n", r->target_bytes);
     fprintf(f, "  \"target_met\": %d,\n", r->target_met);
     fprintf(f, "  \"requested_bytes\": %" PRIu64 ",\n", r->requested_bytes);
@@ -362,7 +414,6 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     fprintf(f, "  \"anon_net_estimate_bytes\": %" PRId64 ",\n", r->anon_net_estimate_bytes);
     fprintf(f, "  \"total_net_estimate_bytes\": %" PRId64 ",\n", r->total_net_estimate_bytes);
     fprintf(f, "  \"target_kind\": \"%s\",\n", mr_pc_target_kind_name(r->target_kind));
-    fprintf(f, "  \"outcome\": \"%s\",\n", mr_pc_outcome_name(r));
     fprintf(f, "  \"telemetry_valid\": %d,\n", r->telemetry_valid);
     fprintf(f, "  \"mem_used_before\": %" PRId64 ",\n", r->mem_used_before);
     fprintf(f, "  \"mem_used_after\": %" PRId64 ",\n", r->mem_used_after);
@@ -398,10 +449,16 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     (void)fclose(f);
 }
 
-static void print_result(const struct mr_pc_result *r, int json)
+static void print_result(const struct mr_pc_result_v2 *r, int json)
 {
     if (json) {
-        printf("{\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
+        char zdev[32768];
+        if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
+                                    zdev, sizeof zdev) != 0)
+            snprintf(zdev, sizeof zdev, "[]");
+        printf("{\"schema\":2,\"format\":\"memreduct-cli-result\",\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
+               ",\"execution_outcome_name\":\"%s\",\"execution_outcome_code\":%d"
+               ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"]"
                ",\"requested_bytes\":%" PRIu64 ",\"accepted_bytes\":%" PRIu64
                ",\"observed_file_bytes\":%" PRIu64 ",\"observed_anon_bytes\":%" PRIu64
                ",\"batches\":%" PRIu64 ",\"scopes_scanned\":%" PRIu64
@@ -420,7 +477,7 @@ static void print_result(const struct mr_pc_result *r, int json)
                ",\"zram_healthy_devices\":%d,\"zram_unhealthy_devices\":%d"
                ",\"anon_net_estimate_bytes\":%" PRId64
                ",\"total_net_estimate_bytes\":%" PRId64
-               ",\"target_kind\":\"%s\",\"target_bytes\":%llu,\"outcome\":\"%s\""
+               ",\"target_kind\":\"%s\",\"target_bytes\":%llu"
                ",\"telemetry_valid\":%d"
                ",\"mem_used_before\":%" PRId64 ",\"mem_used_after\":%" PRId64
                ",\"mem_used_settled\":%" PRId64
@@ -444,8 +501,9 @@ static void print_result(const struct mr_pc_result *r, int json)
                ",\"protected_desktop_scopes\":%" PRId64
                ",\"protected_writing_scopes\":%" PRId64
                ",\"protected_unknown_scopes\":%" PRId64
-               ",\"batches_rejected\":%" PRId64 "}\n",
-               r->status, r->stop, r->target_met, r->requested_bytes, r->accepted_bytes,
+               ",\"batches_rejected\":%" PRId64,
+               r->status, r->stop, r->target_met, mr_pc_execution_outcome_name(r),
+               r->execution_outcome, r->requested_bytes, r->accepted_bytes,
                r->observed_file_bytes, r->observed_anon_bytes, r->batches,
                r->scopes_scanned, r->scopes_used, r->mem_available_before,
                r->mem_available_after, r->mem_available_delta,
@@ -458,9 +516,9 @@ static void print_result(const struct mr_pc_result *r, int json)
                r->zram_healthy_devices, r->zram_unhealthy_devices,
                r->anon_net_estimate_bytes, r->total_net_estimate_bytes,
                mr_pc_target_kind_name(r->target_kind),
-               (unsigned long long)r->target_bytes, mr_pc_outcome_name(r),
-               r->telemetry_valid, r->mem_used_before, r->mem_used_after,
-               r->mem_used_settled, r->target_gap_before, r->target_gap_after,
+               (unsigned long long)r->target_bytes, r->telemetry_valid,
+               r->mem_used_before, r->mem_used_after, r->mem_used_settled,
+               r->target_gap_before, r->target_gap_after,
                r->partial_observed_bytes, r->swap_cached_before,
                r->swap_cached_after, r->swap_cached_delta,
                r->scope_swapcached_before, r->scope_swapcached_after,
@@ -472,10 +530,70 @@ static void print_result(const struct mr_pc_result *r, int json)
                r->protected_user_scopes, r->protected_desktop_scopes,
                r->protected_writing_scopes, r->protected_unknown_scopes,
                r->batches_rejected);
+        printf(",\"scope_observation_valid\":%d"
+               ",\"scope_file_before_bytes\":%" PRId64
+               ",\"scope_file_after_bytes\":%" PRId64
+               ",\"scope_file_delta_bytes\":%" PRId64
+               ",\"scope_anon_before_bytes\":%" PRId64
+               ",\"scope_anon_after_bytes\":%" PRId64
+               ",\"scope_anon_delta_bytes\":%" PRId64
+               ",\"scope_swap_before_bytes\":%" PRId64
+               ",\"scope_swap_after_bytes\":%" PRId64
+               ",\"scope_swap_delta_bytes\":%" PRId64
+               ",\"scope_refault_file_pages\":%" PRId64
+               ",\"scope_refault_anon_pages\":%" PRId64
+               ",\"scope_observation_source\":\"%s\""
+               ",\"scope_observation_window\":\"%s\"",
+               r->scope_observation_valid, r->scope_file_before_bytes,
+               r->scope_file_after_bytes, r->scope_file_delta_bytes,
+               r->scope_anon_before_bytes, r->scope_anon_after_bytes,
+               r->scope_anon_delta_bytes, r->scope_swap_before_bytes,
+               r->scope_swap_after_bytes, r->scope_swap_delta_bytes,
+               r->scope_refault_file_pages, r->scope_refault_anon_pages,
+               r->scope_observation_source, r->scope_observation_window);
+        printf(",\"host_observation_valid\":%d"
+               ",\"host_mem_available_before\":%" PRId64
+               ",\"host_mem_available_after\":%" PRId64
+               ",\"host_mem_available_delta\":%" PRId64
+               ",\"host_mem_free_before\":%" PRId64
+               ",\"host_mem_free_after\":%" PRId64
+               ",\"host_mem_free_delta\":%" PRId64
+               ",\"host_swap_cached_before\":%" PRId64
+               ",\"host_swap_cached_after\":%" PRId64
+               ",\"host_swap_cached_delta\":%" PRId64
+               ",\"host_psi_before_centi\":%" PRId64
+               ",\"host_psi_after_centi\":%" PRId64
+               ",\"host_psi_peak_centi\":%" PRId64
+               ",\"host_swap_in_pages\":%" PRId64
+               ",\"host_swap_out_pages\":%" PRId64
+               ",\"host_refault_anon_pages\":%" PRId64
+               ",\"host_refault_file_pages\":%" PRId64
+               ",\"host_settled_30s_delta\":%" PRId64
+               ",\"host_settled_60s_delta\":%" PRId64
+               ",\"host_settled_300s_delta\":%" PRId64
+               ",\"host_observation_source\":\"%s\""
+               ",\"host_observation_window\":\"%s\""
+               ",\"host_counter_window\":\"%s\""
+               ",\"host_counter_samples\":%d"
+               ",\"causal_attribution_possible\":%d"
+               ",\"zram_device_count\":%d,\"zram_devices\":%s}\n",
+               r->host_observation_valid, r->mem_available_before,
+               r->mem_available_after, r->mem_available_delta,
+               r->mem_free_before, r->mem_free_after,
+               r->host_mem_free_delta, r->swap_cached_before,
+               r->swap_cached_after, r->swap_cached_delta,
+               r->psi_before_centi, r->psi_after_centi,
+               r->psi_peak_centi, r->swap_in_pages, r->swap_out_pages,
+               r->refault_anon_pages, r->refault_file_pages,
+               r->settled_30s_delta, r->settled_60s_delta,
+               r->settled_300s_delta,
+               r->host_observation_source, r->host_observation_window,
+               r->host_counter_window, r->host_counter_samples,
+               r->causal_attribution_possible, r->zram_device_count, zdev);
         return;
     }
-    printf("status: %d  stop: %s  outcome: %s  target_met: %s\n", r->status, r->stop,
-           mr_pc_outcome_name(r), r->target_met ? "yes" : "no");
+    printf("status: %d  stop: %s  execution outcome: %s  target_met: %s\n", r->status,
+           r->stop, mr_pc_execution_outcome_name(r), r->target_met ? "yes" : "no");
     printf("target: %s  target bytes: ", mr_pc_target_kind_name(r->target_kind));
     print_mib((int64_t)r->target_bytes);
     printf("  before/after used: ");
@@ -498,19 +616,34 @@ static void print_result(const struct mr_pc_result *r, int json)
     printf("  observed file: "); print_mib((int64_t)r->observed_file_bytes);
     printf("  observed anon: "); print_mib((int64_t)r->observed_anon_bytes);
     printf("  partial observed: "); print_mib((int64_t)r->partial_observed_bytes); printf("\n");
+    printf("scope observation (valid=%d; %s; %s; not causal): file ",
+           r->scope_observation_valid, r->scope_observation_window,
+           r->scope_observation_source);
+    print_mib(r->scope_file_before_bytes); printf(" -> "); print_mib(r->scope_file_after_bytes);
+    printf(" (delta "); print_signed_mib(r->scope_file_delta_bytes); printf(")  anon ");
+    print_mib(r->scope_anon_before_bytes); printf(" -> "); print_mib(r->scope_anon_after_bytes);
+    printf(" (delta "); print_signed_mib(r->scope_anon_delta_bytes); printf(")\n");
+    printf("scope swap "); print_mib(r->scope_swap_before_bytes); printf(" -> ");
+    print_mib(r->scope_swap_after_bytes); printf(" (delta ");
+    print_signed_mib(r->scope_swap_delta_bytes);
+    printf(")  refault file/anon pages: %" PRId64 " / %" PRId64 "\n",
+           r->scope_refault_file_pages, r->scope_refault_anon_pages);
+    printf("host observation (valid=%d; %s; %s; concurrent, causality unknown):\n",
+           r->host_observation_valid, r->host_observation_window,
+           r->host_observation_source);
     printf("MemAvailable before/after: "); print_mib(r->mem_available_before);
     printf(" -> "); print_mib(r->mem_available_after);
     printf("  immediate delta: "); print_signed_mib(r->mem_available_delta);
-    printf("  peak delta: "); print_signed_mib(r->mem_available_peak_delta); printf("\n");
-    if (r->settled_30s_delta >= -1 && r->settled_30s_delta != -1) {
-        printf("settled +30s: "); print_signed_mib(r->settled_30s_delta);
-        if (r->settled_60s_delta != -1) { printf("  +60s: "); print_signed_mib(r->settled_60s_delta); }
-        if (r->settled_300s_delta != -1) { printf("  +300s: "); print_signed_mib(r->settled_300s_delta); }
-        printf("\n");
-    } else if (r->mem_available_settled_delta != -1) {
-        printf("settled: "); print_signed_mib(r->mem_available_settled_delta); printf("\n");
-    }
-    printf("ZRAM orig/compr/used delta: "); print_signed_mib(r->zram_orig_delta);
+    printf("  max observed delta: "); print_signed_mib(r->mem_available_peak_delta); printf("\n");
+    printf("MemFree before/after: "); print_mib(r->mem_free_before);
+    printf(" -> "); print_mib(r->mem_free_after);
+    printf("  delta: "); print_signed_mib(r->host_mem_free_delta); printf("\n");
+    printf("settled +30s: "); print_signed_mib(r->settled_30s_delta);
+    printf("  +60s: "); print_signed_mib(r->settled_60s_delta);
+    printf("  +300s: "); print_signed_mib(r->settled_300s_delta);
+    printf("  final: "); print_signed_mib(r->mem_available_settled_delta); printf("\n");
+    printf("host ZRAM aggregate orig/compr/used delta (concurrent; not attributed): ");
+    print_signed_mib(r->zram_orig_delta);
     printf(" / "); print_signed_mib(r->zram_compr_delta);
     printf(" / "); print_signed_mib(r->zram_used_delta);
     printf("  disk swap delta: "); print_signed_mib(r->disk_swap_used_delta); printf("\n");
@@ -538,10 +671,15 @@ static void print_result(const struct mr_pc_result *r, int json)
     printf("  delta: "); print_signed_mib(r->swap_cached_delta);
     printf("  scope swapcached before/after: "); print_mib(r->scope_swapcached_before);
     printf(" -> "); print_mib(r->scope_swapcached_after); printf("\n");
-    printf("anon net estimate (observed anon - zram used delta): ");
-    print_signed_mib(r->anon_net_estimate_bytes);
-    printf("  total net estimate (observed file+anon - zram used delta): ");
-    print_signed_mib(r->total_net_estimate_bytes); printf("\n");
+    {
+        char ztext[32768];
+        if (mr_ra_zram_devices_text(r->zram_devices, r->zram_device_count,
+                                    ztext, sizeof ztext) != 0)
+            snprintf(ztext, sizeof ztext, "none");
+        printf("ZRAM devices (per-device; physical cost not summed): %s\n", ztext);
+    }
+    printf("causal attribution possible: %d (host observation is concurrent)\n",
+           r->causal_attribution_possible);
     printf("duration: %" PRId64 " ms\n", r->duration_ms);
 }
 
@@ -642,10 +780,10 @@ int main(int argc, char **argv)
         cfg.max_request_bytes = max_request;
         cfg.max_batches = max_batches;
         cfg.allow_anon = no_anon ? 0 : -1;
-        struct mr_pc_result res;
+        struct mr_pc_result_v2 res;
         int rc = scope_count > 0
-            ? mr_pc_run_enrolled(&cfg, scopes, scope_count, &res)
-            : mr_pc_run(&cfg, &res);
+            ? mr_pc_run_enrolled_v2(&cfg, scopes, scope_count, &res)
+            : mr_pc_run_v2(&cfg, &res);
         const char *mode_name = mode == MR_PC_QUICK ? "quick" :
                                 (mode == MR_PC_DEEP ? "deep" : "smart");
         if (rc == 0) write_report(&res, &cfg, mode_name);

@@ -78,7 +78,7 @@ static int product_action_ready;
 static int product_round_open;
 static int product_result_valid;
 static int product_cancel_requested;
-static struct mr_pc_result product_result;
+static struct mr_pc_result_v2 product_result;
 static int product_target_kind;
 static int64_t product_target_bytes;
 static struct mr_pc_action auto_action;
@@ -86,7 +86,7 @@ static int auto_action_ready;
 static int auto_round_open;
 static int auto_result_valid;
 
-static void product_publish_result(const struct mr_pc_result *r);
+static void product_publish_result(const struct mr_pc_result_v2 *r);
 static int bridge_snapshot_enrolled_names(char names[][256], int max);
 
 int64_t mr_bal_bridge_entry(int64_t built_in, int64_t gate_enabled,
@@ -1276,8 +1276,8 @@ static void *mr_deep_worker(void *arg)
         const char *ptrs[32];
         for (int i = 0; i < deep_product_name_count && i < 32; i++)
             ptrs[i] = deep_product_names[i];
-        struct mr_pc_result pr;
-        int rc = mr_pc_run_enrolled(&cfg, ptrs, deep_product_name_count, &pr);
+        struct mr_pc_result_v2 pr;
+        int rc = mr_pc_run_enrolled_v2(&cfg, ptrs, deep_product_name_count, &pr);
         if (rc != 0) {
             mr_deep.stop_reason = MR_DEEP_STOP_ERROR;
         } else {
@@ -1817,7 +1817,7 @@ static int bridge_snapshot_enrolled_names(char names[][256], int max)
     return count;
 }
 
-static void product_publish_result(const struct mr_pc_result *r)
+static void product_publish_result(const struct mr_pc_result_v2 *r)
 {
     if (r == NULL) return;
     product_result = *r;
@@ -1843,7 +1843,7 @@ static void product_publish_result(const struct mr_pc_result *r)
 
 static int64_t product_observed_total(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     if (r == NULL) return 0;
     return (int64_t)(r->observed_file_bytes + r->observed_anon_bytes);
 }
@@ -1915,297 +1915,483 @@ int64_t mr_bal_bridge_product_mode(void) { return product_mode; }
 
 int64_t mr_bal_bridge_product_observed_file_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->observed_file_bytes : -1;
 }
 int64_t mr_bal_bridge_product_observed_anon_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->observed_anon_bytes : -1;
 }
 int64_t mr_bal_bridge_product_accepted_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->accepted_bytes : -1;
 }
 int64_t mr_bal_bridge_product_zram_used_delta_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_used_delta : -1;
 }
 int64_t mr_bal_bridge_product_zram_compr_delta_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_compr_delta : -1;
 }
 int64_t mr_bal_bridge_product_anon_net_estimate_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->anon_net_estimate_bytes : -1;
 }
 int64_t mr_bal_bridge_product_total_net_estimate_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->total_net_estimate_bytes : -1;
 }
 int64_t mr_bal_bridge_product_zram_healthy_devices(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_healthy_devices : -1;
 }
 int64_t mr_bal_bridge_product_zram_unhealthy_devices(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_unhealthy_devices : -1;
 }
 int64_t mr_bal_bridge_product_mem_available_delta_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_available_delta : -1;
 }
 int64_t mr_bal_bridge_product_mem_available_30s_delta(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->settled_30s_delta : -1;
 }
 int64_t mr_bal_bridge_product_mem_available_60s_delta(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->settled_60s_delta : -1;
 }
 int64_t mr_bal_bridge_product_mem_available_300s_delta(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->settled_300s_delta : -1;
 }
 int64_t mr_bal_bridge_product_batches(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->batches : -1;
 }
 int64_t mr_bal_bridge_product_scopes_used(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->scopes_used : -1;
 }
 int64_t mr_bal_bridge_product_scopes_scanned(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->scopes_scanned : -1;
 }
 const char *mr_bal_bridge_product_stop_name(void)
 {
-    return mr_pc_stop_name(mr_pc_last());
+    return mr_pc_stop_name_v2(mr_pc_last_v2());
 }
 
 int64_t mr_bal_bridge_product_target_kind(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->target_kind : -1;
 }
 int64_t mr_bal_bridge_product_target_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->target_bytes : -1;
 }
 int64_t mr_bal_bridge_product_target_met(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->target_met : -1;
 }
 int64_t mr_bal_bridge_product_outcome_code(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->outcome : -1;
 }
 const char *mr_bal_bridge_product_outcome_name(void)
 {
-    return mr_pc_outcome_name(mr_pc_last());
+    return mr_pc_outcome_name_v2(mr_pc_last_v2());
 }
 int64_t mr_bal_bridge_product_telemetry_valid(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->telemetry_valid : -1;
 }
 int64_t mr_bal_bridge_product_requested_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->requested_bytes : -1;
 }
 int64_t mr_bal_bridge_product_partial_observed_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? (int64_t)r->partial_observed_bytes : -1;
 }
 int64_t mr_bal_bridge_product_mem_available_before(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_available_before : -1;
 }
 int64_t mr_bal_bridge_product_mem_available_after(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_available_after : -1;
 }
 int64_t mr_bal_bridge_product_mem_used_before(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_used_before : -1;
 }
 int64_t mr_bal_bridge_product_mem_used_after(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_used_after : -1;
 }
 int64_t mr_bal_bridge_product_mem_used_settled(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_used_settled : -1;
 }
 int64_t mr_bal_bridge_product_mem_used_30s(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_used_30s : -1;
 }
 int64_t mr_bal_bridge_product_mem_used_60s(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_used_60s : -1;
 }
 int64_t mr_bal_bridge_product_mem_used_300s(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->mem_used_300s : -1;
 }
 int64_t mr_bal_bridge_product_target_gap_before(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->target_gap_before : -1;
 }
 int64_t mr_bal_bridge_product_target_gap_after(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->target_gap_after : -1;
 }
 int64_t mr_bal_bridge_product_swap_cached_before(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->swap_cached_before : -1;
 }
 int64_t mr_bal_bridge_product_swap_cached_after(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->swap_cached_after : -1;
 }
 int64_t mr_bal_bridge_product_swap_cached_delta(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->swap_cached_delta : -1;
 }
 int64_t mr_bal_bridge_product_scope_swapcached_before(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->scope_swapcached_before : -1;
 }
 int64_t mr_bal_bridge_product_scope_swapcached_after(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->scope_swapcached_after : -1;
 }
 int64_t mr_bal_bridge_product_zram_room_anon_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_room_anon_bytes : -1;
 }
 int64_t mr_bal_bridge_product_zram_room_physical_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_room_physical_bytes : -1;
 }
 int64_t mr_bal_bridge_product_zram_room_logical_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_room_logical_bytes : -1;
 }
 int64_t mr_bal_bridge_product_zram_unlimited(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_unlimited : -1;
 }
 int64_t mr_bal_bridge_product_zram_ratio_centi(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_ratio_centi : -1;
 }
 int64_t mr_bal_bridge_product_zram_swap_used_before(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_swap_used_before : -1;
 }
 int64_t mr_bal_bridge_product_zram_swap_used_after(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_swap_used_after : -1;
 }
 int64_t mr_bal_bridge_product_zram_swap_used_delta(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->zram_swap_used_delta : -1;
 }
 int64_t mr_bal_bridge_product_dynamic_budget_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->dynamic_budget_bytes : -1;
 }
 int64_t mr_bal_bridge_product_candidate_file_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->candidate_file_bytes : -1;
 }
 int64_t mr_bal_bridge_product_candidate_anon_bytes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->candidate_anon_bytes : -1;
 }
 int64_t mr_bal_bridge_product_protected_foreground_scopes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->protected_foreground_scopes : -1;
 }
 int64_t mr_bal_bridge_product_protected_user_scopes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->protected_user_scopes : -1;
 }
 int64_t mr_bal_bridge_product_protected_desktop_scopes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->protected_desktop_scopes : -1;
 }
 int64_t mr_bal_bridge_product_protected_writing_scopes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->protected_writing_scopes : -1;
 }
 int64_t mr_bal_bridge_product_protected_unknown_scopes(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->protected_unknown_scopes : -1;
 }
 int64_t mr_bal_bridge_product_batches_rejected(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->batches_rejected : -1;
 }
 int64_t mr_bal_bridge_product_duration_ms(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->duration_ms : -1;
 }
 int64_t mr_bal_bridge_product_self_cgroup_skipped(void)
 {
-    const struct mr_pc_result *r = mr_pc_last();
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
     return r != NULL ? r->self_cgroup_skipped : -1;
+}
+
+/* R19-A: execution / scope / host attribution getters. */
+int64_t mr_bal_bridge_product_execution_outcome_code(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->execution_outcome : -1;
+}
+const char *mr_bal_bridge_product_execution_outcome_name(void)
+{
+    return mr_pc_execution_outcome_name(mr_pc_last_v2());
+}
+int64_t mr_bal_bridge_product_scope_observation_valid(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_observation_valid : -1;
+}
+int64_t mr_bal_bridge_product_scope_file_before_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_file_before_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_file_after_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_file_after_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_file_delta_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_file_delta_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_anon_before_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_anon_before_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_anon_after_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_anon_after_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_anon_delta_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_anon_delta_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_swap_before_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_swap_before_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_swap_after_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_swap_after_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_swap_delta_bytes(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_swap_delta_bytes : -1;
+}
+int64_t mr_bal_bridge_product_scope_refault_file_pages(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_refault_file_pages : -1;
+}
+int64_t mr_bal_bridge_product_scope_refault_anon_pages(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_refault_anon_pages : -1;
+}
+const char *mr_bal_bridge_product_scope_observation_source(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_observation_source : "";
+}
+const char *mr_bal_bridge_product_scope_observation_window(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->scope_observation_window : "";
+}
+int64_t mr_bal_bridge_product_host_observation_valid(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->host_observation_valid : -1;
+}
+int64_t mr_bal_bridge_product_host_mem_free_before(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->mem_free_before : -1;
+}
+int64_t mr_bal_bridge_product_host_mem_free_after(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->mem_free_after : -1;
+}
+int64_t mr_bal_bridge_product_host_mem_free_delta(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->host_mem_free_delta : -1;
+}
+int64_t mr_bal_bridge_product_host_psi_before_centi(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->psi_before_centi : -1;
+}
+int64_t mr_bal_bridge_product_host_psi_after_centi(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->psi_after_centi : -1;
+}
+int64_t mr_bal_bridge_product_host_psi_peak_centi(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->psi_peak_centi : -1;
+}
+int64_t mr_bal_bridge_product_host_swap_in_pages(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->swap_in_pages : -1;
+}
+int64_t mr_bal_bridge_product_host_swap_out_pages(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->swap_out_pages : -1;
+}
+int64_t mr_bal_bridge_product_host_refault_anon_pages(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->refault_anon_pages : -1;
+}
+int64_t mr_bal_bridge_product_host_refault_file_pages(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->refault_file_pages : -1;
+}
+const char *mr_bal_bridge_product_host_observation_source(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->host_observation_source : "";
+}
+const char *mr_bal_bridge_product_host_observation_window(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->host_observation_window : "";
+}
+const char *mr_bal_bridge_product_host_counter_window(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->host_counter_window : "";
+}
+int64_t mr_bal_bridge_product_host_counter_samples(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->host_counter_samples : -1;
+}
+int64_t mr_bal_bridge_product_causal_attribution_possible(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->causal_attribution_possible : -1;
+}
+int64_t mr_bal_bridge_product_zram_device_count(void)
+{
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    return r != NULL ? r->zram_device_count : -1;
+}
+const char *mr_bal_bridge_product_zram_devices_json(void)
+{
+    static char buf[32768];
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    if (r == NULL) return "[]";
+    if (mr_ra_zram_devices_json(r->zram_devices, r->zram_device_count,
+                                buf, sizeof buf) != 0)
+        return "[]";
+    return buf;
+}
+const char *mr_bal_bridge_product_zram_devices_text(void)
+{
+    static char buf[32768];
+    const struct mr_pc_result_v2 *r = mr_pc_last_v2();
+    if (r == NULL) return "";
+    if (mr_ra_zram_devices_text_compact(r->zram_devices, r->zram_device_count,
+                                        3, buf, sizeof buf) != 0)
+        return "";
+    return buf;
 }
 
 /* R18 automatic cleanup: low-risk quick round through product_clean. */
@@ -2229,8 +2415,8 @@ int64_t mr_bal_bridge_auto_start(void)
         auto_action_ready = 1;
         return 0;
     }
-    struct mr_pc_result pr;
-    if (mr_pc_finish(&pr) == 0) {
+    struct mr_pc_result_v2 pr;
+    if (mr_pc_finish_v2(&pr) == 0) {
         product_publish_result(&pr);
         auto_result_valid = 1;
     }
@@ -2244,14 +2430,14 @@ int64_t mr_bal_bridge_auto_step(void)
     if (auto_action_ready) {
         (void)mr_pc_execute_action(&auto_action);
         auto_action_ready = 0;
-        product_publish_result(mr_pc_last());
+        product_publish_result(mr_pc_last_v2());
     }
     if (mr_pc_should_continue() && mr_pc_next_action(&auto_action) == 1) {
         auto_action_ready = 1;
         return 1;
     }
-    struct mr_pc_result pr;
-    if (mr_pc_finish(&pr) == 0) {
+    struct mr_pc_result_v2 pr;
+    if (mr_pc_finish_v2(&pr) == 0) {
         product_publish_result(&pr);
         auto_result_valid = 1;
     }
@@ -2294,7 +2480,7 @@ int64_t mr_bal_bridge_policy_plan(void)
         product_round_open = 1;
         int ready = product_begin_round();
         product_publish_decision(&product_action, ready);
-        if (!ready) product_publish_result(mr_pc_last());
+        if (!ready) product_publish_result(mr_pc_last_v2());
         return ready ? 1 : 0;
     }
     policy_config_ensure();
@@ -2325,7 +2511,7 @@ int64_t mr_bal_bridge_policy_run_batch(void)
         if (!product_round_open || !product_action_ready) return 0;
         int ran = mr_pc_execute_action(&product_action);
         product_action_ready = 0;
-        product_publish_result(mr_pc_last());
+        product_publish_result(mr_pc_last_v2());
         if (ran != 1) return 0;
         policy_batches_issued++;
         policy_requested_total += product_action.request_bytes;
@@ -2382,7 +2568,7 @@ int64_t mr_bal_bridge_policy_continue(void)
         int ready = product_prepare_next();
         product_publish_decision(&product_action, ready);
         if (!ready) {
-            product_publish_result(mr_pc_last());
+            product_publish_result(mr_pc_last_v2());
             policy_round_open = 0;
         }
         return ready ? 1 : 0;
@@ -2449,8 +2635,8 @@ void mr_bal_bridge_policy_finish(void)
     if (product_mode != 0) {
         if (product_round_open) {
             if (product_cancel_requested) mr_pc_cancel();
-            struct mr_pc_result r;
-            if (mr_pc_finish(&r) == 0) product_publish_result(&r);
+            struct mr_pc_result_v2 r;
+            if (mr_pc_finish_v2(&r) == 0) product_publish_result(&r);
             product_round_open = 0;
             product_action_ready = 0;
         }
@@ -2465,10 +2651,10 @@ void mr_bal_bridge_policy_finish(void)
 int64_t mr_bal_bridge_policy_verdict(void)
 {
     if (product_mode != 0) {
-        const struct mr_pc_result *r = mr_pc_last();
+        const struct mr_pc_result_v2 *r = mr_pc_last_v2();
         if (r != NULL && (r->batches > 0 || product_action_ready))
             return MR_POL_VERDICT_RECLAIM;
-        if (r != NULL && strcmp(mr_pc_stop_name(r), "telemetry_missing") == 0)
+        if (r != NULL && strcmp(mr_pc_stop_name_v2(r), "telemetry_missing") == 0)
             return MR_POL_VERDICT_UNKNOWN;
         return MR_POL_VERDICT_IDLE;
     }
@@ -2492,7 +2678,7 @@ int64_t mr_bal_bridge_policy_request_bytes(void)
 {
     if (product_mode != 0) {
         if (product_action_ready) return (int64_t)product_action.request_bytes;
-        const struct mr_pc_result *r = mr_pc_last();
+        const struct mr_pc_result_v2 *r = mr_pc_last_v2();
         return r != NULL ? (int64_t)r->requested_bytes : 0;
     }
     return (int64_t)policy_decision.request_bytes;
@@ -2510,7 +2696,7 @@ int64_t mr_bal_bridge_policy_water_mark_bytes(void)
 int64_t mr_bal_bridge_policy_batches_issued(void)
 {
     if (product_mode != 0) {
-        const struct mr_pc_result *r = mr_pc_last();
+        const struct mr_pc_result_v2 *r = mr_pc_last_v2();
         return r != NULL ? (int64_t)r->batches : 0;
     }
     return (int64_t)policy_batches_issued;
@@ -2518,7 +2704,7 @@ int64_t mr_bal_bridge_policy_batches_issued(void)
 int64_t mr_bal_bridge_policy_requested_total(void)
 {
     if (product_mode != 0) {
-        const struct mr_pc_result *r = mr_pc_last();
+        const struct mr_pc_result_v2 *r = mr_pc_last_v2();
         return r != NULL ? (int64_t)r->requested_bytes : 0;
     }
     return (int64_t)policy_requested_total;
@@ -2531,7 +2717,7 @@ int64_t mr_bal_bridge_policy_observed_bytes(void)
 
 const char *mr_bal_bridge_policy_stop_name(void)
 {
-    if (product_mode != 0) return mr_pc_stop_name(mr_pc_last());
+    if (product_mode != 0) return mr_pc_stop_name_v2(mr_pc_last_v2());
     return mr_pol_stop_name(policy_decision.stop);
 }
 

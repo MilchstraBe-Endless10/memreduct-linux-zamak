@@ -496,6 +496,7 @@ class AnonReclaimTest(unittest.TestCase):
         r = self.run_anon(behaviour="eagain")
         self.assertEqual(r["status"], 3)
         self.assertEqual(r["stop_name"], "eagain")
+        self.assertEqual(r["requested"], 32 * MIB)
         self.assertEqual(r["accepted"], 0)
         self.assertEqual(r["rej_batches"], 1)
         self.assertEqual(r["error_code"], 11)

@@ -230,6 +230,41 @@ pub fn centi_text(centi: i64) -> string:
     if centi < 0: return "—"
     f"{centi // 100}.{centi % 100}%"
 
+pub fn bytes_text(bytes: i64) -> string:
+    if bytes < 0: return "—"
+    if bytes >= 1073741824:
+        let tenths = bytes * 10 // 1073741824
+        return f"{tenths // 10}.{tenths % 10} GiB"
+    let mib = bytes // 1048576
+    if mib < 10:
+        let tenths = bytes * 10 // 1048576
+        return f"{tenths // 10}.{tenths % 10} MiB"
+    f"{mib} MiB"
+
+pub fn delta_text_valid(bytes: i64, valid: bool) -> string:
+    if not valid: return "—"
+    if bytes == 0: return "+0.0 MiB"
+    if bytes > -1048576 and bytes < 1048576:
+        if bytes < 0: return f"-{-bytes} B"
+        return f"+{bytes} B"
+    if bytes < 0: return "-" + bytes_text(-bytes)
+    "+" + bytes_text(bytes)
+
+pub fn delta_text(bytes: i64) -> string:
+    if bytes == -1: return "—"
+    delta_text_valid(bytes, true)
+
+# 30/60/300 s observations: not reached yet -> observing; reached but
+# unreadable -> —; negative values are real observations, not unknown.
+pub fn observation_text(done: bool, value: i64, zh: bool) -> string:
+    if not done: return label(zh, "observing", "观测中")
+    if value == -1: return "—"
+    delta_text(value)
+
+pub fn observation_valid_text(valid: i64, zh: bool) -> string:
+    if valid == 1: return label(zh, "observed", "已观测")
+    label(zh, "unavailable", "不可用")
+
 pub fn row_value(index: i64, sys: &diagnostics.SysSnapshot,
                  estimate_bytes: i64) -> string:
     if index == ROW_TOTAL: return kib_text(sys.memtotal_kib)
@@ -264,10 +299,14 @@ pub fn split_line(split: &MemorySplit, zh: bool) -> string:
 # run is deliberately not recorded here at all, so the UI cannot promote it.
 
 pub struct RunRecord:
+    schema: i64
     pre_available_bytes: i64
     pre_psi_centi: i64
     pre_refault_pages: i64
     pre_zram_compr_kib: i64
+    # "preview" when sampled before planning, "execution_before" when taken
+    # from the product round's own before snapshot, "unknown" otherwise.
+    pre_snapshot_phase: string
     requested_bytes: i64
     accepted_bytes: i64
     target_delta_bytes: i64
@@ -298,7 +337,9 @@ pub struct RunRecord:
     target_kind: i64
     target_bytes: i64
     target_met: i64
-    outcome_name: string
+    execution_outcome_name: string
+    execution_outcome_code: i64
+    legacy_outcome_name: string
     telemetry_valid: i64
     mem_used_before: i64
     mem_used_after: i64
@@ -333,10 +374,53 @@ pub struct RunRecord:
     zram_ratio_centi: i64
     zram_room_anon_bytes: i64
     self_cgroup_skipped: i64
+    # R19-A: execution / scope / host separation. -1 = unknown.
+    scope_observation_valid: i64
+    scope_file_before_bytes: i64
+    scope_file_after_bytes: i64
+    scope_file_delta_bytes: i64
+    scope_anon_before_bytes: i64
+    scope_anon_after_bytes: i64
+    scope_anon_delta_bytes: i64
+    scope_swap_before_bytes: i64
+    scope_swap_after_bytes: i64
+    scope_swap_delta_bytes: i64
+    scope_refault_file_pages: i64
+    scope_refault_anon_pages: i64
+    scope_observation_source: string
+    scope_observation_window: string
+    host_observation_valid: i64
+    host_mem_available_before: i64
+    host_mem_available_after: i64
+    host_mem_available_delta: i64
+    host_mem_free_before: i64
+    host_mem_free_after: i64
+    host_mem_free_delta: i64
+    host_swap_cached_before: i64
+    host_swap_cached_after: i64
+    host_swap_cached_delta: i64
+    host_psi_before_centi: i64
+    host_psi_after_centi: i64
+    host_swap_in_pages: i64
+    host_swap_out_pages: i64
+    host_refault_anon_pages: i64
+    host_refault_file_pages: i64
+    host_settled_30s_delta: i64
+    host_settled_60s_delta: i64
+    host_settled_300s_delta: i64
+    host_observation_source: string
+    host_observation_window: string
+    host_counter_window: string
+    host_counter_samples: i64
+    causal_attribution_possible: i64
+    zram_device_count: i64
+    zram_devices_json: string
 
 pub fn empty_record() -> RunRecord:
-    RunRecord(pre_available_bytes: -1, pre_psi_centi: -1, pre_refault_pages: -1,
-              pre_zram_compr_kib: -1, requested_bytes: -1, accepted_bytes: -1,
+    RunRecord(schema: 2, pre_available_bytes: -1, pre_psi_centi: -1,
+              pre_refault_pages: -1, pre_zram_compr_kib: -1,
+              pre_snapshot_phase: "unknown",
+              requested_bytes: -1, accepted_bytes: -1,
               target_delta_bytes: -1, batches: -1, stop_name: "",
               verdict_name: "", settled_30s_bytes: -1, settled_60s_bytes: -1,
               refault_delta_pages: -1, zram_cost_delta_kib: -1,
@@ -346,20 +430,45 @@ pub fn empty_record() -> RunRecord:
               zram_used_delta_bytes: -1, anon_net_estimate_bytes: -1,
               total_net_estimate_bytes: -1, zram_healthy_devices: -1,
               zram_unhealthy_devices: -1, target_kind: 0, target_bytes: 0,
-              target_met: 0, outcome_name: "", telemetry_valid: -1,
-              mem_used_before: -1, mem_used_after: -1, mem_used_settled: -1,
-              target_gap_before: -1, target_gap_after: -1, partial_observed_bytes: -1,
-              swap_cached_before: -1, swap_cached_after: -1, swap_cached_delta: -1,
-              scope_swapcached_before: -1, scope_swapcached_after: -1,
-              zram_room_physical_bytes: -1, zram_room_logical_bytes: -1,
-              zram_unlimited: 0, zram_swap_used_before: -1, zram_swap_used_after: -1,
+              target_met: 0, execution_outcome_name: "",
+              execution_outcome_code: -1, legacy_outcome_name: "",
+              telemetry_valid: -1, mem_used_before: -1, mem_used_after: -1,
+              mem_used_settled: -1, target_gap_before: -1,
+              target_gap_after: -1, partial_observed_bytes: -1,
+              swap_cached_before: -1, swap_cached_after: -1,
+              swap_cached_delta: -1, scope_swapcached_before: -1,
+              scope_swapcached_after: -1, zram_room_physical_bytes: -1,
+              zram_room_logical_bytes: -1, zram_unlimited: 0,
+              zram_swap_used_before: -1, zram_swap_used_after: -1,
               zram_swap_used_delta: -1, zram_compr_delta_bytes: -1,
-              dynamic_budget_bytes: -1, candidate_file_bytes: -1, candidate_anon_bytes: -1,
-              protected_foreground_scopes: -1, protected_user_scopes: -1,
-              protected_desktop_scopes: -1, protected_writing_scopes: -1,
-              protected_unknown_scopes: -1, batches_rejected: -1, duration_ms: -1,
+              dynamic_budget_bytes: -1, candidate_file_bytes: -1,
+              candidate_anon_bytes: -1, protected_foreground_scopes: -1,
+              protected_user_scopes: -1, protected_desktop_scopes: -1,
+              protected_writing_scopes: -1, protected_unknown_scopes: -1,
+              batches_rejected: -1, duration_ms: -1,
               mem_available_before: -1, mem_available_after: -1,
-              zram_ratio_centi: -1, zram_room_anon_bytes: -1, self_cgroup_skipped: -1)
+              zram_ratio_centi: -1, zram_room_anon_bytes: -1,
+              self_cgroup_skipped: -1, scope_observation_valid: 0,
+              scope_file_before_bytes: -1, scope_file_after_bytes: -1,
+              scope_file_delta_bytes: -1, scope_anon_before_bytes: -1,
+              scope_anon_after_bytes: -1, scope_anon_delta_bytes: -1,
+              scope_swap_before_bytes: -1, scope_swap_after_bytes: -1,
+              scope_swap_delta_bytes: -1, scope_refault_file_pages: -1,
+              scope_refault_anon_pages: -1, scope_observation_source: "",
+              scope_observation_window: "", host_observation_valid: 0,
+              host_mem_available_before: -1, host_mem_available_after: -1,
+              host_mem_available_delta: -1, host_mem_free_before: -1,
+              host_mem_free_after: -1, host_mem_free_delta: -1,
+              host_swap_cached_before: -1, host_swap_cached_after: -1,
+              host_swap_cached_delta: -1, host_psi_before_centi: -1,
+              host_psi_after_centi: -1, host_swap_in_pages: -1,
+              host_swap_out_pages: -1, host_refault_anon_pages: -1,
+              host_refault_file_pages: -1, host_settled_30s_delta: -1,
+              host_settled_60s_delta: -1, host_settled_300s_delta: -1,
+              host_observation_source: "", host_observation_window: "",
+              host_counter_window: "", host_counter_samples: -1,
+              causal_attribution_possible: 0, zram_device_count: 0,
+              zram_devices_json: "[]")
 
 # The result page may only render when every field is either measured or
 # honestly -1: a record without a stop reason or with pending settle
@@ -420,7 +529,7 @@ pub fn stop_reason_text(name: &string, zh: bool) -> string:
     if name == "budget_spent": return label(zh, "Round finished: the budget was fully spent.", "本轮完成：预算已用完。")
     if name == "no_target": return label(zh, "Nothing to do: no eligible application scope.", "无事可做：没有符合条件的应用范围。")
     if name == "swapping": return label(zh, "Stopped early: the machine started swapping to disk.", "提前停止：机器开始向磁盘换出。")
-    if name == "no_gain": return label(zh, "Stopped early: further batches stopped paying off.", "提前停止：继续批次的收益不再划算。")
+    if name == "no_gain": return label(zh, "Stopped early: further batches no longer produced enough observed scope change.", "提前停止：后续批次未再产生足够的范围观测变化。")
     # R8 executor names (native/balance_reclaim.c mr_bal_stop_name). The
     # three eagain_* states replace the old folded "no cold pages": the
     # safety answer is unchanged (the round stops, nothing retries), only
@@ -451,6 +560,20 @@ pub fn stop_reason_text(name: &string, zh: bool) -> string:
     # Fallback for a name this UI does not know yet (append-only executor
     # enums): never silence, never a guessed meaning.
     return label(zh, f"Unknown stop reason ({name}).", f"未知停止原因（{name}）。")
+
+# Execution outcome only: what the request/round actually did.  Scope and host
+# observations are separate and never turn this into a net-gain claim.
+pub fn execution_outcome_text(name: &string, zh: bool) -> string:
+    if name == "accepted": return label(zh, "Request accepted by the kernel", "内核已接受请求")
+    if name == "partial": return label(zh, "Partially accepted / partial execution", "部分接受/部分执行")
+    if name == "not_accepted": return label(zh, "Request sent but not accepted", "已发送请求但未被接受")
+    if name == "no_request": return label(zh, "No request was sent", "未发送请求")
+    if name == "refused": return label(zh, "Refused before sending a request", "发送请求前已拒绝")
+    if name == "cancelled": return label(zh, "Cancelled", "已取消")
+    if name == "error": return label(zh, "Execution error", "执行错误")
+    if name == "telemetry_missing": return label(zh, "Telemetry missing", "遥测缺失")
+    if name == "none": return label(zh, "No execution", "未执行")
+    return label(zh, "Unknown execution outcome (" + name + ")", "未知执行结果（" + name + "）")
 
 # ---- telemetry JSON (pure text in, pure text out) --------------------------
 #
@@ -492,12 +615,17 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     let d30 = if r.done_30: 1 else: 0
     let d60 = if r.done_60: 1 else: 0
     let mut out = json_open_brace()
-    out += f"\"schema\":1,"
+    out += f"\"schema\":2,"
+    out += f"\"format\":\"memreduct-gui-smart-clean\","
     out += f"\"timestamp_unix\":{ts_unix},"
+    out += f"\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"],"
+    out += f"\"execution_outcome_name\":\"{json_escape(&r.execution_outcome_name)}\","
+    out += f"\"execution_outcome_code\":{r.execution_outcome_code},"
     out += f"\"pre_available_bytes\":{r.pre_available_bytes},"
     out += f"\"pre_psi_centi\":{r.pre_psi_centi},"
     out += f"\"pre_refault_pages\":{r.pre_refault_pages},"
     out += f"\"pre_zram_compr_kib\":{r.pre_zram_compr_kib},"
+    out += f"\"pre_snapshot_phase\":\"{json_escape(&r.pre_snapshot_phase)}\","
     out += f"\"requested_bytes\":{r.requested_bytes},"
     out += f"\"accepted_bytes\":{r.accepted_bytes},"
     out += f"\"target_delta_bytes\":{r.target_delta_bytes},"
@@ -516,14 +644,13 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"observed_file_bytes\":{r.observed_file_bytes},"
     out += f"\"observed_anon_bytes\":{r.observed_anon_bytes},"
     out += f"\"zram_used_delta_bytes\":{r.zram_used_delta_bytes},"
-    out += f"\"anon_net_estimate_bytes\":{r.anon_net_estimate_bytes},"
-    out += f"\"total_net_estimate_bytes\":{r.total_net_estimate_bytes},"
+    out += f"\"anon_net_estimate_bytes\":-1,"
+    out += f"\"total_net_estimate_bytes\":-1,"
     out += f"\"zram_healthy_devices\":{r.zram_healthy_devices},"
     out += f"\"zram_unhealthy_devices\":{r.zram_unhealthy_devices},"
     out += f"\"target_kind\":{r.target_kind},"
     out += f"\"target_bytes\":{r.target_bytes},"
     out += f"\"target_met\":{r.target_met},"
-    out += f"\"outcome_name\":\"{json_escape(&r.outcome_name)}\","
     out += f"\"telemetry_valid\":{r.telemetry_valid},"
     out += f"\"mem_used_before\":{r.mem_used_before},"
     out += f"\"mem_used_after\":{r.mem_used_after},"
@@ -557,7 +684,49 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"mem_available_after\":{r.mem_available_after},"
     out += f"\"zram_ratio_centi\":{r.zram_ratio_centi},"
     out += f"\"zram_room_anon_bytes\":{r.zram_room_anon_bytes},"
-    out += f"\"self_cgroup_skipped\":{r.self_cgroup_skipped}"
+    out += f"\"self_cgroup_skipped\":{r.self_cgroup_skipped},"
+    out += f"\"scope_observation_valid\":{r.scope_observation_valid},"
+    out += f"\"scope_file_before_bytes\":{r.scope_file_before_bytes},"
+    out += f"\"scope_file_after_bytes\":{r.scope_file_after_bytes},"
+    out += f"\"scope_file_delta_bytes\":{r.scope_file_delta_bytes},"
+    out += f"\"scope_anon_before_bytes\":{r.scope_anon_before_bytes},"
+    out += f"\"scope_anon_after_bytes\":{r.scope_anon_after_bytes},"
+    out += f"\"scope_anon_delta_bytes\":{r.scope_anon_delta_bytes},"
+    out += f"\"scope_swap_before_bytes\":{r.scope_swap_before_bytes},"
+    out += f"\"scope_swap_after_bytes\":{r.scope_swap_after_bytes},"
+    out += f"\"scope_swap_delta_bytes\":{r.scope_swap_delta_bytes},"
+    out += f"\"scope_refault_file_pages\":{r.scope_refault_file_pages},"
+    out += f"\"scope_refault_anon_pages\":{r.scope_refault_anon_pages},"
+    out += f"\"scope_observation_source\":\"{json_escape(&r.scope_observation_source)}\","
+    out += f"\"scope_observation_window\":\"{json_escape(&r.scope_observation_window)}\","
+    out += f"\"host_observation_valid\":{r.host_observation_valid},"
+    out += f"\"host_mem_available_before\":{r.host_mem_available_before},"
+    out += f"\"host_mem_available_after\":{r.host_mem_available_after},"
+    out += f"\"host_mem_available_delta\":{r.host_mem_available_delta},"
+    out += f"\"host_mem_free_before\":{r.host_mem_free_before},"
+    out += f"\"host_mem_free_after\":{r.host_mem_free_after},"
+    out += f"\"host_mem_free_delta\":{r.host_mem_free_delta},"
+    out += f"\"host_swap_cached_before\":{r.host_swap_cached_before},"
+    out += f"\"host_swap_cached_after\":{r.host_swap_cached_after},"
+    out += f"\"host_swap_cached_delta\":{r.host_swap_cached_delta},"
+    out += f"\"host_psi_before_centi\":{r.host_psi_before_centi},"
+    out += f"\"host_psi_after_centi\":{r.host_psi_after_centi},"
+    out += f"\"host_swap_in_pages\":{r.host_swap_in_pages},"
+    out += f"\"host_swap_out_pages\":{r.host_swap_out_pages},"
+    out += f"\"host_refault_anon_pages\":{r.host_refault_anon_pages},"
+    out += f"\"host_refault_file_pages\":{r.host_refault_file_pages},"
+    out += f"\"host_settled_30s_delta\":{r.host_settled_30s_delta},"
+    out += f"\"host_settled_60s_delta\":{r.host_settled_60s_delta},"
+    out += f"\"host_settled_300s_delta\":{r.host_settled_300s_delta},"
+    out += f"\"host_observation_source\":\"{json_escape(&r.host_observation_source)}\","
+    out += f"\"host_observation_window\":\"{json_escape(&r.host_observation_window)}\","
+    out += f"\"host_counter_window\":\"{json_escape(&r.host_counter_window)}\","
+    out += f"\"host_counter_samples\":{r.host_counter_samples},"
+    out += f"\"causal_attribution_possible\":{r.causal_attribution_possible},"
+    out += f"\"zram_device_count\":{r.zram_device_count},"
+    let mut zdev = r.zram_devices_json
+    if zdev == "": zdev = "[]"
+    out += f"\"zram_devices\":{zdev}"
     out += json_close_brace()
     out
 
@@ -581,7 +750,6 @@ fn json_num(text: &string, key: &string) -> i64:
         end += 1
     let raw = text.slice(start, end)
     let value = string.parse_i64(&raw) catch e: return -1
-    if value < -1: return -1
     value
 
 fn json_str(text: &string, key: &string) -> string:
@@ -599,12 +767,42 @@ fn json_str(text: &string, key: &string) -> string:
 fn json_bool(text: &string, key: &string) -> bool:
     json_num(text, key) == 1
 
+fn json_raw_array(text: &string, key: &string) -> string:
+    # Raw JSON array value for "key": [...], keeping nested objects intact.
+    let needle = "\"" + key + "\":["
+    let at = text.find(&needle)
+    if at < 0: return "[]"
+    let start = at + len(needle) - 1
+    let mut depth = 0
+    let mut in_str = false
+    let mut esc = false
+    let mut end = start
+    while end < len(text):
+        let ch = text.slice(end, end + 1)
+        if in_str:
+            if esc: esc = false
+            elif ch == "\\": esc = true
+            elif ch == "\"": in_str = false
+        else:
+            if ch == "\"": in_str = true
+            elif ch == "[": depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    return text.slice(start, end + 1)
+        end += 1
+    "[]"
+
 pub fn parse_telemetry(text: &string) -> RunRecord:
     let mut r = empty_record()
+    let schema = json_num(text, "schema")
+    r.schema = if schema < 1: 1 else: schema
     r.pre_available_bytes = json_num(text, "pre_available_bytes")
     r.pre_psi_centi = json_num(text, "pre_psi_centi")
     r.pre_refault_pages = json_num(text, "pre_refault_pages")
     r.pre_zram_compr_kib = json_num(text, "pre_zram_compr_kib")
+    r.pre_snapshot_phase = json_str(text, "pre_snapshot_phase")
+    if r.pre_snapshot_phase == "": r.pre_snapshot_phase = "unknown"
     r.requested_bytes = json_num(text, "requested_bytes")
     r.accepted_bytes = json_num(text, "accepted_bytes")
     r.target_delta_bytes = json_num(text, "target_delta_bytes")
@@ -630,7 +828,11 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.target_kind = json_num(text, "target_kind")
     r.target_bytes = json_num(text, "target_bytes")
     r.target_met = json_num(text, "target_met")
-    r.outcome_name = json_str(text, "outcome_name")
+    r.execution_outcome_name = json_str(text, "execution_outcome_name")
+    if r.execution_outcome_name == "" and text.find("\"execution_outcome\":") >= 0:
+        r.execution_outcome_name = json_str(text, "execution_outcome")
+    r.execution_outcome_code = json_num(text, "execution_outcome_code")
+    r.legacy_outcome_name = json_str(text, "outcome_name")
     r.telemetry_valid = json_num(text, "telemetry_valid")
     r.mem_used_before = json_num(text, "mem_used_before")
     r.mem_used_after = json_num(text, "mem_used_after")
@@ -665,6 +867,54 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.zram_ratio_centi = json_num(text, "zram_ratio_centi")
     r.zram_room_anon_bytes = json_num(text, "zram_room_anon_bytes")
     r.self_cgroup_skipped = json_num(text, "self_cgroup_skipped")
+    r.scope_observation_valid = json_num(text, "scope_observation_valid")
+    if r.scope_observation_valid < 0: r.scope_observation_valid = 0
+    r.scope_file_before_bytes = json_num(text, "scope_file_before_bytes")
+    r.scope_file_after_bytes = json_num(text, "scope_file_after_bytes")
+    r.scope_file_delta_bytes = json_num(text, "scope_file_delta_bytes")
+    r.scope_anon_before_bytes = json_num(text, "scope_anon_before_bytes")
+    r.scope_anon_after_bytes = json_num(text, "scope_anon_after_bytes")
+    r.scope_anon_delta_bytes = json_num(text, "scope_anon_delta_bytes")
+    r.scope_swap_before_bytes = json_num(text, "scope_swap_before_bytes")
+    r.scope_swap_after_bytes = json_num(text, "scope_swap_after_bytes")
+    r.scope_swap_delta_bytes = json_num(text, "scope_swap_delta_bytes")
+    r.scope_refault_file_pages = json_num(text, "scope_refault_file_pages")
+    r.scope_refault_anon_pages = json_num(text, "scope_refault_anon_pages")
+    r.scope_observation_source = json_str(text, "scope_observation_source")
+    r.scope_observation_window = json_str(text, "scope_observation_window")
+    r.host_observation_valid = json_num(text, "host_observation_valid")
+    if r.host_observation_valid < 0: r.host_observation_valid = 0
+    r.host_mem_available_before = json_num(text, "host_mem_available_before")
+    r.host_mem_available_after = json_num(text, "host_mem_available_after")
+    r.host_mem_available_delta = json_num(text, "host_mem_available_delta")
+    r.host_mem_free_before = json_num(text, "host_mem_free_before")
+    r.host_mem_free_after = json_num(text, "host_mem_free_after")
+    r.host_mem_free_delta = json_num(text, "host_mem_free_delta")
+    r.host_swap_cached_before = json_num(text, "host_swap_cached_before")
+    r.host_swap_cached_after = json_num(text, "host_swap_cached_after")
+    r.host_swap_cached_delta = json_num(text, "host_swap_cached_delta")
+    r.host_psi_before_centi = json_num(text, "host_psi_before_centi")
+    r.host_psi_after_centi = json_num(text, "host_psi_after_centi")
+    r.host_swap_in_pages = json_num(text, "host_swap_in_pages")
+    if text.find("\"host_swap_in_pages\":") < 0:
+        r.host_swap_in_pages = json_num(text, "host_pswpin_pages")
+    r.host_swap_out_pages = json_num(text, "host_swap_out_pages")
+    if text.find("\"host_swap_out_pages\":") < 0:
+        r.host_swap_out_pages = json_num(text, "host_pswpout_pages")
+    r.host_refault_anon_pages = json_num(text, "host_refault_anon_pages")
+    r.host_refault_file_pages = json_num(text, "host_refault_file_pages")
+    r.host_settled_30s_delta = json_num(text, "host_settled_30s_delta")
+    r.host_settled_60s_delta = json_num(text, "host_settled_60s_delta")
+    r.host_settled_300s_delta = json_num(text, "host_settled_300s_delta")
+    r.host_observation_source = json_str(text, "host_observation_source")
+    r.host_observation_window = json_str(text, "host_observation_window")
+    r.host_counter_window = json_str(text, "host_counter_window")
+    r.host_counter_samples = json_num(text, "host_counter_samples")
+    r.causal_attribution_possible = json_num(text, "causal_attribution_possible")
+    if r.causal_attribution_possible < 0: r.causal_attribution_possible = 0
+    r.zram_device_count = json_num(text, "zram_device_count")
+    if r.zram_device_count < 0: r.zram_device_count = 0
+    r.zram_devices_json = json_raw_array(text, "zram_devices")
     r
 
 # ---- advanced-info fold state machine --------------------------------------
@@ -930,6 +1180,7 @@ fn test_telemetry_json_round_trip():
     r.pre_psi_centi = 300
     r.pre_refault_pages = 1000
     r.pre_zram_compr_kib = 80000
+    r.pre_snapshot_phase = "preview"
     r.requested_bytes = 183500800
     r.accepted_bytes = 90000
     r.target_delta_bytes = 90000
@@ -949,6 +1200,7 @@ fn test_telemetry_json_round_trip():
     assert back.pre_psi_centi == r.pre_psi_centi
     assert back.pre_refault_pages == r.pre_refault_pages
     assert back.pre_zram_compr_kib == r.pre_zram_compr_kib
+    assert back.pre_snapshot_phase == "preview"
     assert back.requested_bytes == r.requested_bytes
     assert back.accepted_bytes == r.accepted_bytes
     assert back.target_delta_bytes == r.target_delta_bytes
@@ -969,6 +1221,9 @@ fn test_telemetry_parse_of_absent_fields_is_honest_minus_one():
     assert back.stop_name == "refault"
     assert back.settled_30s_bytes == -1
     assert back.pre_available_bytes == -1
+    assert back.pre_snapshot_phase == "unknown"
+    assert back.host_counter_window == ""
+    assert back.host_counter_samples == -1
     assert not back.done_30
     assert not record_complete(&back)
 
@@ -1009,3 +1264,174 @@ fn test_mock_source_is_deterministically_not_worth():
     let plan = planner.plan(&mock_sys_summary(), mock_scopes(), &planner.config_default())
     assert not plan.worth_cleaning
     assert "plenty_available" in plan.rationale[0]
+
+fn test_r19_observation_text_distinguishes_states():
+    # 30/60/300 s: not reached -> observing; reached but unreadable -> —;
+    # negative values are real observations, never unknown.
+    assert observation_text(false, -1, false) == "observing"
+    assert observation_text(false, 0, true) == "观测中"
+    assert observation_text(true, -1, false) == "—"
+    assert observation_text(true, 0, false) == "+0.0 MiB"
+    assert observation_text(true, 92 * 1024 * 1024, false) == "+92 MiB"
+    assert observation_text(true, -29 * 1024 * 1024, false) == "-29 MiB"
+    assert delta_text(-1) == "—"
+    assert delta_text_valid(-1, true) == "-1 B"
+    assert delta_text_valid(-1, false) == "—"
+    assert bytes_text(-1) == "—"
+    assert observation_valid_text(1, false) == "observed"
+    assert observation_valid_text(0, false) == "unavailable"
+    assert observation_valid_text(-1, true) == "不可用"
+
+fn test_r19_execution_outcome_text_covers_all_names():
+    let names = ["none", "refused", "telemetry_missing", "cancelled",
+                 "error", "no_request", "not_accepted", "partial", "accepted"]
+    for name in names:
+        let en = execution_outcome_text(&name, false)
+        let zh = execution_outcome_text(&name, true)
+        assert len(en) > 0
+        assert len(zh) > 0
+    let future = "future_outcome"
+    assert "future_outcome" in execution_outcome_text(&future, false)
+    assert "future_outcome" in execution_outcome_text(&future, true)
+
+fn test_r19_telemetry_schema2_round_trip():
+    let mut r = empty_record()
+    r.execution_outcome_name = "accepted"
+    r.execution_outcome_code = 8
+    r.legacy_outcome_name = "partial_gain"
+    r.anon_net_estimate_bytes = 12345
+    r.total_net_estimate_bytes = 67890
+    r.scope_observation_valid = 1
+    r.scope_file_before_bytes = 1000
+    r.scope_file_after_bytes = 500
+    r.scope_file_delta_bytes = -500
+    r.scope_anon_before_bytes = 200
+    r.scope_anon_after_bytes = 200
+    r.scope_anon_delta_bytes = 0
+    r.scope_swap_before_bytes = 300
+    r.scope_swap_after_bytes = 300
+    r.scope_swap_delta_bytes = 0
+    r.scope_refault_file_pages = 4
+    r.scope_refault_anon_pages = 0
+    r.scope_observation_source = "cgroup memory.stat"
+    r.scope_observation_window = "round_before_after"
+    r.host_observation_valid = 1
+    r.host_mem_available_before = 10000
+    r.host_mem_available_after = 10000
+    r.host_mem_available_delta = 0
+    r.host_mem_free_before = 8000
+    r.host_mem_free_after = 8000
+    r.host_mem_free_delta = 0
+    r.host_swap_cached_before = 5000
+    r.host_swap_cached_after = 4860
+    r.host_swap_cached_delta = -140
+    r.host_psi_before_centi = 10
+    r.host_psi_after_centi = 12
+    r.host_swap_in_pages = 1
+    r.host_swap_out_pages = 2
+    r.host_refault_anon_pages = 3
+    r.host_refault_file_pages = 4
+    r.host_settled_30s_delta = 92
+    r.host_settled_60s_delta = -29
+    r.host_settled_300s_delta = -1
+    r.host_observation_source = "proc/meminfo"
+    r.host_observation_window = "round_before_after;+30s;+60s;+300s"
+    r.host_counter_window = "round_before_after"
+    r.host_counter_samples = 2
+    r.causal_attribution_possible = 0
+    r.zram_device_count = 2
+    let ob = json_open_brace()
+    let cb = close_brace_char()
+    let zsample = "[" + ob + "\"name\":\"zram0\",\"used_delta\":-1024" + cb + "," + ob + "\"name\":\"zram1\",\"used_delta\":2048" + cb + "]"
+    r.zram_devices_json = zsample
+    let text = telemetry_json(&r, 1700000000)
+    assert "\"schema\":2" in text
+    assert "\"deprecated_fields\"" in text
+    assert "\"execution_outcome_name\":\"accepted\"" in text
+    assert "\"execution_outcome_code\":8" in text
+    assert "\"anon_net_estimate_bytes\":-1" in text
+    assert "\"total_net_estimate_bytes\":-1" in text
+    assert "\"outcome_name\":\"partial_gain\"" not in text
+    assert "\"zram_devices\":" + r.zram_devices_json in text
+    let back = parse_telemetry(&text)
+    assert back.schema == 2
+    assert back.execution_outcome_name == "accepted"
+    assert back.execution_outcome_code == 8
+    assert back.legacy_outcome_name == ""
+    assert back.anon_net_estimate_bytes == -1
+    assert back.total_net_estimate_bytes == -1
+    assert back.scope_observation_valid == 1
+    assert back.scope_file_delta_bytes == -500
+    assert back.scope_anon_delta_bytes == 0
+    assert back.scope_swap_delta_bytes == 0
+    assert back.host_observation_valid == 1
+    assert back.host_mem_available_delta == 0
+    assert back.host_swap_cached_delta == -140
+    assert back.host_settled_30s_delta == 92
+    assert back.host_settled_60s_delta == -29
+    assert back.host_settled_300s_delta == -1
+    assert back.host_counter_window == "round_before_after"
+    assert back.host_counter_samples == 2
+    assert back.causal_attribution_possible == 0
+    assert back.zram_device_count == 2
+    assert back.zram_devices_json == r.zram_devices_json
+
+fn test_r19_schema1_legacy_outcome_is_preserved():
+    let text = json_open_brace() + "\"schema\":1,\"outcome_name\":\"partial_gain\",\"anon_net_estimate_bytes\":12345,\"total_net_estimate_bytes\":67890,\"batches\":2,\"stop_name\":\"none\"" + json_close_brace()
+    let back = parse_telemetry(&text)
+    assert back.schema == 1
+    assert back.legacy_outcome_name == "partial_gain"
+    assert back.execution_outcome_name == ""
+    assert back.anon_net_estimate_bytes == 12345
+    assert back.total_net_estimate_bytes == 67890
+    assert back.scope_observation_valid == 0
+    assert back.host_observation_valid == 0
+    assert back.zram_devices_json == "[]"
+    let rewritten = telemetry_json(&back, 1700000000)
+    assert "\"schema\":2" in rewritten
+    assert "\"anon_net_estimate_bytes\":-1" in rewritten
+    assert "\"total_net_estimate_bytes\":-1" in rewritten
+    assert "\"outcome_name\":\"partial_gain\"" not in rewritten
+
+fn test_r19_scope_and_host_observations_stay_separate():
+    let mut r = empty_record()
+    r.scope_observation_valid = 1
+    r.scope_file_delta_bytes = -139 * 1024 * 1024
+    r.scope_anon_delta_bytes = 0
+    r.host_observation_valid = 1
+    r.host_mem_available_delta = 0
+    r.host_swap_cached_delta = -140 * 1024 * 1024
+    r.causal_attribution_possible = 0
+    assert r.scope_file_delta_bytes == -139 * 1024 * 1024
+    assert r.host_mem_available_delta == 0
+    assert r.host_swap_cached_delta == -140 * 1024 * 1024
+    assert r.causal_attribution_possible == 0
+    assert r.anon_net_estimate_bytes == -1
+    assert r.total_net_estimate_bytes == -1
+
+fn test_r19_unknown_stays_minus_one():
+    let r = empty_record()
+    assert r.scope_observation_valid == 0
+    assert r.scope_file_before_bytes == -1
+    assert r.scope_file_delta_bytes == -1
+    assert r.host_observation_valid == 0
+    assert r.host_mem_available_delta == -1
+    assert r.host_mem_free_delta == -1
+    assert r.host_swap_cached_delta == -1
+    assert r.host_psi_before_centi == -1
+    assert r.host_swap_in_pages == -1
+    assert r.host_settled_30s_delta == -1
+    assert r.host_settled_60s_delta == -1
+    assert r.host_settled_300s_delta == -1
+    assert r.host_counter_window == ""
+    assert r.host_counter_samples == -1
+    assert r.pre_snapshot_phase == "unknown"
+    assert r.causal_attribution_possible == 0
+    assert r.zram_device_count == 0
+    assert r.zram_devices_json == "[]"
+    let text = telemetry_json(&r, 1700000000)
+    assert "\"scope_file_delta_bytes\":-1" in text
+    assert "\"host_mem_available_delta\":-1" in text
+    assert "\"host_settled_300s_delta\":-1" in text
+    assert "\"anon_net_estimate_bytes\":-1" in text
+    assert "\"total_net_estimate_bytes\":-1" in text

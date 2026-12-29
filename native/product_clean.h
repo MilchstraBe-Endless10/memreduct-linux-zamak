@@ -14,6 +14,10 @@
 
 #include <stdint.h>
 
+#include "result_attribution.h"
+
+#define MR_PC_MAX_ZRAM_DEVICES MR_ZRAM_MAX_DEVICES
+
 enum mr_pc_mode {
     MR_PC_QUICK = 0,
     MR_PC_SMART = 1,
@@ -45,6 +49,9 @@ enum mr_pc_target_kind {
     MR_PC_TARGET_AVAILABLE = 2
 };
 
+/* Legacy R17/R18 outcome enum.  Kept with its original numeric values and
+ * names for existing callers; new code must use mr_ra_exec_outcome /
+ * execution_outcome instead. */
 enum mr_pc_outcome {
     MR_PC_OUTCOME_NONE = 0,
     MR_PC_OUTCOME_TARGET_MET = 1,
@@ -95,117 +102,163 @@ struct mr_pc_action {
     int64_t psi_stop_centi;
 };
 
-struct mr_pc_result {
-    int status;               /* enum mr_pc_status */
-    int mode;
-    int target_met;
-    uint64_t target_bytes;
-    uint64_t target_gap_bytes;
-    uint64_t requested_bytes;
-    uint64_t accepted_bytes;
-    uint64_t observed_file_bytes;
-    uint64_t observed_anon_bytes;
-    uint64_t batches;
-    uint64_t scopes_scanned;
-    uint64_t scopes_used;
-    uint64_t file_scopes_used;
-    uint64_t anon_scopes_used;
-    int64_t mem_total_before;
-    int64_t mem_available_before;
-    int64_t mem_free_before;
-    int64_t cached_before;
-    int64_t anon_pages_before;
-    int64_t swap_free_before;
-    int64_t mem_available_after;
-    int64_t mem_free_after;
-    int64_t cached_after;
-    int64_t anon_pages_after;
-    int64_t swap_free_after;
-    int64_t mem_available_peak;
-    int64_t mem_available_settled;
-    int64_t mem_available_30s;
-    int64_t mem_available_60s;
-    int64_t mem_available_300s;
-    int64_t mem_available_delta;
-    int64_t mem_available_peak_delta;
-    int64_t mem_available_settled_delta;
-    int64_t settled_30s_delta;
-    int64_t settled_60s_delta;
-    int64_t settled_300s_delta;
-    int64_t zram_orig_before;
-    int64_t zram_compr_before;
-    int64_t zram_used_before;
-    int64_t zram_orig_after;
-    int64_t zram_compr_after;
-    int64_t zram_used_after;
-    int64_t zram_orig_delta;
-    int64_t zram_compr_delta;
-    int64_t zram_used_delta;
-    int64_t disk_swap_used_before;
-    int64_t disk_swap_used_after;
-    int64_t disk_swap_used_delta;
-    int64_t psi_before_centi;
-    int64_t psi_after_centi;
-    int64_t psi_peak_centi;
-    int64_t swap_in_pages;
-    int64_t swap_out_pages;
-    int64_t refault_anon_pages;
-    int64_t refault_file_pages;
-    int64_t duration_ms;
-    int64_t settle_ms_observed;
-    int64_t zram_room_anon_bytes;
-    int64_t zram_ratio_centi;
-    int zram_healthy_devices;
-    int zram_unhealthy_devices;
-    int64_t self_cgroup_skipped;
-    int64_t protected_scopes_skipped;
-    int64_t anon_net_estimate_bytes;
-    int64_t total_net_estimate_bytes;
-    char stop[64];
-    char message[256];
-    /* R18 appended fields.  Unknown measurements are -1, never 0. */
-    int target_kind;          /* enum mr_pc_target_kind */
-    int outcome;              /* enum mr_pc_outcome */
-    char outcome_name[32];
-    int telemetry_valid;      /* bitmask of mr_pc_telemetry_bit */
-    int64_t mem_used_before;
-    int64_t mem_used_after;
-    int64_t mem_used_settled;
-    int64_t mem_used_30s;
-    int64_t mem_used_60s;
-    int64_t mem_used_300s;
-    int64_t target_gap_before;
-    int64_t target_gap_after;
-    uint64_t partial_observed_bytes; /* observed on a rejected/partial batch */
-    int64_t swap_cached_before;
-    int64_t swap_cached_after;
-    int64_t swap_cached_delta;
-    int64_t scope_swapcached_before;
-    int64_t scope_swapcached_after;
-    int64_t zram_room_physical_bytes;
-    int64_t zram_room_logical_bytes;
-    int zram_unlimited;
-    int64_t zram_swap_used_before;
-    int64_t zram_swap_used_after;
-    int64_t zram_swap_used_delta;
-    int64_t dynamic_budget_bytes;
-    int64_t candidate_file_bytes;
-    int64_t candidate_anon_bytes;
-    int64_t protected_foreground_scopes;
-    int64_t protected_user_scopes;
-    int64_t protected_desktop_scopes;
-    int64_t protected_writing_scopes;
-    int64_t protected_unknown_scopes;
+/* Frozen R18 field list.  struct mr_pc_result keeps this exact layout for
+ * old binary callers; struct mr_pc_result_v2 starts with the same fields and
+ * appends R19 attribution data. */
+#define MR_PC_RESULT_LEGACY_FIELDS \
+    int status; \
+    int mode; \
+    int target_met; \
+    uint64_t target_bytes; \
+    uint64_t target_gap_bytes; \
+    uint64_t requested_bytes; \
+    uint64_t accepted_bytes; \
+    uint64_t observed_file_bytes; \
+    uint64_t observed_anon_bytes; \
+    uint64_t batches; \
+    uint64_t scopes_scanned; \
+    uint64_t scopes_used; \
+    uint64_t file_scopes_used; \
+    uint64_t anon_scopes_used; \
+    int64_t mem_total_before; \
+    int64_t mem_available_before; \
+    int64_t mem_free_before; \
+    int64_t cached_before; \
+    int64_t anon_pages_before; \
+    int64_t swap_free_before; \
+    int64_t mem_available_after; \
+    int64_t mem_free_after; \
+    int64_t cached_after; \
+    int64_t anon_pages_after; \
+    int64_t swap_free_after; \
+    int64_t mem_available_peak; \
+    int64_t mem_available_settled; \
+    int64_t mem_available_30s; \
+    int64_t mem_available_60s; \
+    int64_t mem_available_300s; \
+    int64_t mem_available_delta; \
+    int64_t mem_available_peak_delta; \
+    int64_t mem_available_settled_delta; \
+    int64_t settled_30s_delta; \
+    int64_t settled_60s_delta; \
+    int64_t settled_300s_delta; \
+    int64_t zram_orig_before; \
+    int64_t zram_compr_before; \
+    int64_t zram_used_before; \
+    int64_t zram_orig_after; \
+    int64_t zram_compr_after; \
+    int64_t zram_used_after; \
+    int64_t zram_orig_delta; \
+    int64_t zram_compr_delta; \
+    int64_t zram_used_delta; \
+    int64_t disk_swap_used_before; \
+    int64_t disk_swap_used_after; \
+    int64_t disk_swap_used_delta; \
+    int64_t psi_before_centi; \
+    int64_t psi_after_centi; \
+    int64_t psi_peak_centi; \
+    int64_t swap_in_pages; \
+    int64_t swap_out_pages; \
+    int64_t refault_anon_pages; \
+    int64_t refault_file_pages; \
+    int64_t duration_ms; \
+    int64_t settle_ms_observed; \
+    int64_t zram_room_anon_bytes; \
+    int64_t zram_ratio_centi; \
+    int zram_healthy_devices; \
+    int zram_unhealthy_devices; \
+    int64_t self_cgroup_skipped; \
+    int64_t protected_scopes_skipped; \
+    int64_t anon_net_estimate_bytes; \
+    int64_t total_net_estimate_bytes; \
+    char stop[64]; \
+    char message[256]; \
+    int target_kind; \
+    int outcome; \
+    char outcome_name[32]; \
+    int telemetry_valid; \
+    int64_t mem_used_before; \
+    int64_t mem_used_after; \
+    int64_t mem_used_settled; \
+    int64_t mem_used_30s; \
+    int64_t mem_used_60s; \
+    int64_t mem_used_300s; \
+    int64_t target_gap_before; \
+    int64_t target_gap_after; \
+    uint64_t partial_observed_bytes; \
+    int64_t swap_cached_before; \
+    int64_t swap_cached_after; \
+    int64_t swap_cached_delta; \
+    int64_t scope_swapcached_before; \
+    int64_t scope_swapcached_after; \
+    int64_t zram_room_physical_bytes; \
+    int64_t zram_room_logical_bytes; \
+    int zram_unlimited; \
+    int64_t zram_swap_used_before; \
+    int64_t zram_swap_used_after; \
+    int64_t zram_swap_used_delta; \
+    int64_t dynamic_budget_bytes; \
+    int64_t candidate_file_bytes; \
+    int64_t candidate_anon_bytes; \
+    int64_t protected_foreground_scopes; \
+    int64_t protected_user_scopes; \
+    int64_t protected_desktop_scopes; \
+    int64_t protected_writing_scopes; \
+    int64_t protected_unknown_scopes; \
     int64_t batches_rejected;
+
+struct mr_pc_result {
+    MR_PC_RESULT_LEGACY_FIELDS
 };
+
+struct mr_pc_result_v2 {
+    union {
+        struct mr_pc_result legacy;
+        struct { MR_PC_RESULT_LEGACY_FIELDS };
+    };
+    /* R19-A appended attribution fields.  Unknown measurements are -1. */
+    int scope_observation_valid;
+    int64_t scope_file_before_bytes;
+    int64_t scope_file_after_bytes;
+    int64_t scope_file_delta_bytes;
+    int64_t scope_anon_before_bytes;
+    int64_t scope_anon_after_bytes;
+    int64_t scope_anon_delta_bytes;
+    int64_t scope_swap_before_bytes;
+    int64_t scope_swap_after_bytes;
+    int64_t scope_swap_delta_bytes;
+    int64_t scope_refault_file_pages;
+    int64_t scope_refault_anon_pages;
+    char scope_observation_source[128];
+    char scope_observation_window[64];
+    int host_observation_valid;
+    int64_t host_mem_free_delta;
+    char host_observation_source[160];
+    char host_observation_window[64];
+    char host_counter_window[64];
+    int host_counter_samples;
+    int causal_attribution_possible;
+    int zram_device_count;
+    struct mr_ra_zram_dev_obs zram_devices[MR_PC_MAX_ZRAM_DEVICES];
+    int execution_outcome;
+    char execution_outcome_name[32];
+};
+
+#undef MR_PC_RESULT_LEGACY_FIELDS
 
 void mr_pc_config_default(struct mr_pc_config *cfg);
 
-/* Synchronous run (CLI): begin -> loop -> finish, including settle_ms. */
+/* Synchronous run (CLI): begin -> loop -> finish, including settle_ms.
+ * The legacy entry points write only the R18 struct mr_pc_result layout;
+ * callers that need R19 fields use the _v2 entry points below. */
 int mr_pc_run(const struct mr_pc_config *cfg, struct mr_pc_result *out);
 int mr_pc_run_enrolled(const struct mr_pc_config *cfg,
                        const char *const *names, int count,
                        struct mr_pc_result *out);
+int mr_pc_run_v2(const struct mr_pc_config *cfg, struct mr_pc_result_v2 *out);
+int mr_pc_run_enrolled_v2(const struct mr_pc_config *cfg,
+                          const char *const *names, int count,
+                          struct mr_pc_result_v2 *out);
 
 /* Step API (GUI): one batch per call, no sleeping except the bounded
  * anon preflight window. */
@@ -222,13 +275,21 @@ int mr_pc_next_action(struct mr_pc_action *out);
 int mr_pc_execute_action(const struct mr_pc_action *action);
 int mr_pc_should_continue(void);
 int mr_pc_finish(struct mr_pc_result *out);
+int mr_pc_finish_v2(struct mr_pc_result_v2 *out);
 void mr_pc_cancel(void);
 int mr_pc_busy(void);
 const struct mr_pc_result *mr_pc_last(void);
+const struct mr_pc_result_v2 *mr_pc_last_v2(void);
 
 /* Human-readable stop name for the current/last result. */
 const char *mr_pc_stop_name(const struct mr_pc_result *r);
+const char *mr_pc_stop_name_v2(const struct mr_pc_result_v2 *r);
+/* Legacy R17/R18 outcome name (enum mr_pc_outcome).  Deprecated; new code
+ * should use mr_pc_execution_outcome_name(). */
 const char *mr_pc_outcome_name(const struct mr_pc_result *r);
+const char *mr_pc_outcome_name_v2(const struct mr_pc_result_v2 *r);
+/* R19-A: execution-only outcome name (enum mr_ra_exec_outcome). */
+const char *mr_pc_execution_outcome_name(const struct mr_pc_result_v2 *r);
 const char *mr_pc_target_kind_name(int kind);
 
 /* R18: page size used for page-count conversions (sysconf(_SC_PAGESIZE)). */
