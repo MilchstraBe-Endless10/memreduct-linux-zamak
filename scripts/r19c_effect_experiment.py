@@ -1120,7 +1120,8 @@ def snapshot(cg, progress_path, window_start, window_end, samples,
     if (wl["n"] > 0 and wl["last_monotonic"] is not None and
             window_start is not None and window_end is not None and
             window_end > window_start):
-        tolerance = min(window_end - window_start, 3.0)
+        window_len = window_end - window_start
+        tolerance = min(3.0, max(0.05, 0.25 * window_len))
         wl_fresh = wl["last_monotonic"] >= window_end - tolerance
     complete = bool(window_start is not None and window_end is not None and
                     window_end > window_start and samples > 0 and wl_fresh)
