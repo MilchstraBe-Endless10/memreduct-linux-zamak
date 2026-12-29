@@ -1,0 +1,100 @@
+# R20 — anon/ZRAM 路径 fail-closed 与最近 refault_anon 窗口
+
+基线：`feat/r18-product-completeness` @ `effeb9d2dc93b9a552c13c6ef2d1170c4899307e`（R19-C PR #72 合并后）；Issue #73。
+
+## 背景与范围
+
+R19-B.1（PR #71）修复了 file-first 候选把生命周期 `workingset_refault_file` 当近期风险的误用；R19-C（PR #72）合并了隔离效果实验协议与受保护运行入口，但正式高影响实验因当前日常宿主机不具备隔离环境而保持 **NOT RUN / BLOCKED**。按 Owner 指示继续推进下一步 R20 anon/ZRAM 阶段，不再等待/使用专用测试机。
+
+R20 只在 Architecture A 边界内做本地、可逆的代码与确定性测试：
+
+- 普通用户、现有 per-scope cgroup v2 `memory.reclaim` 路径；
+- 不修改系统 Swap/ZRAM 配置，不执行 `swapoff`，不创建/删除 ZRAM，不写全局 `drop_caches`，不执行系统 PAGEOUT；
+- 不新增 root helper/daemon，不杀/冻结/注入进程，不发布或覆盖 `/usr/bin/memreduct-zamak`；
+- 不在日常宿主机执行真实匿名页回收/PAGEOUT 高影响实验；真实匿名页效果实验仍标记 **NOT RUN / BLOCKED**，不补造数据；
+- 不承诺或强制达到 8–9 GiB used 目标，不把 scope anon 变化或 ZRAM delta 宣称成整机净收益。
+
+## 实现
+
+### 1. 最近 `workingset_refault_anon` 有界窗口
+
+- `pc_scan_scopes()` 在原有的 per-scope 有界窗口（`PC_REFAULT_WINDOW_MS = 250` ms，按 scope 自身实际 `sampled_ms` 归一化）中同时采样 `workingset_refault_anon`：
+  - 记录 `refault_anon_before_pages` / `refault_anon_after_pages` / `refault_anon_delta_pages` / `refault_window_ms`；
+  - 使用 `mr_ra_counter_delta()` 检测 counter reset/decrease，缺失、reset、截断、scope 消失/替换（`(st_dev, st_ino)` 变化）均置 `-1`（unknown）；
+  - 生命周期 `workingset_refault_anon` 仅作为审计快照，不进入风险公式；
+  - 不再使用 `swapcached` 作为候选加分（`SwapCached` / `swapcached` 仅保留观测，不进入匿名评分或排序）。
+- 执行阶段：`pc_execute_action()` 为匿名批次记录 scope 自身 `workingset_refault_anon` before/after/delta，未知或 reset 时失败关闭（`refault_unknown`）；同时检查 host `workingset_refault_anon` before/after，未知/reset 或超过 32 MiB/批次门时阻断匿名阶段。既有 file 路径的 refault 守卫保持不变。
+
+### 2. 匿名候选评分纯函数
+
+`native/reclaim_score.h` 新增：
+
+- `mr_rs_anon_config_default()`：默认 `min_inactive_anon_bytes = 16 MiB`、`refault_ratio_centi = 1000`（10%/s）、`psi_skip_centi = 1500`、`psi_penalty_centi = 800`；
+- `mr_rs_anon_reason_name()`：`ok`、`no_anon`、`active_dominated`、`refault_high`、`local_psi_high`、`telemetry_missing`、`refault_unknown`、`low_score`；
+- `mr_rs_anon_scope_score()`：纯函数，无 I/O、无时钟、无环境变量，输入仅为调用方传入的测量值：
+  - `inactive_anon` / `active_anon` / `anon_bytes` 缺失（负值或 `anon_bytes <= 0`）→ `telemetry_missing`；
+  - `refault_delta_pages < 0`、`refault_window_ms <= 0`、`page_size <= 0` → `refault_unknown`；
+  - `inactive_anon < min_inactive_anon_bytes` → `no_anon`；
+  - `active_anon > 0 && inactive_anon < active_anon / 8` → `active_dominated`；
+  - `local_psi >= psi_skip_centi` → `local_psi_high`；
+  - 最近窗口 refault 速率（饱和乘法防溢出）相对当前 `anon_bytes` 的比例 `>= 1000` → `refault_high`；
+  - 分数从 `inactive_anon` 开始，扣除 active 惩罚、按最近 refault 比例折扣、`local_psi > 800` 时减半；`<= 0` → `low_score`；
+  - `SwapCached` 不参与输入或分数。
+
+`native/product_clean.c` 的匿名阶段改用该纯函数评估每个 scope，不再使用旧的 `swapcached / 8` 加分和分散阈值；未知/高 refault 不再静默通过，候选审计记录 `phase = "anon"` 与原因。
+
+### 3. 候选审计与冻结 ABI
+
+- `struct mr_pc_candidate_audit` 末尾追加（未改动冻结的 `struct mr_pc_result` / `struct mr_pc_result_v2` 布局）：
+  - `phase[16]`（`"file"` / `"anon"`）；
+  - `inactive_anon`、`active_anon`、`anon_bytes`；
+  - `refault_anon_pages`、`refault_anon_before_pages`、`refault_anon_after_pages`、`refault_anon_delta_pages`、`refault_anon_window_ms`、`refault_anon_rate_bytes_per_s`、`refault_anon_ratio_centi`。
+- `mr_pc_candidates_json()` 输出新字段并保留既有 file 候选字段；`mr_pc_candidates_text()` 输出 `phase=anon`、最近 `refault_anon` before/after/delta/window 与 `anon_refault_high` / `anon_refault_unknown` 计数；GUI/CLI 既有候选 JSON 消费路径不变。
+- 匿名候选选择仍使用既有 `pending_candidate_reason` / `pending_candidate_score`（选中时为 `ok` 与对应分数）；未知/高 refault 且无可用候选时设置匿名阻断原因与 stop（`refault_unknown` / `refault_high` / `telemetry_missing`），零批次拒绝。
+
+### 4. 执行器 `anon_reclaim.c` fail-closed
+
+- 每批 `workingset_refault_anon` 检查：
+  - 写入前检查该批 before 样本：字段缺失或相对上一已观测值 decrease → `MR_ANON_STOP_MEASUREMENT_UNAVAILABLE`，不执行写入；
+  - 写入后检查 `sa < sb`（counter reset/decrease）或字段缺失 → `MR_ANON_STOP_MEASUREMENT_UNAVAILABLE`，不再把负 delta 当 0 静默通过；
+  - 超过 `refault_limit_bytes` → `MR_ANON_STOP_REFAULT`（阈值比较改为先除 page size，避免乘法溢出）；
+- 最终 `refault_anon_delta_bytes`：
+  - 维护初始→各批 after→最终读取的单调链；仅当链完整、最终值不小于最后观测值与初始值且乘法不溢出时计算；
+  - reset、缺失、中间采样失败或最终值低于最后观测值时保持 `-1`（unknown），不报告伪造的负值或 0；最终 reset 被检测到时将 `BUDGET_MET`/`NONE` 降级为 `MR_ANON_STOP_MEASUREMENT_UNAVAILABLE`（部分执行状态）；
+- 保持既有 PSI/Swap I/O/ZRAM/disk swap/identity/backend/预算停止门与写入钩子语义不变。
+
+## 确定性测试
+
+新增/扩展：
+
+- `tests/test_r20_anon_zram.py`：
+  - 纯函数 harness：默认阈值、理由名称、inactive/active 评分、`no_anon`、`active_dominated`、最近 refault 阈值边界（6500 低 / 6554 高 pages/s）、未知 delta/window/page_size、telemetry missing、local PSI 拒绝/减半、极大 refault 饱和无溢出、极大 score 折扣无溢出、零 delta 边界；静态断言匿名评分段无 I/O/时钟/环境变量/`swapcached`；
+  - 产品级 fake `/proc`、`/sys`、cgroup harness（wrap `openat`/`read`/`fopen`/`opendir`）：最近 refault_anon 窗口低 delta 选中匿名候选且审计 JSON/CLI 字段完整；高 refault 拒绝（`refault_high`）；reset 或字段缺失拒绝（`refault_unknown`）；active dominated、local PSI high、低于下限、SwapCached 不加分；
+  - 静态断言 `product_clean.c` 匿名阶段使用 `s->refault_anon_delta_pages`、`s->refault_window_ms`、`mr_rs_anon_scope_score`、`mr_rs_anon_reason_name`，且 JSON/CLI 暴露新字段；`anon_reclaim.c` 含 reset/decrease 与最终 unknown 检查。
+- `tests/test_r13_anon_safety.py` 新增 fake cgroup/proc/sys 用例：
+  - 每批 `workingset_refault_anon` reset（100 → 50）停止且最终 delta 为 `-1`；
+  - decrease（100 → 99）停止且最终 delta 为 `-1`；
+  - 字段缺失停止且最终 delta 为 `-1`；
+  - 既有 PSI、Swap I/O、ZRAM cost、disk backend、identity change、budget 等门全部保持通过。
+
+当前本地定向结果（实现提交前）：
+
+```text
+python3 -m unittest tests.test_r20_anon_zram tests.test_r13_anon_safety \
+  tests.test_r12_anon_reclaim tests.test_r19b_reclaim_engine \
+  tests.test_r19b_product_fixtures tests.test_publication_hygiene
+Ran 117 tests in 40.741s
+OK
+```
+
+`python3 scripts/verify_project.py`：`PASS: 34 required project and governance files present; GPL and manifest sanity checked`。
+
+最终 head 的全量 Python 测试、`zam check/test/build`、`git diff --check` 与远端 CI 结果记录在 PR 与 Issue #73；任何后续修改都会重新运行并绑定最终 commit SHA。
+
+## NOT RUN / BLOCKED 与剩余风险
+
+- **R20 真实匿名页/ZRAM 效果实验：NOT RUN / BLOCKED**。未在宿主机执行真实 `memory.reclaim`、PAGEOUT、swap 或 ZRAM 修改；没有 Control/Quick/Smart 或匿名页效果原始数据，不宣称任何净收益、延迟或压缩率结论。
+- **R19-C 正式隔离效果实验：NOT RUN / BLOCKED**（Issue #69 保持 OPEN）；需要一次性隔离 VM/专用测试机及 Owner 明确批准后才能执行。
+- 匿名路径仍依赖内核/驱动对 `memory.stat`、`workingset_refault_anon`、`memory.pressure`、ZRAM 与 swap 的正确暴露；字段缺失或异常时 fail-closed 拒绝，但这会降低可回收机会。
+- 最近窗口阈值（10%/s）、active 惩罚（1/8）、local PSI 门（15/8）与批次 32 MiB 上限为保守默认值，尚未经过真实隔离环境效果验证；后续 R21 产品化/实验阶段需用受保护入口评估，不应用本阶段结果宣称效果。
+- 历史未修交接项保持：file 路径 execution accepted 与 observed_file=0 的会计语义（R19-A round3 medium）、`no_progress` 停止可能报告 OK status（R19-B low）、R19-C Control 自身 host refault/swap 未单独 post-hoc invalidation（R19-C round3 low）、旧内核缺 file_dirty/file_writeback/refault 时 fail-closed 跳过文件候选。

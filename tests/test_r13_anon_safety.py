@@ -752,6 +752,44 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["risk_name"], "low")
         self.assertEqual(r["zram_only_observed"], 1)
 
+    def test_per_batch_refault_anon_reset_stops_and_final_delta_unknown(self):
+        r = self.run_anon(
+            mutate_path=os.path.join(self.scope, "memory.stat"),
+            mutate_content="anon %d\nfile 0\ninactive_anon %d\n"
+                           "active_anon %d\nworkingset_refault_anon 50\n"
+                           "pgmajfault 10\n" % (
+                               512 * MIB, 256 * MIB, 256 * MIB))
+        self.assertEqual(r["status"], 1)
+        self.assertEqual(r["stop_name"], "measurement_unavailable")
+        self.assertEqual(r["accepted"], 32 * MIB)
+        self.assertEqual(r["acc_batches"], 1)
+        self.assertEqual(r["refault_delta"], -1)
+
+    def test_per_batch_refault_anon_decrease_stops(self):
+        r = self.run_anon(
+            mutate_path=os.path.join(self.scope, "memory.stat"),
+            mutate_content="anon %d\nfile 0\ninactive_anon %d\n"
+                           "active_anon %d\nworkingset_refault_anon 99\n"
+                           "pgmajfault 10\n" % (
+                               512 * MIB, 256 * MIB, 256 * MIB))
+        self.assertEqual(r["status"], 1)
+        self.assertEqual(r["stop_name"], "measurement_unavailable")
+        self.assertEqual(r["accepted"], 32 * MIB)
+        self.assertEqual(r["acc_batches"], 1)
+        self.assertEqual(r["refault_delta"], -1)
+
+    def test_per_batch_refault_anon_missing_field_stops(self):
+        r = self.run_anon(
+            mutate_path=os.path.join(self.scope, "memory.stat"),
+            mutate_content="anon %d\nfile 0\ninactive_anon %d\n"
+                           "active_anon %d\npgmajfault 10\n" % (
+                               512 * MIB, 256 * MIB, 256 * MIB))
+        self.assertEqual(r["status"], 1)
+        self.assertEqual(r["stop_name"], "measurement_unavailable")
+        self.assertEqual(r["accepted"], 32 * MIB)
+        self.assertEqual(r["acc_batches"], 1)
+        self.assertEqual(r["refault_delta"], -1)
+
     def test_identity_change_stops_stickily(self):
         r = self.run_anon(behaviour="symlink_reclaim")
         self.assertEqual(r["status"], 1)
