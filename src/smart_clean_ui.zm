@@ -304,6 +304,9 @@ pub struct RunRecord:
     pre_psi_centi: i64
     pre_refault_pages: i64
     pre_zram_compr_kib: i64
+    # "preview" when sampled before planning, "execution_before" when taken
+    # from the product round's own before snapshot, "unknown" otherwise.
+    pre_snapshot_phase: string
     requested_bytes: i64
     accepted_bytes: i64
     target_delta_bytes: i64
@@ -407,6 +410,8 @@ pub struct RunRecord:
     host_settled_300s_delta: i64
     host_observation_source: string
     host_observation_window: string
+    host_counter_window: string
+    host_counter_samples: i64
     causal_attribution_possible: i64
     zram_device_count: i64
     zram_devices_json: string
@@ -414,6 +419,7 @@ pub struct RunRecord:
 pub fn empty_record() -> RunRecord:
     RunRecord(schema: 2, pre_available_bytes: -1, pre_psi_centi: -1,
               pre_refault_pages: -1, pre_zram_compr_kib: -1,
+              pre_snapshot_phase: "unknown",
               requested_bytes: -1, accepted_bytes: -1,
               target_delta_bytes: -1, batches: -1, stop_name: "",
               verdict_name: "", settled_30s_bytes: -1, settled_60s_bytes: -1,
@@ -460,6 +466,7 @@ pub fn empty_record() -> RunRecord:
               host_refault_file_pages: -1, host_settled_30s_delta: -1,
               host_settled_60s_delta: -1, host_settled_300s_delta: -1,
               host_observation_source: "", host_observation_window: "",
+              host_counter_window: "", host_counter_samples: -1,
               causal_attribution_possible: 0, zram_device_count: 0,
               zram_devices_json: "[]")
 
@@ -618,6 +625,7 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"pre_psi_centi\":{r.pre_psi_centi},"
     out += f"\"pre_refault_pages\":{r.pre_refault_pages},"
     out += f"\"pre_zram_compr_kib\":{r.pre_zram_compr_kib},"
+    out += f"\"pre_snapshot_phase\":\"{json_escape(&r.pre_snapshot_phase)}\","
     out += f"\"requested_bytes\":{r.requested_bytes},"
     out += f"\"accepted_bytes\":{r.accepted_bytes},"
     out += f"\"target_delta_bytes\":{r.target_delta_bytes},"
@@ -712,6 +720,8 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"host_settled_300s_delta\":{r.host_settled_300s_delta},"
     out += f"\"host_observation_source\":\"{json_escape(&r.host_observation_source)}\","
     out += f"\"host_observation_window\":\"{json_escape(&r.host_observation_window)}\","
+    out += f"\"host_counter_window\":\"{json_escape(&r.host_counter_window)}\","
+    out += f"\"host_counter_samples\":{r.host_counter_samples},"
     out += f"\"causal_attribution_possible\":{r.causal_attribution_possible},"
     out += f"\"zram_device_count\":{r.zram_device_count},"
     let mut zdev = r.zram_devices_json
@@ -791,6 +801,8 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.pre_psi_centi = json_num(text, "pre_psi_centi")
     r.pre_refault_pages = json_num(text, "pre_refault_pages")
     r.pre_zram_compr_kib = json_num(text, "pre_zram_compr_kib")
+    r.pre_snapshot_phase = json_str(text, "pre_snapshot_phase")
+    if r.pre_snapshot_phase == "": r.pre_snapshot_phase = "unknown"
     r.requested_bytes = json_num(text, "requested_bytes")
     r.accepted_bytes = json_num(text, "accepted_bytes")
     r.target_delta_bytes = json_num(text, "target_delta_bytes")
@@ -896,6 +908,8 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.host_settled_300s_delta = json_num(text, "host_settled_300s_delta")
     r.host_observation_source = json_str(text, "host_observation_source")
     r.host_observation_window = json_str(text, "host_observation_window")
+    r.host_counter_window = json_str(text, "host_counter_window")
+    r.host_counter_samples = json_num(text, "host_counter_samples")
     r.causal_attribution_possible = json_num(text, "causal_attribution_possible")
     if r.causal_attribution_possible < 0: r.causal_attribution_possible = 0
     r.zram_device_count = json_num(text, "zram_device_count")
@@ -1166,6 +1180,7 @@ fn test_telemetry_json_round_trip():
     r.pre_psi_centi = 300
     r.pre_refault_pages = 1000
     r.pre_zram_compr_kib = 80000
+    r.pre_snapshot_phase = "preview"
     r.requested_bytes = 183500800
     r.accepted_bytes = 90000
     r.target_delta_bytes = 90000
@@ -1185,6 +1200,7 @@ fn test_telemetry_json_round_trip():
     assert back.pre_psi_centi == r.pre_psi_centi
     assert back.pre_refault_pages == r.pre_refault_pages
     assert back.pre_zram_compr_kib == r.pre_zram_compr_kib
+    assert back.pre_snapshot_phase == "preview"
     assert back.requested_bytes == r.requested_bytes
     assert back.accepted_bytes == r.accepted_bytes
     assert back.target_delta_bytes == r.target_delta_bytes
@@ -1205,6 +1221,9 @@ fn test_telemetry_parse_of_absent_fields_is_honest_minus_one():
     assert back.stop_name == "refault"
     assert back.settled_30s_bytes == -1
     assert back.pre_available_bytes == -1
+    assert back.pre_snapshot_phase == "unknown"
+    assert back.host_counter_window == ""
+    assert back.host_counter_samples == -1
     assert not back.done_30
     assert not record_complete(&back)
 
@@ -1317,6 +1336,8 @@ fn test_r19_telemetry_schema2_round_trip():
     r.host_settled_300s_delta = -1
     r.host_observation_source = "proc/meminfo"
     r.host_observation_window = "round_before_after;+30s;+60s;+300s"
+    r.host_counter_window = "round_before_after"
+    r.host_counter_samples = 2
     r.causal_attribution_possible = 0
     r.zram_device_count = 2
     let ob = json_open_brace()
@@ -1349,6 +1370,8 @@ fn test_r19_telemetry_schema2_round_trip():
     assert back.host_settled_30s_delta == 92
     assert back.host_settled_60s_delta == -29
     assert back.host_settled_300s_delta == -1
+    assert back.host_counter_window == "round_before_after"
+    assert back.host_counter_samples == 2
     assert back.causal_attribution_possible == 0
     assert back.zram_device_count == 2
     assert back.zram_devices_json == r.zram_devices_json
@@ -1400,6 +1423,9 @@ fn test_r19_unknown_stays_minus_one():
     assert r.host_settled_30s_delta == -1
     assert r.host_settled_60s_delta == -1
     assert r.host_settled_300s_delta == -1
+    assert r.host_counter_window == ""
+    assert r.host_counter_samples == -1
+    assert r.pre_snapshot_phase == "unknown"
     assert r.causal_attribution_possible == 0
     assert r.zram_device_count == 0
     assert r.zram_devices_json == "[]"

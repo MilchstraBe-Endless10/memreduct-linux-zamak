@@ -230,6 +230,8 @@ extern fn mr_bal_bridge_product_host_refault_anon_pages() -> i64
 extern fn mr_bal_bridge_product_host_refault_file_pages() -> i64
 extern fn mr_bal_bridge_product_host_observation_source() -> string
 extern fn mr_bal_bridge_product_host_observation_window() -> string
+extern fn mr_bal_bridge_product_host_counter_window() -> string
+extern fn mr_bal_bridge_product_host_counter_samples() -> i64
 extern fn mr_bal_bridge_product_causal_attribution_possible() -> i64
 extern fn mr_bal_bridge_product_zram_device_count() -> i64
 extern fn mr_bal_bridge_product_zram_devices_json() -> string
@@ -799,6 +801,7 @@ struct MainWindow:
     smart_pre_psi_centi: i64
     smart_pre_refault_pages: i64
     smart_pre_zram_compr_kib: i64
+    smart_pre_snapshot_phase: string
     smart_requested: i64
     smart_accepted: i64
     smart_target_delta: i64
@@ -894,6 +897,8 @@ struct MainWindow:
     smart_host_refault_file_pages: i64
     smart_host_observation_source: string
     smart_host_observation_window: string
+    smart_host_counter_window: string
+    smart_host_counter_samples: i64
     smart_causal_attribution_possible: i64
     smart_zram_device_count: i64
     smart_zram_devices_json: string
@@ -1435,6 +1440,8 @@ fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_host_refault_file_pages = mr_bal_bridge_product_host_refault_file_pages()
     s.smart_host_observation_source = mr_bal_bridge_product_host_observation_source()
     s.smart_host_observation_window = mr_bal_bridge_product_host_observation_window()
+    s.smart_host_counter_window = mr_bal_bridge_product_host_counter_window()
+    s.smart_host_counter_samples = mr_bal_bridge_product_host_counter_samples()
     s.smart_causal_attribution_possible = mr_bal_bridge_product_causal_attribution_possible()
     s.smart_zram_device_count = mr_bal_bridge_product_zram_device_count()
     s.smart_zram_devices_json = mr_bal_bridge_product_zram_devices_json()
@@ -1443,6 +1450,7 @@ fn populate_auto_smart_result(s: &mut MainWindow):
     s.smart_pre_psi_centi = -1
     s.smart_pre_refault_pages = -1
     s.smart_pre_zram_compr_kib = -1
+    s.smart_pre_snapshot_phase = "execution_before"
     s.smart_settle_ticks = 0
     s.smart_done30 = s.auto_product_last_mem_used_30s >= 0
     s.smart_done60 = s.auto_product_last_mem_used_60s >= 0
@@ -3057,9 +3065,9 @@ fn xproc_button(p: &ui.Painter, rect: &ui.Rect, text: string, focused: bool, ena
     if focused and enabled: p.fill_rect(rect, hot)
     else: p.fill_rect(rect, surface)
     draw_outline(p, rect, border)
-    let text_y = rect.y + max(0.0, (rect.h - 13.0) / 2.0)
-    if enabled: p.text(rect.x + 8.0, text_y, text, fg, size=8.0)
-    else: p.text(rect.x + 8.0, text_y, text, disabled, size=8.0)
+    let inner = ui.rect(rect.x + 8.0, rect.y, max(0.0, rect.w - 16.0), rect.h)
+    if enabled: p.text_in(&inner, text, fg, size=8.0, bold=false, align=ui.LEFT)
+    else: p.text_in(&inner, text, disabled, size=8.0, bold=false, align=ui.LEFT)
 
 fn draw_xproc(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, disabled: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     if s.bal_view == 1:
@@ -3711,6 +3719,8 @@ fn smart_open_mode(s: &mut MainWindow, mode: i64):
     s.smart_host_refault_file_pages = -1
     s.smart_host_observation_source = ""
     s.smart_host_observation_window = ""
+    s.smart_host_counter_window = ""
+    s.smart_host_counter_samples = -1
     s.smart_causal_attribution_possible = 0
     s.smart_zram_device_count = 0
     s.smart_zram_devices_json = "[]"
@@ -3922,6 +3932,8 @@ fn smart_decline(s: &mut MainWindow, reason: string):
     s.smart_host_swap_out_pages = -1
     s.smart_host_refault_anon_pages = -1
     s.smart_host_refault_file_pages = -1
+    s.smart_host_counter_window = ""
+    s.smart_host_counter_samples = -1
     s.smart_causal_attribution_possible = 0
     s.smart_zram_device_count = 0
     s.smart_zram_devices_json = "[]"
@@ -3977,6 +3989,7 @@ fn smart_execute_start(s: &mut MainWindow):
     s.smart_pre_refault_pages = smart_refault_pages(&vmstat)
     let mm_stat = mr_zram_gui_mm_stat_summary()
     s.smart_pre_zram_compr_kib = smart_mmstat_compr_kib(&mm_stat)
+    s.smart_pre_snapshot_phase = "preview"
     let started = mr_bal_bridge_policy_plan() == 1
     if s.test_mode:
         mr_runtime_emit(f"CI_SMART_FLOW phase=executing enrolled={enrolled} plan_started={started}")
@@ -4092,6 +4105,8 @@ fn populate_smart_result(s: &mut MainWindow):
     s.smart_host_refault_file_pages = mr_bal_bridge_product_host_refault_file_pages()
     s.smart_host_observation_source = mr_bal_bridge_product_host_observation_source()
     s.smart_host_observation_window = mr_bal_bridge_product_host_observation_window()
+    s.smart_host_counter_window = mr_bal_bridge_product_host_counter_window()
+    s.smart_host_counter_samples = mr_bal_bridge_product_host_counter_samples()
     s.smart_causal_attribution_possible = mr_bal_bridge_product_causal_attribution_possible()
     s.smart_zram_device_count = mr_bal_bridge_product_zram_device_count()
     s.smart_zram_devices_json = mr_bal_bridge_product_zram_devices_json()
@@ -4194,6 +4209,7 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.pre_psi_centi = s.smart_pre_psi_centi
     r.pre_refault_pages = s.smart_pre_refault_pages
     r.pre_zram_compr_kib = s.smart_pre_zram_compr_kib
+    r.pre_snapshot_phase = s.smart_pre_snapshot_phase
     r.requested_bytes = s.smart_requested
     r.accepted_bytes = s.smart_accepted
     r.target_delta_bytes = s.smart_target_delta
@@ -4291,6 +4307,8 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.host_settled_300s_delta = s.smart_settled300
     r.host_observation_source = s.smart_host_observation_source
     r.host_observation_window = s.smart_host_observation_window
+    r.host_counter_window = s.smart_host_counter_window
+    r.host_counter_samples = s.smart_host_counter_samples
     r.causal_attribution_possible = s.smart_causal_attribution_possible
     r.zram_device_count = s.smart_zram_device_count
     r.zram_devices_json = s.smart_zram_devices_json
@@ -4421,8 +4439,7 @@ fn smart_target_plus_rect(panel: &ui.Rect, row: i64) -> ui.Rect:
 fn draw_smart_step_button(p: &ui.Painter, rect: &ui.Rect, text: string, fg: &ui.Color, border: &ui.Color, surface: &ui.Color):
     p.fill_rect(rect, surface)
     draw_outline(p, rect, border)
-    let tw = ui.text_width(text, size=8.0)
-    p.text(rect.x + (rect.w - tw) / 2.0, rect.y + max(0.0, (rect.h - 13.0) / 2.0), text, fg, size=8.0)
+    p.text_in(rect, text, fg, size=8.0, bold=false, align=ui.CENTER)
 
 fn smart_confirm_panel_rect(s: &MainWindow) -> ui.Rect:
     ui_geometry.result_panel_rect(s.width, s.height)
@@ -4687,10 +4704,7 @@ fn result_fit(text: string, max_width: f64, size: f64, bold: bool) -> string:
 fn result_button(p: &ui.Painter, rect: &ui.Rect, text: string, fg: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     p.fill_rect(rect, surface)
     draw_outline(p, rect, border)
-    let tw = ui.text_width(text, size=8.5, bold=false)
-    let tx = rect.x + max(0.0, (rect.w - tw) / 2.0)
-    let ty = rect.y + max(0.0, (rect.h - 13.0) / 2.0)
-    p.text(tx, ty, text, fg, size=8.5)
+    p.text_in(rect, text, fg, size=8.5, bold=false, align=ui.CENTER)
 
 fn result_status_phrase(s: &MainWindow) -> string:
     if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "no cleanup needed", "无需清理")
@@ -4753,11 +4767,11 @@ fn result_headline_value(s: &MainWindow) -> i64:
     -2
 
 fn result_used_after_label(s: &MainWindow) -> string:
-    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Host used now", "当前整机已用内存")
-    if s.smart_done300: return label(s.zh, "Host used after 300 s", "300秒后整机已用内存")
-    if s.smart_done60: return label(s.zh, "Host used after 60 s", "60秒后整机已用内存")
-    if s.smart_done30: return label(s.zh, "Host used after 30 s", "30秒后整机已用内存")
-    label(s.zh, "Host used after cleanup", "清理后整机已用内存")
+    if s.smart_phase == smart_clean_ui.PHASE_DECLINED: return label(s.zh, "Host estimated used now", "当前整机估算已用内存")
+    if s.smart_done300: return label(s.zh, "Host estimated used after 300 s", "300秒后整机估算已用内存")
+    if s.smart_done60: return label(s.zh, "Host estimated used after 60 s", "60秒后整机估算已用内存")
+    if s.smart_done30: return label(s.zh, "Host estimated used after 30 s", "30秒后整机估算已用内存")
+    label(s.zh, "Host estimated used after cleanup", "清理后整机估算已用内存")
 
 fn result_used_after_value(s: &MainWindow) -> i64:
     if s.smart_done300 or s.smart_done60 or s.smart_done30:
@@ -4848,7 +4862,7 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
     let note_w = ui.text_width(note, size=7.5, bold=false)
     p.text(panel.x + (panel.w - note_w) / 2.0, panel.y + 102.0, note, secondary, size=7.5)
     p.line(x, panel.y + 120.0, right, panel.y + 120.0, border)
-    draw_result_row(p, x, panel.y + 128.0, w, label(s.zh, "Host used before cleanup", "清理前整机已用内存"), result_gib2(s.smart_mem_used_before), fg, secondary)
+    draw_result_row(p, x, panel.y + 128.0, w, label(s.zh, "Host estimated used before cleanup", "清理前整机估算已用内存"), result_gib2(s.smart_mem_used_before), fg, secondary)
     draw_result_row(p, x, panel.y + 147.0, w, result_used_after_label(s), result_gib2(result_used_after_value(s)), fg, secondary)
     draw_result_row(p, x, panel.y + 166.0, w, label(s.zh, "Target memory usage", "目标内存占用"), result_target_value_text(s), fg, secondary)
     let pct = result_target_percent(s)
@@ -4866,8 +4880,8 @@ fn draw_result_summary(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         p.fill_rect(&ui.rect(x, bar_y, fill_w, bar_h), &bar_fill)
     draw_result_row(p, x, panel.y + 213.0, w, label(s.zh, "Still short of target", "距离目标仍差"), result_target_gap_text(s), fg, secondary)
     p.line(x, panel.y + 230.0, right, panel.y + 230.0, border)
-    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "Scope file pages change", "目标范围文件页变化"), result_signed_valid(s.smart_scope_file_delta, s.smart_scope_file_before >= 0 and s.smart_scope_file_after >= 0), fg, secondary)
-    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Scope anon pages change", "目标范围匿名页变化"), result_signed_valid(s.smart_scope_anon_delta, s.smart_scope_anon_before >= 0 and s.smart_scope_anon_after >= 0), fg, secondary)
+    draw_result_row(p, x, panel.y + 237.0, w, label(s.zh, "Scope file pages change", "清理范围文件页变化"), result_signed_valid(s.smart_scope_file_delta, s.smart_scope_file_before >= 0 and s.smart_scope_file_after >= 0), fg, secondary)
+    draw_result_row(p, x, panel.y + 256.0, w, label(s.zh, "Scope anon pages change", "清理范围匿名页变化"), result_signed_valid(s.smart_scope_anon_delta, s.smart_scope_anon_before >= 0 and s.smart_scope_anon_after >= 0), fg, secondary)
     draw_result_row(p, x, panel.y + 275.0, w, label(s.zh, "Batches executed", "执行批次"), result_batches_text(s), fg, secondary)
     let box_y = panel.y + 294.0
     let box_h = 26.0
@@ -4922,7 +4936,11 @@ fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         if ztext == "" or ztext == "none":
             y = draw_detail_block(p, x, y, max_y, label(s.zh, "ZRAM per-device: none reported", "ZRAM 逐设备：无报告"), w, secondary)
         else:
-            y = draw_detail_block_lines(p, x, y, max_y, label(s.zh, "ZRAM per-device: ", "ZRAM 逐设备：") + ztext, w, secondary, 3)
+            let mut zsuffix = ""
+            let zmore = s.smart_zram_device_count - 3
+            if zmore > 0:
+                zsuffix = label(s.zh, f"; {zmore} more devices (see JSON/CLI)", f"；其余 {zmore} 个设备见 JSON/CLI")
+            y = draw_detail_block_lines(p, x, y, max_y, label(s.zh, "ZRAM per-device: ", "ZRAM 逐设备：") + ztext + zsuffix, w, secondary, 4)
         let causal_text = if s.smart_causal_attribution_possible == 1: label(s.zh, "possible", "可用") else: label(s.zh, "not possible", "不可用")
         y = draw_detail_block(p, x, y, max_y, label(s.zh, "Data validity: mask ", "数据有效性：掩码 ") + f"{s.smart_telemetry_valid}" + label(s.zh, " · scope ", " · 范围 ") + result_validity(s.smart_scope_observation_valid, s.zh) + label(s.zh, " · host ", " · 整机 ") + result_validity(s.smart_host_observation_valid, s.zh) + label(s.zh, " · Causal attribution: ", " · 因果归属：") + causal_text + label(s.zh, " · file ", " · 文件 ") + smart_clean_ui.TELEMETRY_FILE, w, secondary)
     if smart_adv_entry_visible(s):
@@ -4930,7 +4948,8 @@ fn draw_result_details(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.
         p.fill_rect(&adv, surface)
         draw_outline(p, &adv, border)
         let adv_text = label(s.zh, "Advanced: working-set recycle (one process)…", "高级：工作集回收（单进程）…")
-        p.text(adv.x + 6.0, adv.y + max(0.0, (adv.h - 13.0) / 2.0), result_fit(adv_text, adv.w - 12.0, 8.5, false), fg, size=8.5)
+        let adv_inner = ui.rect(adv.x + 6.0, adv.y, max(0.0, adv.w - 12.0), adv.h)
+        p.text_in(&adv_inner, result_fit(adv_text, adv.w - 12.0, 8.5, false), fg, size=8.5, bold=false, align=ui.LEFT)
     draw_result_buttons(s, p, panel, fg, border, surface, hot)
 
 fn smart_draw_result_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
@@ -5727,6 +5746,7 @@ fn tick(s: &mut MainWindow):
             s.smart_pre_psi_centi = mr_bal_bridge_result_psi_before_centi()
             s.smart_pre_refault_pages = -1
             s.smart_pre_zram_compr_kib = -1
+            s.smart_pre_snapshot_phase = "execution_before"
             s.smart_stop = pstop
             s.smart_verdict = "deep"
             s.smart_batches = mr_bal_bridge_product_batches()
@@ -6805,6 +6825,7 @@ fn main():
         smart_estimate_bytes: -1, smart_batches: 0,
         smart_pre_available: -1, smart_pre_psi_centi: -1,
         smart_pre_refault_pages: -1, smart_pre_zram_compr_kib: -1,
+        smart_pre_snapshot_phase: "unknown",
         smart_requested: -1, smart_accepted: -1, smart_target_delta: -1,
         smart_stop: "", smart_verdict: "",
         smart_settle_ticks: 0, smart_settled30: -1, smart_settled60: -1,
@@ -6838,6 +6859,7 @@ fn main():
         smart_host_swap_in_pages: -1, smart_host_swap_out_pages: -1,
         smart_host_refault_anon_pages: -1, smart_host_refault_file_pages: -1,
         smart_host_observation_source: "", smart_host_observation_window: "",
+        smart_host_counter_window: "", smart_host_counter_samples: -1,
         smart_causal_attribution_possible: 0, smart_zram_device_count: 0,
         smart_zram_devices_json: "[]", smart_zram_devices_text: "",
         auto_product_active: false, auto_product_last_outcome: "", auto_product_last_stop: "",

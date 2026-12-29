@@ -83,6 +83,41 @@ static inline int mr_ra_classify_execution(const struct mr_ra_exec_facts *f)
     return MR_RA_EXEC_ACCEPTED;
 }
 
+/* Stop names that mean the round refused to start or was blocked by a
+ * policy/guard before any request was sent.  No-work stops (no_target,
+ * no_cold_pages, no_anon, no_gain, budget_spent, target_met, none) are not
+ * refusals: they classify as no_request when no batch was executed. */
+static inline int mr_ra_stop_is_refusal(const char *stop)
+{
+    if (stop == NULL) return 0;
+    return strcmp(stop, "busy") == 0 ||
+           strcmp(stop, "not_delegated") == 0 ||
+           strcmp(stop, "wrong_owner") == 0 ||
+           strcmp(stop, "refused") == 0 ||
+           strcmp(stop, "pressure_baseline") == 0 ||
+           strcmp(stop, "zram_unhealthy") == 0 ||
+           strcmp(stop, "zram_full") == 0 ||
+           strcmp(stop, "zram_ratio_low") == 0 ||
+           strcmp(stop, "zram_unreadable") == 0 ||
+           strcmp(stop, "zram_no_limit") == 0 ||
+           strcmp(stop, "psi_high") == 0 ||
+           strcmp(stop, "swapping") == 0 ||
+           strcmp(stop, "backend_unknown") == 0 ||
+           strcmp(stop, "disk_swap_active") == 0 ||
+           strcmp(stop, "bad_swappiness") == 0 ||
+           strcmp(stop, "no_scope") == 0;
+}
+
+static inline int mr_ra_stop_is_error(const char *stop)
+{
+    if (stop == NULL) return 0;
+    return strcmp(stop, "error") == 0 ||
+           strcmp(stop, "scope_open_failed") == 0 ||
+           strcmp(stop, "write_error") == 0 ||
+           strcmp(stop, "short_write") == 0 ||
+           strcmp(stop, "identity_changed") == 0;
+}
+
 /* A delta is known only when both endpoints are known.  Unknown stays -1,
  * but a real -1-byte delta is valid and must not be confused with unknown:
  * callers that format a delta carry the explicit valid flag. */
@@ -119,6 +154,15 @@ static inline int mr_ra_counter_delta(int64_t before, int64_t after, int64_t *de
     if (before < 0 || after < 0 || after < before) return 0;
     if (delta != NULL) *delta = after - before;
     return 1;
+}
+
+static inline void mr_ra_counter_delta_pair(int64_t before, int64_t after,
+                                            int64_t *value, int *valid)
+{
+    int64_t d = -1;
+    int ok = mr_ra_counter_delta(before, after, &d);
+    if (value != NULL) *value = d;
+    if (valid != NULL) *valid = ok;
 }
 
 /* Accumulate per-interval host counter deltas.  One unknown interval makes
@@ -313,12 +357,14 @@ static inline int mr_ra_zram_device_delta(const struct mr_zram_dev *before,
         d = mr_ra_delta_pair(src_before->compr, src_after->compr);
         out->compr_delta = d.value;
         out->compr_delta_valid = d.valid;
-        d = mr_ra_delta_pair(src_before->failed_reads, src_after->failed_reads);
-        out->failed_reads_delta = d.value;
-        out->failed_reads_delta_valid = d.valid;
-        d = mr_ra_delta_pair(src_before->failed_writes, src_after->failed_writes);
-        out->failed_writes_delta = d.value;
-        out->failed_writes_delta_valid = d.valid;
+        mr_ra_counter_delta_pair(src_before->failed_reads,
+                                 src_after->failed_reads,
+                                 &out->failed_reads_delta,
+                                 &out->failed_reads_delta_valid);
+        mr_ra_counter_delta_pair(src_before->failed_writes,
+                                 src_after->failed_writes,
+                                 &out->failed_writes_delta,
+                                 &out->failed_writes_delta_valid);
         d = mr_ra_delta_pair(src_before->swap_used_kb, src_after->swap_used_kb);
         out->swap_used_delta_kb = d.value;
         out->swap_used_delta_valid = d.valid;
@@ -559,6 +605,62 @@ static inline void mr_ra_zram_devices_text_emit(const struct mr_ra_zram_dev_obs 
         else
             mr_ra_writer_append(w, " new_failed_writes unknown");
     }
+}
+
+static inline void mr_ra_zram_devices_text_compact_emit(
+    const struct mr_ra_zram_dev_obs *devs, int count, int max_devices,
+    struct mr_ra_writer *w)
+{
+    if (devs == NULL || count <= 0) {
+        mr_ra_writer_append(w, "none");
+        return;
+    }
+    int limit = count;
+    if (max_devices > 0 && limit > max_devices) limit = max_devices;
+    for (int i = 0; i < limit; i++) {
+        const struct mr_ra_zram_dev_obs *d = &devs[i];
+        if (i > 0) mr_ra_writer_append(w, "; ");
+        if (!d->readable) {
+            mr_ra_writer_appendf(w, "%s unreadable", d->name);
+            continue;
+        }
+        char delta[32];
+        mr_ra_delta_text_valid(d->used_delta, d->used_delta_valid,
+                               delta, sizeof delta);
+        const char *operational = d->healthy ? "healthy" : "unhealthy";
+        mr_ra_writer_appendf(w, "%s %s operational %s degraded %s",
+                             d->name, delta, operational,
+                             d->degraded ? "yes" : "no");
+        if (d->failed_writes_before >= 0)
+            mr_ra_writer_appendf(w, " failed_writes %" PRId64,
+                                 d->failed_writes_before);
+        else if (d->failed_writes_after >= 0)
+            mr_ra_writer_appendf(w, " failed_writes %" PRId64,
+                                 d->failed_writes_after);
+        else
+            mr_ra_writer_append(w, " failed_writes unknown");
+        if (d->failed_writes_delta_valid)
+            mr_ra_writer_appendf(w, " new_failed_writes %" PRId64,
+                                 d->failed_writes_delta);
+        else
+            mr_ra_writer_append(w, " new_failed_writes unknown");
+    }
+}
+
+static inline int mr_ra_zram_devices_text_compact(
+    const struct mr_ra_zram_dev_obs *devs, int count, int max_devices,
+    char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) return -1;
+    buf[0] = '\0';
+    struct mr_ra_writer w;
+    mr_ra_writer_init(&w, buf, cap);
+    mr_ra_zram_devices_text_compact_emit(devs, count, max_devices, &w);
+    if (w.overflow || w.len + 1 > cap) {
+        buf[0] = '\0';
+        return -1;
+    }
+    return 0;
 }
 
 static inline int mr_ra_zram_devices_text(const struct mr_ra_zram_dev_obs *devs,

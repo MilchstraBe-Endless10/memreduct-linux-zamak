@@ -104,7 +104,9 @@ class TestSmartCleanUiZamCore(unittest.TestCase):
         # telemetry writer — requested is NEVER named "released".
         for key in [
             "pre_available_bytes", "pre_psi_centi", "pre_refault_pages",
-            "pre_zram_compr_kib", "requested_bytes", "accepted_bytes",
+            "pre_zram_compr_kib", "pre_snapshot_phase",
+            "host_counter_window", "host_counter_samples",
+            "requested_bytes", "accepted_bytes",
             "target_delta_bytes", "batches", "stop_name", "verdict_name",
             "settled_30s_bytes", "settled_60s_bytes", "refault_delta_pages",
             "zram_cost_delta_kib", "psi_after_centi", "done_30", "done_60",
@@ -475,6 +477,8 @@ class TestR19ResultAttributionUi(unittest.TestCase):
             "host_refault_file_pages", "host_settled_30s_delta",
             "host_settled_60s_delta", "host_settled_300s_delta",
             "host_observation_source", "host_observation_window",
+            "host_counter_window", "host_counter_samples",
+            "pre_snapshot_phase",
             "causal_attribution_possible", "zram_device_count",
             "zram_devices",
         ):
@@ -483,6 +487,9 @@ class TestR19ResultAttributionUi(unittest.TestCase):
         self.assertIn('\\"schema\\":2', writer)
         self.assertIn('\\"format\\":\\"memreduct-gui-smart-clean\\"', writer)
         self.assertIn('\\"deprecated_fields\\"', writer)
+        self.assertIn('\\"pre_snapshot_phase\\"', writer)
+        self.assertIn('\\"host_counter_window\\"', writer)
+        self.assertIn('\\"host_counter_samples\\"', writer)
         self.assertIn('\\"anon_net_estimate_bytes\\":-1', writer)
         self.assertIn('\\"total_net_estimate_bytes\\":-1', writer)
         self.assertNotIn('\\"outcome_name\\":', writer)
@@ -514,10 +521,12 @@ class TestR19ResultAttributionUi(unittest.TestCase):
     def test_main_result_card_keeps_r18_layout_and_removes_net_estimate(self):
         summary = self.main.split("fn draw_result_summary(")[1].split("fn draw_detail_block(")[0]
         for phrase in (
-            "Host used before cleanup", "Target memory usage",
+            "Host estimated used before cleanup", "Target memory usage",
             "Target gap reduction (observed)", "Still short of target",
             "Scope file pages change", "Scope anon pages change",
             "Batches executed", "Stop reason:",
+            "清理范围文件页变化", "清理范围匿名页变化",
+            "清理前整机估算已用内存",
         ):
             self.assertIn(phrase, summary)
         for banned in ("net estimate", "净收益", "净释放", "File pages reduced",
@@ -542,9 +551,22 @@ class TestR19ResultAttributionUi(unittest.TestCase):
         self.assertIn("smart_zram_devices_text", details)
         self.assertIn("ZRAM per-device: ", details)
         self.assertIn("draw_detail_block_lines", details)
+        self.assertIn("more devices (see JSON/CLI)", details)
+        self.assertIn("其余", details)
         self.assertIn("result_observation(s.smart_done30, s.smart_settled30, s.zh)", details)
         self.assertIn("result_observation(s.smart_done60, s.smart_settled60, s.zh)", details)
         self.assertIn("result_observation(s.smart_done300, s.smart_settled300, s.zh)", details)
+
+    def test_result_and_xproc_buttons_use_text_in_centering(self):
+        result_button = self.main.split("fn result_button(")[1].split("fn result_status_phrase(")[0]
+        self.assertIn("p.text_in(rect, text, fg, size=8.5, bold=false, align=ui.CENTER)", result_button)
+        self.assertNotIn("rect.h - 13.0", result_button)
+        xproc_button = self.main.split("fn xproc_button(")[1].split("fn draw_xproc(")[0]
+        self.assertIn("p.text_in(&inner, text, fg, size=8.0, bold=false, align=ui.LEFT)", xproc_button)
+        self.assertIn("p.text_in(&inner, text, disabled, size=8.0, bold=false, align=ui.LEFT)", xproc_button)
+        self.assertNotIn("rect.h - 13.0", xproc_button)
+        step_button = self.main.split("fn draw_smart_step_button(")[1].split("fn smart_confirm_panel_rect(")[0]
+        self.assertIn("p.text_in(rect, text, fg, size=8.0, bold=false, align=ui.CENTER)", step_button)
 
     def test_main_wires_r19_bridge_getters_and_fields(self):
         for getter in (
@@ -558,6 +580,8 @@ class TestR19ResultAttributionUi(unittest.TestCase):
             "mr_bal_bridge_product_host_mem_free_delta()",
             "mr_bal_bridge_product_host_psi_before_centi()",
             "mr_bal_bridge_product_host_swap_in_pages()",
+            "mr_bal_bridge_product_host_counter_window()",
+            "mr_bal_bridge_product_host_counter_samples()",
             "mr_bal_bridge_product_host_swap_out_pages()",
             "mr_bal_bridge_product_causal_attribution_possible()",
             "mr_bal_bridge_product_zram_device_count()",

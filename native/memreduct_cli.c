@@ -293,7 +293,7 @@ static void mkdir_parents(const char *path)
     (void)mkdir(tmp, 0700);
 }
 
-static void write_report(const struct mr_pc_result *r, const struct mr_pc_config *cfg,
+static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_config *cfg,
                          const char *mode_name)
 {
     const char *dir = state_dir();
@@ -350,6 +350,8 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     fprintf(f, "  \"host_settled_300s_delta\": %" PRId64 ",\n", r->settled_300s_delta);
     fprintf(f, "  \"host_observation_source\": \"%s\",\n", r->host_observation_source);
     fprintf(f, "  \"host_observation_window\": \"%s\",\n", r->host_observation_window);
+    fprintf(f, "  \"host_counter_window\": \"%s\",\n", r->host_counter_window);
+    fprintf(f, "  \"host_counter_samples\": %d,\n", r->host_counter_samples);
     fprintf(f, "  \"causal_attribution_possible\": %d,\n", r->causal_attribution_possible);
     fprintf(f, "  \"zram_device_count\": %d,\n", r->zram_device_count);
     {
@@ -447,7 +449,7 @@ static void write_report(const struct mr_pc_result *r, const struct mr_pc_config
     (void)fclose(f);
 }
 
-static void print_result(const struct mr_pc_result *r, int json)
+static void print_result(const struct mr_pc_result_v2 *r, int json)
 {
     if (json) {
         char zdev[32768];
@@ -571,6 +573,8 @@ static void print_result(const struct mr_pc_result *r, int json)
                ",\"host_settled_300s_delta\":%" PRId64
                ",\"host_observation_source\":\"%s\""
                ",\"host_observation_window\":\"%s\""
+               ",\"host_counter_window\":\"%s\""
+               ",\"host_counter_samples\":%d"
                ",\"causal_attribution_possible\":%d"
                ",\"zram_device_count\":%d,\"zram_devices\":%s}\n",
                r->host_observation_valid, r->mem_available_before,
@@ -584,6 +588,7 @@ static void print_result(const struct mr_pc_result *r, int json)
                r->settled_30s_delta, r->settled_60s_delta,
                r->settled_300s_delta,
                r->host_observation_source, r->host_observation_window,
+               r->host_counter_window, r->host_counter_samples,
                r->causal_attribution_possible, r->zram_device_count, zdev);
         return;
     }
@@ -775,10 +780,10 @@ int main(int argc, char **argv)
         cfg.max_request_bytes = max_request;
         cfg.max_batches = max_batches;
         cfg.allow_anon = no_anon ? 0 : -1;
-        struct mr_pc_result res;
+        struct mr_pc_result_v2 res;
         int rc = scope_count > 0
-            ? mr_pc_run_enrolled(&cfg, scopes, scope_count, &res)
-            : mr_pc_run(&cfg, &res);
+            ? mr_pc_run_enrolled_v2(&cfg, scopes, scope_count, &res)
+            : mr_pc_run_v2(&cfg, &res);
         const char *mode_name = mode == MR_PC_QUICK ? "quick" :
                                 (mode == MR_PC_DEEP ? "deep" : "smart");
         if (rc == 0) write_report(&res, &cfg, mode_name);

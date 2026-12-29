@@ -160,6 +160,8 @@ int64_t mr_bal_bridge_product_host_refault_anon_pages(void);
 int64_t mr_bal_bridge_product_host_refault_file_pages(void);
 const char *mr_bal_bridge_product_host_observation_source(void);
 const char *mr_bal_bridge_product_host_observation_window(void);
+const char *mr_bal_bridge_product_host_counter_window(void);
+int64_t mr_bal_bridge_product_host_counter_samples(void);
 int64_t mr_bal_bridge_product_causal_attribution_possible(void);
 int64_t mr_bal_bridge_product_zram_device_count(void);
 const char *mr_bal_bridge_product_zram_devices_json(void);

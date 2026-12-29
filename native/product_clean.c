@@ -114,7 +114,7 @@ struct pc_state {
     int finished;
     int cancelled;
     struct mr_pc_config cfg;
-    struct mr_pc_result res;
+    struct mr_pc_result_v2 res;
     struct pc_scope scopes[PC_MAX_SCOPES];
     int scope_count;
     int enrollment_required;
@@ -179,10 +179,11 @@ struct pc_state {
     int64_t last_action_scope_psi_after;
     int64_t last_action_scope_psi_peak;
     struct mr_zram_pool zram_before;
-    struct mr_ra_counter_accum host_swap_in;
-    struct mr_ra_counter_accum host_swap_out;
-    struct mr_ra_counter_accum host_refault_anon;
-    struct mr_ra_counter_accum host_refault_file;
+    int64_t host_swap_in_before;
+    int64_t host_swap_out_before;
+    int64_t host_refault_anon_before;
+    int64_t host_refault_file_before;
+    int host_counter_begin_valid;
 };
 
 static struct pc_state pc;
@@ -915,14 +916,6 @@ static void pc_update_peaks(const struct pc_machine *m)
         pc.psi_peak = m->psi_some_centi;
 }
 
-static void pc_init_host_accumulators(void)
-{
-    mr_ra_counter_accum_init(&pc.host_swap_in);
-    mr_ra_counter_accum_init(&pc.host_swap_out);
-    mr_ra_counter_accum_init(&pc.host_refault_anon);
-    mr_ra_counter_accum_init(&pc.host_refault_file);
-}
-
 static void pc_update_swap_rate(const struct pc_machine *m)
 {
     if (m->pswpin < 0 || m->pswpout < 0) return;
@@ -1495,10 +1488,6 @@ static int pc_execute_action(const struct mr_pc_action *a)
         pc.res.psi_after_centi = psi_after;
     if (psi_peak >= 0 && psi_peak > pc.res.psi_peak_centi)
         pc.res.psi_peak_centi = psi_peak;
-    mr_ra_counter_accum_add(&pc.host_swap_in, swap_in_d);
-    mr_ra_counter_accum_add(&pc.host_swap_out, swap_out_d);
-    mr_ra_counter_accum_add(&pc.host_refault_anon, refault_anon_d);
-    mr_ra_counter_accum_add(&pc.host_refault_file, refault_file_d);
     pc.last_action_kind = a->kind;
     pc.last_action_scope = a->scope_index;
     pc.last_action_requested = requested;
@@ -1753,7 +1742,7 @@ static const char *pc_legacy_outcome_name_for(int outcome)
     }
 }
 
-static int pc_finish(struct mr_pc_result *out)
+static int pc_finish_v2(struct mr_pc_result_v2 *out)
 {
     struct pc_machine m;
     int have_after = pc_read_machine(&m) == 0;
@@ -1860,10 +1849,28 @@ static int pc_finish(struct mr_pc_result *out)
         pc.res.mem_available_delta = -1;
         pc.res.mem_available_peak_delta = -1;
     }
-    pc.res.swap_in_pages = mr_ra_counter_accum_result(&pc.host_swap_in);
-    pc.res.swap_out_pages = mr_ra_counter_accum_result(&pc.host_swap_out);
-    pc.res.refault_anon_pages = mr_ra_counter_accum_result(&pc.host_refault_anon);
-    pc.res.refault_file_pages = mr_ra_counter_accum_result(&pc.host_refault_file);
+    {
+        int64_t host_delta = -1;
+        pc.res.swap_in_pages =
+            have_after && mr_ra_counter_delta(pc.host_swap_in_before,
+                                              m.pswpin, &host_delta)
+                ? host_delta : -1;
+        pc.res.swap_out_pages =
+            have_after && mr_ra_counter_delta(pc.host_swap_out_before,
+                                              m.pswpout, &host_delta)
+                ? host_delta : -1;
+        pc.res.refault_anon_pages =
+            have_after && mr_ra_counter_delta(pc.host_refault_anon_before,
+                                              m.refault_anon, &host_delta)
+                ? host_delta : -1;
+        pc.res.refault_file_pages =
+            have_after && mr_ra_counter_delta(pc.host_refault_file_before,
+                                              m.refault_file, &host_delta)
+                ? host_delta : -1;
+        int after_vmstat = have_after &&
+            (m.valid_mask & MR_PC_TELEMETRY_VMSTAT) ? 1 : 0;
+        pc.res.host_counter_samples = pc.host_counter_begin_valid + after_vmstat;
+    }
     pc.res.duration_ms = pc_now_ms() - pc.start_ms;
     if (pc.res.stop[0] == '\0') {
         if (pc.res.batches == 0) pc_set_stop("no_target");
@@ -1871,8 +1878,7 @@ static int pc_finish(struct mr_pc_result *out)
     }
     if (pc.res.target_gap_after < 0) pc.res.target_gap_after = pc.res.target_gap_before;
     pc.res.target_gap_bytes = (uint64_t)(pc.res.target_gap_after > 0 ? pc.res.target_gap_after : 0);
-    int stop_error = strcmp(pc.res.stop, "error") == 0 ||
-                     strcmp(pc.res.stop, "scope_open_failed") == 0;
+    int stop_error = mr_ra_stop_is_error(pc.res.stop);
     int stop_early = strcmp(pc.res.stop, "pressure_worse") == 0 ||
                      strcmp(pc.res.stop, "pressure_baseline") == 0 ||
                      strcmp(pc.res.stop, "refault") == 0 ||
@@ -1890,7 +1896,8 @@ static int pc_finish(struct mr_pc_result *out)
     facts.error = stop_error;
     facts.telemetry_missing = strcmp(pc.res.stop, "telemetry_missing") == 0;
     facts.refused = pc.res.batches == 0 && !facts.cancelled && !facts.error &&
-                    !facts.telemetry_missing && !pc.res.target_met;
+                    !facts.telemetry_missing &&
+                    mr_ra_stop_is_refusal(pc.res.stop);
     facts.requested_bytes = pc.res.requested_bytes;
     facts.accepted_bytes = pc.res.accepted_bytes;
     facts.batches = pc.res.batches;
@@ -1953,7 +1960,7 @@ void mr_pc_config_default(struct mr_pc_config *cfg)
     cfg->reserve_percent = 0;
 }
 
-static void pc_result_init_unknown(struct mr_pc_result *r)
+static void pc_result_init_unknown(struct mr_pc_result_v2 *r)
 {
     memset(r, 0, sizeof *r);
     r->mem_total_before = r->mem_available_before = r->mem_free_before = -1;
@@ -2003,6 +2010,9 @@ static void pc_result_init_unknown(struct mr_pc_result *r)
             "proc meminfo/vmstat/pressure/swaps+zram");
     pc_copy(r->host_observation_window, sizeof r->host_observation_window,
             "before/after;+30/60/300s");
+    pc_copy(r->host_counter_window, sizeof r->host_counter_window,
+            "round_before_after");
+    r->host_counter_samples = 0;
     r->causal_attribution_possible = mr_ra_causal_attribution_possible();
     r->zram_device_count = 0;
     memset(r->zram_devices, 0, sizeof r->zram_devices);
@@ -2014,7 +2024,6 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
         if (!pc.active || pc.finished) {
             memset(&pc, 0, sizeof pc);
             pc_result_init_unknown(&pc.res);
-            pc_init_host_accumulators();
             pc.res.status = MR_PC_REFUSED;
             pc.res.outcome = MR_PC_OUTCOME_REFUSED;
             pc_copy(pc.res.outcome_name, sizeof pc.res.outcome_name, "refused");
@@ -2028,7 +2037,6 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
     }
     memset(&pc, 0, sizeof pc);
     pc_result_init_unknown(&pc.res);
-    pc_init_host_accumulators();
     mr_pc_config_default(&pc.cfg);
     if (cfg != NULL) pc.cfg = *cfg;
     if (pc.cfg.mode < MR_PC_QUICK || pc.cfg.mode > MR_PC_DEEP)
@@ -2078,6 +2086,12 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
     }
     pc.zram_before = m.zram;
     pc.res.telemetry_valid = m.valid_mask;
+    pc.host_swap_in_before = m.pswpin;
+    pc.host_swap_out_before = m.pswpout;
+    pc.host_refault_anon_before = m.refault_anon;
+    pc.host_refault_file_before = m.refault_file;
+    pc.host_counter_begin_valid =
+        (m.valid_mask & MR_PC_TELEMETRY_VMSTAT) ? 1 : 0;
     pc.psi_before = m.psi_some_centi;
     pc.psi_peak = m.psi_some_centi;
     pc.mem_available_before = m.mem_available;
@@ -2241,14 +2255,22 @@ int mr_pc_should_continue(void)
     return pc_should_continue();
 }
 
-int mr_pc_finish(struct mr_pc_result *out)
+int mr_pc_finish_v2(struct mr_pc_result_v2 *out)
 {
     if (!pc.active) return -1;
     if (pc.finished) {
         if (out != NULL) *out = pc.res;
         return 0;
     }
-    return pc_finish(out);
+    return pc_finish_v2(out);
+}
+
+int mr_pc_finish(struct mr_pc_result *out)
+{
+    struct mr_pc_result_v2 tmp;
+    int rc = mr_pc_finish_v2(&tmp);
+    if (rc == 0 && out != NULL) *out = tmp.legacy;
+    return rc;
 }
 
 void mr_pc_cancel(void) { if (pc.active && !pc.finished) pc.cancelled = 1; }
@@ -2256,12 +2278,19 @@ int mr_pc_busy(void)
 {
     return pc_inproc_busy || (pc.active && !pc.finished);
 }
-const struct mr_pc_result *mr_pc_last(void) { return &pc.res; }
+const struct mr_pc_result *mr_pc_last(void) { return &pc.res.legacy; }
+const struct mr_pc_result_v2 *mr_pc_last_v2(void) { return &pc.res; }
 
 const char *mr_pc_stop_name(const struct mr_pc_result *r)
 {
     if (r == NULL || r->stop[0] == '\0') return "none";
     return r->stop;
+}
+
+const char *mr_pc_stop_name_v2(const struct mr_pc_result_v2 *r)
+{
+    if (r == NULL) return "none";
+    return mr_pc_stop_name(&r->legacy);
 }
 
 const char *mr_pc_outcome_name(const struct mr_pc_result *r)
@@ -2271,7 +2300,13 @@ const char *mr_pc_outcome_name(const struct mr_pc_result *r)
     return pc_legacy_outcome_name_for(r->outcome);
 }
 
-const char *mr_pc_execution_outcome_name(const struct mr_pc_result *r)
+const char *mr_pc_outcome_name_v2(const struct mr_pc_result_v2 *r)
+{
+    if (r == NULL) return "none";
+    return mr_pc_outcome_name(&r->legacy);
+}
+
+const char *mr_pc_execution_outcome_name(const struct mr_pc_result_v2 *r)
 {
     if (r == NULL) return "none";
     if (r->execution_outcome_name[0] != '\0')
@@ -2286,9 +2321,9 @@ const char *mr_pc_target_kind_name(int kind)
     return "none";
 }
 
-int mr_pc_run_enrolled(const struct mr_pc_config *cfg,
-                       const char *const *names, int count,
-                       struct mr_pc_result *out)
+int mr_pc_run_enrolled_v2(const struct mr_pc_config *cfg,
+                          const char *const *names, int count,
+                          struct mr_pc_result_v2 *out)
 {
     if (mr_pc_begin_enrolled(cfg, names, count) != 0) {
         if (out != NULL) *out = pc.res;
@@ -2300,10 +2335,20 @@ int mr_pc_run_enrolled(const struct mr_pc_config *cfg,
         if (mr_pc_next_action(&a) != 1) break;
         if (!mr_pc_execute_action(&a)) break;
     }
-    return mr_pc_finish(out);
+    return mr_pc_finish_v2(out);
 }
 
-int mr_pc_run(const struct mr_pc_config *cfg, struct mr_pc_result *out)
+int mr_pc_run_enrolled(const struct mr_pc_config *cfg,
+                       const char *const *names, int count,
+                       struct mr_pc_result *out)
+{
+    struct mr_pc_result_v2 tmp;
+    int rc = mr_pc_run_enrolled_v2(cfg, names, count, &tmp);
+    if (out != NULL) *out = tmp.legacy;
+    return rc;
+}
+
+int mr_pc_run_v2(const struct mr_pc_config *cfg, struct mr_pc_result_v2 *out)
 {
     if (mr_pc_begin(cfg) != 0) {
         if (out != NULL) *out = pc.res;
@@ -2315,5 +2360,13 @@ int mr_pc_run(const struct mr_pc_config *cfg, struct mr_pc_result *out)
         if (mr_pc_next_action(&a) != 1) break;
         if (!mr_pc_execute_action(&a)) break;
     }
-    return mr_pc_finish(out);
+    return mr_pc_finish_v2(out);
+}
+
+int mr_pc_run(const struct mr_pc_config *cfg, struct mr_pc_result *out)
+{
+    struct mr_pc_result_v2 tmp;
+    int rc = mr_pc_run_v2(cfg, &tmp);
+    if (out != NULL) *out = tmp.legacy;
+    return rc;
 }

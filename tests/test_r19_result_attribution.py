@@ -147,6 +147,44 @@ int main(void)
            (long long)obs.used_delta, obs.readable,
            (long long)obs.used_before, (long long)obs.used_after);
 
+    struct mr_zram_dev fbefore = make_dev("zram1", 600LL * 1024 * 1024,
+                                          900LL * 1024 * 1024,
+                                          400LL * 1024 * 1024, 138824);
+    struct mr_zram_dev fafter = fbefore;
+    fafter.failed_writes = 138825;
+    mr_ra_zram_device_delta(&fbefore, &fafter, &obs);
+    printf("zram_failed_writes_grow=%lld,%d\n",
+           (long long)obs.failed_writes_delta, obs.failed_writes_delta_valid);
+    fafter.failed_writes = 138824;
+    mr_ra_zram_device_delta(&fbefore, &fafter, &obs);
+    printf("zram_failed_writes_same=%lld,%d\n",
+           (long long)obs.failed_writes_delta, obs.failed_writes_delta_valid);
+    fafter.failed_writes = 0;
+    fbefore.failed_reads = 77;
+    fafter.failed_reads = 0;
+    mr_ra_zram_device_delta(&fbefore, &fafter, &obs);
+    printf("zram_failed_writes_reset=%lld,%d\n",
+           (long long)obs.failed_writes_delta, obs.failed_writes_delta_valid);
+    mr_ra_zram_devices_text(&obs, 1, text, sizeof text);
+    printf("zram_failed_writes_reset_text=%s\n", text);
+    char fjson[4096];
+    mr_ra_zram_devices_json(&obs, 1, fjson, sizeof fjson);
+    printf("zram_failed_writes_reset_json=%s\n", fjson);
+    fbefore.failed_reads = 77;
+    fafter.failed_reads = 78;
+    mr_ra_zram_device_delta(&fbefore, &fafter, &obs);
+    printf("zram_failed_reads_grow=%lld,%d\n",
+           (long long)obs.failed_reads_delta, obs.failed_reads_delta_valid);
+    fafter.failed_reads = 0;
+    mr_ra_zram_device_delta(&fbefore, &fafter, &obs);
+    printf("zram_failed_reads_reset=%lld,%d\n",
+           (long long)obs.failed_reads_delta, obs.failed_reads_delta_valid);
+    fafter.readable = 0;
+    mr_ra_zram_device_delta(&fbefore, &fafter, &obs);
+    printf("zram_failed_unreadable=%lld,%d,%lld,%d\n",
+           (long long)obs.failed_reads_delta, obs.failed_reads_delta_valid,
+           (long long)obs.failed_writes_delta, obs.failed_writes_delta_valid);
+
     struct mr_ra_zram_dev_obs multi[2];
     mr_ra_zram_dev_obs_init(&multi[0]);
     mr_ra_zram_dev_obs_init(&multi[1]);
@@ -190,6 +228,11 @@ int main(void)
     printf("many_rc=%d\n", many_rc);
     printf("many_len=%zu\n", strlen(json));
     printf("many_json=%s\n", json);
+    char compact[4096];
+    int compact_rc = mr_ra_zram_devices_text_compact(many, 16, 3,
+                                                     compact, sizeof compact);
+    printf("compact_rc=%d\n", compact_rc);
+    printf("compact_text=%s\n", compact);
 
     int64_t delta = -1;
     int known = mr_ra_delta_known(100, 40, &delta);
@@ -328,11 +371,22 @@ int main(void)
     int small_rc = mr_ra_zram_devices_json(worst, 16, small, sizeof small);
     printf("small_rc=%d\n", small_rc);
     printf("small_empty=%d\n", small[0] == '\0');
+
+    printf("stop_refusal_busy=%d\n", mr_ra_stop_is_refusal("busy"));
+    printf("stop_refusal_not_delegated=%d\n", mr_ra_stop_is_refusal("not_delegated"));
+    printf("stop_refusal_wrong_owner=%d\n", mr_ra_stop_is_refusal("wrong_owner"));
+    printf("stop_refusal_no_target=%d\n", mr_ra_stop_is_refusal("no_target"));
+    printf("stop_refusal_budget_spent=%d\n", mr_ra_stop_is_refusal("budget_spent"));
+    printf("stop_refusal_target_met=%d\n", mr_ra_stop_is_refusal("target_met"));
+    printf("stop_error_write=%d\n", mr_ra_stop_is_error("write_error"));
+    printf("stop_error_short=%d\n", mr_ra_stop_is_error("short_write"));
+    printf("stop_error_identity=%d\n", mr_ra_stop_is_error("identity_changed"));
+    printf("stop_error_no_target=%d\n", mr_ra_stop_is_error("no_target"));
     return 0;
 }
 '''
 
-LEGACY_HARNESS = r'''
+LEGACY_HARNESS = r"""
 #include <stdio.h>
 #include <string.h>
 #include "product_clean.h"
@@ -344,21 +398,124 @@ int main(void)
            MR_PC_OUTCOME_PARTIAL_GAIN, MR_PC_OUTCOME_NO_MEASURED_GAIN,
            MR_PC_OUTCOME_REFUSED, MR_PC_OUTCOME_CANCELLED,
            MR_PC_OUTCOME_ERROR, MR_PC_OUTCOME_TELEMETRY_MISSING);
-    struct mr_pc_result r;
+    struct mr_pc_result oldr;
+    memset(&oldr, 0, sizeof oldr);
+    oldr.outcome = MR_PC_OUTCOME_PARTIAL_GAIN;
+    mr_ra_copy_str(oldr.outcome_name, sizeof oldr.outcome_name, "partial_gain");
+    printf("legacy_name=%s\n", mr_pc_outcome_name(&oldr));
+    oldr.outcome = MR_PC_OUTCOME_TELEMETRY_MISSING;
+    oldr.outcome_name[0] = '\0';
+    printf("legacy_fallback=%s\n", mr_pc_outcome_name(&oldr));
+
+    struct mr_pc_result_v2 r;
     memset(&r, 0, sizeof r);
     r.outcome = MR_PC_OUTCOME_PARTIAL_GAIN;
     mr_ra_copy_str(r.outcome_name, sizeof r.outcome_name, "partial_gain");
     r.execution_outcome = MR_RA_EXEC_ACCEPTED;
     mr_ra_copy_str(r.execution_outcome_name, sizeof r.execution_outcome_name,
                    "accepted");
-    printf("legacy_name=%s\n", mr_pc_outcome_name(&r));
     printf("execution_name=%s\n", mr_pc_execution_outcome_name(&r));
-    r.outcome = MR_PC_OUTCOME_TELEMETRY_MISSING;
-    r.outcome_name[0] = '\0';
-    printf("legacy_fallback=%s\n", mr_pc_outcome_name(&r));
+    printf("v2_legacy_name=%s\n", mr_pc_outcome_name_v2(&r));
+
+    struct mr_pc_config cfg;
+    mr_pc_config_default(&cfg);
+    cfg.mode = MR_PC_QUICK;
+    cfg.max_request_bytes = 1;
+    struct mr_pc_result_v2 run;
+    memset(&run, 0, sizeof run);
+    int rc = mr_pc_run_v2(&cfg, &run);
+    printf("v2_no_request=%d,%d,%s,%s,%s,%d\n", rc,
+           run.execution_outcome, run.execution_outcome_name, run.stop,
+           run.host_counter_window, run.host_counter_samples);
+
+    struct mr_pc_config cfg2;
+    mr_pc_config_default(&cfg2);
+    cfg2.mode = MR_PC_QUICK;
+    cfg2.target_kind = MR_PC_TARGET_USED;
+    cfg2.target_bytes = 1ull << 62;
+    struct mr_pc_result_v2 run2;
+    memset(&run2, 0, sizeof run2);
+    int rc2 = mr_pc_run_v2(&cfg2, &run2);
+    printf("v2_target_met=%d,%d,%s,%s\n", rc2,
+           run2.execution_outcome, run2.execution_outcome_name, run2.stop);
     return 0;
 }
-'''
+"""
+
+ABI_HARNESS = r"""
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include "r18_product_clean.h"
+
+int main(void)
+{
+    struct mr_pc_config cfg;
+    mr_pc_config_default(&cfg);
+    cfg.mode = MR_PC_QUICK;
+    cfg.max_request_bytes = 1;
+
+    struct {
+        unsigned char before[64];
+        struct mr_pc_result r;
+        unsigned char after[64];
+    } guard;
+    memset(&guard, 0xA5, sizeof guard);
+    int rc = mr_pc_run(&cfg, &guard.r);
+    int before_ok = 1, after_ok = 1;
+    for (size_t i = 0; i < sizeof guard.before; i++)
+        if (guard.before[i] != 0xA5) before_ok = 0;
+    for (size_t i = 0; i < sizeof guard.after; i++)
+        if (guard.after[i] != 0xA5) after_ok = 0;
+    printf("abi_run_rc=%d\n", rc);
+    printf("abi_run_canary=%d,%d\n", before_ok, after_ok);
+    printf("abi_old_size=%zu\n", sizeof(struct mr_pc_result));
+    printf("abi_old_offsets=%zu,%zu,%zu\n",
+           offsetof(struct mr_pc_result, outcome),
+           offsetof(struct mr_pc_result, outcome_name),
+           offsetof(struct mr_pc_result, batches_rejected));
+    printf("abi_old_status=%d\n", guard.r.status);
+    printf("abi_old_outcome=%d\n", guard.r.outcome);
+    printf("abi_old_outcome_name=%s\n", mr_pc_outcome_name(&guard.r));
+    printf("abi_old_stop=%s\n", mr_pc_stop_name(&guard.r));
+
+    struct {
+        unsigned char before[64];
+        struct mr_pc_result r;
+        unsigned char after[64];
+    } guard2;
+    memset(&guard2, 0x5A, sizeof guard2);
+    int brc = mr_pc_begin(&cfg);
+    int frc = mr_pc_finish(&guard2.r);
+    int before2 = 1, after2 = 1;
+    for (size_t i = 0; i < sizeof guard2.before; i++)
+        if (guard2.before[i] != 0x5A) before2 = 0;
+    for (size_t i = 0; i < sizeof guard2.after; i++)
+        if (guard2.after[i] != 0x5A) after2 = 0;
+    printf("abi_finish=%d,%d,%d,%d\n", brc, frc, before2, after2);
+    const struct mr_pc_result *last = mr_pc_last();
+    printf("abi_last=%d,%s\n", last != NULL,
+           last != NULL ? mr_pc_stop_name(last) : "none");
+    return 0;
+}
+"""
+
+NEW_SIZE_HARNESS = r"""
+#include <stddef.h>
+#include <stdio.h>
+#include "product_clean.h"
+
+int main(void)
+{
+    printf("new_old_size=%zu\n", sizeof(struct mr_pc_result));
+    printf("new_v2_size=%zu\n", sizeof(struct mr_pc_result_v2));
+    printf("new_old_offsets=%zu,%zu,%zu\n",
+           offsetof(struct mr_pc_result, outcome),
+           offsetof(struct mr_pc_result, outcome_name),
+           offsetof(struct mr_pc_result, batches_rejected));
+    return 0;
+}
+"""
 
 
 class R19ResultAttributionTest(unittest.TestCase):
@@ -402,6 +559,44 @@ class R19ResultAttributionTest(unittest.TestCase):
                 key, value = line.split("=", 1)
                 cls.values[key] = value
 
+        abi_src = root / "r19_abi_harness.c"
+        abi_src.write_text(ABI_HARNESS)
+        abi_bin = root / "r19_abi_harness"
+        subprocess.run(
+            ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+             "-pedantic", "-I", str(ROOT / "tests" / "fixtures"),
+             str(abi_src),
+             str(NATIVE / "product_clean.c"),
+             str(NATIVE / "balance_exec.c"),
+             str(NATIVE / "anon_reclaim.c"),
+             str(NATIVE / "balance_reclaim.c"),
+             str(NATIVE / "balance_policy.c"),
+             "-o", str(abi_bin)],
+            check=True, capture_output=True, text=True,
+        )
+        abi_out = subprocess.run([str(abi_bin)], check=True,
+                                 capture_output=True, text=True).stdout
+        for line in abi_out.splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                cls.values[key] = value
+
+        size_src = root / "r19_new_size_harness.c"
+        size_src.write_text(NEW_SIZE_HARNESS)
+        size_bin = root / "r19_new_size_harness"
+        subprocess.run(
+            ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+             "-pedantic", "-I", str(NATIVE), str(size_src),
+             "-o", str(size_bin)],
+            check=True, capture_output=True, text=True,
+        )
+        size_out = subprocess.run([str(size_bin)], check=True,
+                                  capture_output=True, text=True).stdout
+        for line in size_out.splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                cls.values[key] = value
+
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
@@ -428,7 +623,7 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertEqual(v["exec_name_no_request"], "no_request")
         self.assertEqual(v["exec_name_none"], "none")
         # The classifier takes execution facts only: no scope/host inputs.
-        classifier = RESULT_H.split("static inline int mr_ra_classify_execution")[1].split("/* A delta is known")[0]
+        classifier = RESULT_H.split("static inline int mr_ra_classify_execution")[1].split("/* Stop names that mean")[0]
         self.assertNotIn("observed_file_bytes", classifier)
         self.assertNotIn("mem_available", classifier)
         self.assertNotIn("swap_cached", classifier)
@@ -441,6 +636,25 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertIn("facts.error = stop_error;", PRODUCT_C)
         self.assertIn('facts.telemetry_missing = strcmp(pc.res.stop, "telemetry_missing") == 0;', PRODUCT_C)
         self.assertIn("facts.refused = pc.res.batches == 0", PRODUCT_C)
+        self.assertIn("mr_ra_stop_is_refusal(pc.res.stop)", PRODUCT_C)
+        self.assertIn("mr_ra_stop_is_error(pc.res.stop)", PRODUCT_C)
+        self.assertEqual(v["stop_refusal_busy"], "1")
+        self.assertEqual(v["stop_refusal_not_delegated"], "1")
+        self.assertEqual(v["stop_refusal_wrong_owner"], "1")
+        self.assertEqual(v["stop_refusal_no_target"], "0")
+        self.assertEqual(v["stop_refusal_budget_spent"], "0")
+        self.assertEqual(v["stop_refusal_target_met"], "0")
+        self.assertEqual(v["stop_error_write"], "1")
+        self.assertEqual(v["stop_error_short"], "1")
+        self.assertEqual(v["stop_error_identity"], "1")
+        self.assertEqual(v["stop_error_no_target"], "0")
+        # Product-layer integration: zero batches with no work is no_request,
+        # not refused.
+        self.assertTrue(v["v2_no_request"].startswith("0,5,no_request,"),
+                        v["v2_no_request"])
+        self.assertTrue(v["v2_target_met"].startswith("0,5,no_request,"),
+                        v["v2_target_met"])
+        self.assertEqual(v["v2_target_met"].split(",")[3], "target_met")
 
     def test_scope_file_drop_with_host_unchanged_is_not_net_gain(self):
         self.assertEqual(self.values["scope_file_drop_host_unchanged"], "1,0,0")
@@ -462,6 +676,24 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertEqual(v["zram_unreadable_after"], "-1,0,629145600,-1")
         self.assertEqual(v["zram_missing_before"], "-1,1,-1,629145600")
 
+    def test_zram_failed_counter_reset_is_unknown(self):
+        v = self.values
+        self.assertEqual(v["zram_failed_writes_grow"], "1,1")
+        self.assertEqual(v["zram_failed_writes_same"], "0,1")
+        self.assertEqual(v["zram_failed_writes_reset"], "-1,0")
+        self.assertEqual(v["zram_failed_reads_grow"], "1,1")
+        self.assertEqual(v["zram_failed_reads_reset"], "-1,0")
+        self.assertEqual(v["zram_failed_unreadable"], "-1,0,-1,0")
+        self.assertIn("new_failed_writes unknown", v["zram_failed_writes_reset_text"])
+        self.assertNotIn("new_failed_writes -", v["zram_failed_writes_reset_text"])
+        parsed = json.loads(v["zram_failed_writes_reset_json"])
+        self.assertEqual(parsed[0]["failed_writes_delta"], -1)
+        self.assertEqual(parsed[0]["failed_writes_delta_valid"], 0)
+        self.assertEqual(parsed[0]["failed_reads_delta"], -1)
+        self.assertEqual(parsed[0]["failed_reads_delta_valid"], 0)
+        self.assertIn("mr_ra_counter_delta_pair(src_before->failed_reads", RESULT_H)
+        self.assertIn("mr_ra_counter_delta_pair(src_before->failed_writes", RESULT_H)
+
     def test_swapcached_drop_without_causal_evidence(self):
         self.assertEqual(self.values["swapcached_drop"], "1,0")
         self.assertEqual(self.values["scope_invalid"], "0,0")
@@ -479,24 +711,33 @@ class R19ResultAttributionTest(unittest.TestCase):
     def test_host_swap_refault_and_cli_unknown_stay_minus_one(self):
         self.assertIn("r->swap_in_pages = r->swap_out_pages = -1;", PRODUCT_C)
         self.assertIn("r->refault_anon_pages = r->refault_file_pages = -1;", PRODUCT_C)
-        self.assertIn("mr_ra_counter_accum_add(&pc.host_swap_in, swap_in_d);", PRODUCT_C)
-        self.assertIn("mr_ra_counter_accum_add(&pc.host_swap_out, swap_out_d);", PRODUCT_C)
-        self.assertIn("mr_ra_counter_accum_add(&pc.host_refault_anon, refault_anon_d);", PRODUCT_C)
-        self.assertIn("mr_ra_counter_accum_add(&pc.host_refault_file, refault_file_d);", PRODUCT_C)
-        self.assertIn("pc.res.swap_in_pages = mr_ra_counter_accum_result(&pc.host_swap_in);", PRODUCT_C)
-        self.assertIn("pc.res.swap_out_pages = mr_ra_counter_accum_result(&pc.host_swap_out);", PRODUCT_C)
-        self.assertIn("pc.res.refault_anon_pages = mr_ra_counter_accum_result(&pc.host_refault_anon);", PRODUCT_C)
-        self.assertIn("pc.res.refault_file_pages = mr_ra_counter_accum_result(&pc.host_refault_file);", PRODUCT_C)
-        self.assertIn("m_before.pswpin >= 0 && m_after.pswpin >= m_before.pswpin", PRODUCT_C)
-        self.assertIn("m_before.pswpout >= 0 && m_after.pswpout >= m_before.pswpout", PRODUCT_C)
-        self.assertIn("m_before.refault_anon >= 0 && m_after.refault_anon >= m_before.refault_anon", PRODUCT_C)
-        self.assertIn("m_before.refault_file >= 0 && m_after.refault_file >= m_before.refault_file", PRODUCT_C)
+        self.assertIn("pc.host_swap_in_before = m.pswpin;", PRODUCT_C)
+        self.assertIn("pc.host_swap_out_before = m.pswpout;", PRODUCT_C)
+        self.assertIn("pc.host_refault_anon_before = m.refault_anon;", PRODUCT_C)
+        self.assertIn("pc.host_refault_file_before = m.refault_file;", PRODUCT_C)
+        self.assertIn("mr_ra_counter_delta(pc.host_swap_in_before", PRODUCT_C)
+        self.assertIn("mr_ra_counter_delta(pc.host_swap_out_before", PRODUCT_C)
+        self.assertIn("mr_ra_counter_delta(pc.host_refault_anon_before", PRODUCT_C)
+        self.assertIn("mr_ra_counter_delta(pc.host_refault_file_before", PRODUCT_C)
+        self.assertIn("pc.res.host_counter_samples = pc.host_counter_begin_valid + after_vmstat;", PRODUCT_C)
+        self.assertIn('"round_before_after"', PRODUCT_C)
         self.assertIn("if (bytes == -1 || bytes == INT64_MIN)", CLI_C)
         v = self.values
         self.assertEqual(v["host_accum_unknown_first"], "-1")
         self.assertEqual(v["host_accum_unknown_middle"], "-1")
         self.assertEqual(v["host_accum_all_valid"], "20")
         self.assertEqual(v["host_accum_no_observation"], "-1")
+        parts = v["v2_no_request"].split(",")
+        self.assertEqual(parts[4], "round_before_after")
+        self.assertGreaterEqual(int(parts[5]), 0)
+        self.assertLessEqual(int(parts[5]), 2)
+        self.assertIn("host_counter_window", CLI_C)
+        self.assertIn("host_counter_samples", CLI_C)
+        self.assertIn("host_counter_window", SMART_ZM)
+        self.assertIn("host_counter_samples", SMART_ZM)
+        self.assertIn("host_counter_window", MAIN_ZM)
+        self.assertIn("host_counter_samples", MAIN_ZM)
+        self.assertNotIn("mr_ra_counter_accum_add(&pc.host_swap_in", PRODUCT_C)
 
     def test_30_60_300_observations_keep_observing_missing_and_negative(self):
         self.assertIn("pub fn observation_text", SMART_ZM)
@@ -532,6 +773,12 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertEqual(len(parsed), 16)
         self.assertEqual(parsed[0]["name"], "zram0")
         self.assertEqual(parsed[15]["name"], "zram15")
+        self.assertEqual(v["compact_rc"], "0")
+        self.assertIn("zram0", v["compact_text"])
+        self.assertIn("zram2", v["compact_text"])
+        self.assertNotIn("zram3", v["compact_text"])
+        self.assertIn("degraded", v["compact_text"])
+        self.assertIn("new_failed_writes", v["compact_text"])
 
     def test_zram_json_16_devices_long_names_max_values_and_no_truncation(self):
         v = self.values
@@ -585,14 +832,33 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertEqual(v["legacy_fallback"], "telemetry_missing")
         self.assertIn("return r != NULL ? r->outcome : -1;", BRIDGE_C)
         self.assertIn("return r != NULL ? r->execution_outcome : -1;", BRIDGE_C)
-        self.assertIn("return mr_pc_outcome_name(mr_pc_last());", BRIDGE_C)
-        self.assertIn("return mr_pc_execution_outcome_name(mr_pc_last());", BRIDGE_C)
+        self.assertIn("return mr_pc_outcome_name_v2(mr_pc_last_v2());", BRIDGE_C)
+        self.assertIn("return mr_pc_execution_outcome_name(mr_pc_last_v2());", BRIDGE_C)
+        self.assertEqual(v["v2_legacy_name"], "partial_gain")
         self.assertIn("MR_PC_OUTCOME_PARTIAL_GAIN = 2", PRODUCT_H)
         self.assertIn("MR_PC_OUTCOME_TELEMETRY_MISSING = 7", PRODUCT_H)
         self.assertIn("int outcome;", PRODUCT_H)
         self.assertIn("char outcome_name[32];", PRODUCT_H)
         self.assertIn("int execution_outcome;", PRODUCT_H)
         self.assertIn("char execution_outcome_name[32];", PRODUCT_H)
+
+    def test_legacy_binary_abi_old_header_caller_does_not_overflow(self):
+        v = self.values
+        self.assertEqual(v["abi_run_rc"], "0")
+        self.assertEqual(v["abi_run_canary"], "1,1")
+        self.assertEqual(v["abi_finish"], "0,0,1,1")
+        self.assertTrue(v["abi_last"].startswith("1,"), v["abi_last"])
+        self.assertEqual(v["abi_old_size"], v["new_old_size"])
+        self.assertEqual(v["abi_old_offsets"], v["new_old_offsets"])
+        self.assertGreater(int(v["new_v2_size"]), int(v["new_old_size"]))
+        self.assertEqual(v["abi_old_status"], "3")
+        self.assertEqual(v["abi_old_outcome"], "4")
+        self.assertEqual(v["abi_old_outcome_name"], "refused")
+        self.assertIn("struct mr_pc_result_v2", PRODUCT_H)
+        self.assertIn("int mr_pc_run_v2", PRODUCT_H)
+        self.assertIn("int mr_pc_finish_v2", PRODUCT_H)
+        self.assertIn("const struct mr_pc_result_v2 *mr_pc_last_v2", PRODUCT_H)
+        self.assertIn("struct mr_pc_result legacy;", PRODUCT_H)
 
     def test_natural_drift_cannot_trigger_software_net_gain(self):
         # New execution/JSON/GUI surfaces never use the legacy net-gain
@@ -624,13 +890,16 @@ class R19ResultAttributionTest(unittest.TestCase):
         for key in ("execution_outcome_name", "scope_observation_valid",
                     "scope_file_delta_bytes", "host_observation_valid",
                     "host_mem_available_delta", "host_swap_cached_delta",
-                    "host_settled_30s_delta", "causal_attribution_possible",
+                    "host_settled_30s_delta", "host_counter_window",
+                    "host_counter_samples", "causal_attribution_possible",
                     "zram_device_count", "zram_devices"):
             self.assertIn(key, CLI_C)
         self.assertIn('\\"format\\": \\"memreduct-cli-last-clean\\"', CLI_C)
         self.assertIn('\\"format\\":\\"memreduct-cli-result\\"', CLI_C)
         for key in ("smart_execution_outcome", "smart_scope_observation_valid",
                     "smart_host_observation_valid",
+                    "smart_host_counter_window", "smart_host_counter_samples",
+                    "smart_pre_snapshot_phase",
                     "smart_causal_attribution_possible",
                     "smart_zram_device_count", "smart_zram_devices_text"):
             self.assertIn(key, MAIN_ZM)
@@ -642,11 +911,15 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertIn("execution_outcome_name", SMART_ZM)
         self.assertIn("host_swap_in_pages", SMART_ZM)
         self.assertIn("host_swap_out_pages", SMART_ZM)
+        self.assertIn("host_counter_window", SMART_ZM)
+        self.assertIn("host_counter_samples", SMART_ZM)
+        self.assertIn("pre_snapshot_phase", SMART_ZM)
         self.assertIn('\\"format\\":\\"memreduct-gui-smart-clean\\"', SMART_ZM)
         self.assertIn("zram_devices", SMART_ZM)
         # Shared schema-2 keys use one spelling in both writers.
         for key in ("execution_outcome_name", "execution_outcome_code",
                     "host_swap_in_pages", "host_swap_out_pages",
+                    "host_counter_window", "host_counter_samples",
                     "deprecated_fields"):
             self.assertIn(key, CLI_C)
             self.assertIn(key, SMART_ZM)
