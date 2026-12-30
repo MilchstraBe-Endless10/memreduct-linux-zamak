@@ -32,7 +32,7 @@ R19-C 在当前真实主机上执行，要求：
   - 热点小文件（默认 16 MiB），供请求延迟探针随机读取，记录 P50/P95/P99 与错误数；
   - 常驻匿名缓冲（默认 64 MiB）保持不被 R19-C 回收（Quick/Smart 显式 `--no-anon`）；
   - 所有文件仅写入 `--workdir`，不触碰 cgroup/swap/ZRAM；输出 ready/progress/final JSON 与内容 SHA-256 校验；
-  - **中性 staging**：实验 harness 把 workload 脚本复制到 `/tmp/r19c-arm-*` 的 `probe.py`，使用路径不含受保护进程 token 的 Python 解释器，并在启动前检查 argv 不含受保护 token；不修改或放宽生产 `protected-process` 规则；
+  - **中性 staging**：实验 harness 把 workload 脚本复制到不含受保护进程 token 的非 tmpfs 临时目录（优先安全的 `--workroot`，否则 `/var/tmp/r19c-arm-*`）的 `probe.py`，使用路径不含受保护进程 token 的 Python 解释器，并在启动前检查 argv 不含受保护 token；避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem 而无法进入 file LRU；不修改或放宽生产 `protected-process` 规则；
   - **窗口化延迟原始记录**：workload 通过 `--samples-file` 写入逐请求 JSONL（`t` 单调时间戳、`ms`、`ok`），snapshot 按观测窗口过滤并检查新鲜度（`last_monotonic` 必须覆盖窗口末端，否则窗口不完整）；不再使用整个生命周期的 progress 分位数作为窗口延迟。原始 JSONL 复制到结果目录 `latency-block-<block>-<arm>.jsonl`，其 SHA-256 记录在 `records.json` 的 trial 记录中。
 - **时间点**：
   - T0：action 前稳定基线；

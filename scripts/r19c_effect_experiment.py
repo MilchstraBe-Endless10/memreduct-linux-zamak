@@ -508,17 +508,46 @@ def _has_protected_token(path):
     return any(token in low for token in PROTECTED_WORKLOAD_TOKENS)
 
 
-def _neutral_workload_root():
-    for base in ("/tmp", "/var/tmp"):
+def _filesystem_type(path):
+    try:
+        real = os.path.realpath(path)
+        best_mount = ""
+        best_type = None
+        with open("/proc/mounts", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mount = parts[1].replace("\\040", " ")
+                prefix = mount.rstrip("/") + "/"
+                if (real == mount or real.startswith(prefix)) and \
+                        len(mount) > len(best_mount):
+                    best_mount = mount
+                    best_type = parts[2]
+        return best_type
+    except OSError:
+        return None
+
+
+def _neutral_workload_root(workroot=None):
+    candidates = []
+    if workroot:
+        candidates.append(workroot)
+    candidates.extend(("/var/tmp", "/tmp"))
+    for base in candidates:
         if not os.path.isdir(base) or not os.access(base, os.W_OK):
             continue
         if _has_protected_token(base):
+            continue
+        if _filesystem_type(base) == "tmpfs":
             continue
         path = tempfile.mkdtemp(prefix="r19c-arm-", dir=base)
         if not _has_protected_token(path):
             return path
         shutil.rmtree(path, ignore_errors=True)
-    raise RuntimeError("no neutral workload staging path available")
+    raise RuntimeError(
+        "no neutral non-tmpfs workload staging path available; provide a "
+        "file-backed --workroot or make /var/tmp writable")
 
 
 def _workload_python():
@@ -1317,7 +1346,7 @@ def _wait_file(path, timeout_s, proc=None):
 
 
 def start_workload(block, arm, args, plan):
-    workdir = _neutral_workload_root()
+    workdir = _neutral_workload_root(getattr(args, "workroot", None))
     script = os.path.join(workdir, "probe.py")
     shutil.copyfile(str(ROOT / "scripts" / "r19c_workload.py"), script)
     unit = f"app-r19c-exp-{int(time.time())}-{block}-{arm}"

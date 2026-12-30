@@ -557,6 +557,7 @@ class R19CAnalysisTest(unittest.TestCase):
         staged = r19c._neutral_workload_root()
         try:
             self.assertFalse(r19c._has_protected_token(staged))
+            self.assertNotEqual(r19c._filesystem_type(staged), "tmpfs")
         finally:
             import shutil
             shutil.rmtree(staged, ignore_errors=True)
