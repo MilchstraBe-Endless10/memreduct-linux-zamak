@@ -30,6 +30,7 @@ HARNESS = r'''
 
 static const char *g_session;
 static long long g_reduce_bytes;
+static int g_remove_current;
 
 const char *mr_bal_exec_session_root(void)
 {
@@ -52,6 +53,13 @@ static long hook_write(int fd, const char *text, unsigned long len)
 {
     (void)fd;
     if (strncmp(text, "0 ", 2) == 0) return (long)len;
+    if (g_remove_current) {
+        char path[1024];
+        snprintf(path, sizeof path,
+                 "%s/app.slice/app-test.App-1.scope/memory.current",
+                 g_session);
+        (void)unlink(path);
+    }
     if (g_reduce_bytes > 0) {
         long long current = 256LL * 1024 * 1024 - g_reduce_bytes;
         long long file = 128LL * 1024 * 1024 - g_reduce_bytes;
@@ -75,6 +83,8 @@ int main(void)
     if (g_session == NULL || g_session[0] == '\0') return 2;
     const char *reduce = getenv("FAKE_REDUCE_BYTES");
     if (reduce != NULL) g_reduce_bytes = atoll(reduce);
+    const char *remove_current = getenv("FAKE_REMOVE_CURRENT");
+    g_remove_current = remove_current != NULL && remove_current[0] != '\0';
     mr_bal_set_write_hook(hook_write);
 
     struct mr_pc_config cfg;
@@ -140,7 +150,7 @@ class R19ExecutionAccountingTest(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def make_session(self, reduce_bytes):
+    def make_session(self, reduce_bytes, remove_current=False):
         base = pathlib.Path(tempfile.mkdtemp(prefix="session-",
                                              dir=self._tmp.name))
         session = base / "session"
@@ -171,11 +181,13 @@ class R19ExecutionAccountingTest(unittest.TestCase):
             "HOME": str(base / "home"),
             "PATH": "/nonexistent",
         })
+        if remove_current:
+            env["FAKE_REMOVE_CURRENT"] = "1"
         env.pop("MEMREDUCT_PROTECT_APPS", None)
         return env
 
-    def run_case(self, reduce_bytes):
-        env = self.make_session(reduce_bytes)
+    def run_case(self, reduce_bytes, remove_current=False):
+        env = self.make_session(reduce_bytes, remove_current=remove_current)
         ran = subprocess.run([str(self._bin)], env=env, capture_output=True,
                              text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr)
@@ -186,11 +198,12 @@ class R19ExecutionAccountingTest(unittest.TestCase):
                 values[key] = value
         if values.get("stop") == "pressure_baseline":
             self.skipTest("host pressure is at the baseline ceiling")
-        if values.get("stop") == "telemetry_missing":
+        if values.get("stop") == "telemetry_missing" and not remove_current:
             self.skipTest("host telemetry is unavailable")
         return values
 
-    def assert_accepted_despite_observation(self, reduce_bytes):
+    def assert_accepted_despite_observation(self, reduce_bytes,
+                                            expected_status):
         v = self.run_case(reduce_bytes)
         self.assertEqual(v["rc"], "0", v)
         self.assertEqual(v["batches"], "1", v)
@@ -202,12 +215,24 @@ class R19ExecutionAccountingTest(unittest.TestCase):
         self.assertEqual(v["batches_rejected"], "0", v)
         self.assertEqual(v["execution_outcome"], "8", v)
         self.assertEqual(v["execution_outcome_name"], "accepted", v)
+        self.assertEqual(v["status"], expected_status, v)
 
     def test_successful_write_with_zero_observed_reduction_is_accepted(self):
-        self.assert_accepted_despite_observation(0)
+        self.assert_accepted_despite_observation(0, "1")
 
     def test_successful_write_with_partial_observed_reduction_is_accepted(self):
-        self.assert_accepted_despite_observation(16 * MIB)
+        self.assert_accepted_despite_observation(16 * MIB, "0")
+
+    def test_unreadable_memory_current_is_telemetry_missing(self):
+        v = self.run_case(0, remove_current=True)
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["batches"], "1", v)
+        self.assertEqual(v["accepted"], "0", v)
+        self.assertEqual(v["observed_file"], "0", v)
+        self.assertEqual(v["execution_outcome"], "2", v)
+        self.assertEqual(v["execution_outcome_name"], "telemetry_missing", v)
+        self.assertEqual(v["stop"], "telemetry_missing", v)
+        self.assertEqual(v["status"], "1", v)
 
 
 if __name__ == "__main__":

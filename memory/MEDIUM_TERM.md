@@ -1,5 +1,15 @@
 # 中期记忆 / Roadmap State
 
+## 2026-12-30 R22：R19 遗留收口与发布准备（Issue #79，基线 PR #78 merge `a9b5b28`）
+
+- R19-C 只读预检仍 `blocked=true`（`not_isolated_vm`、无 qemu/kvm/libvirt/可用容器运行时/镜像、宿主 MemAvailable 约 1.31 GB 低于 8 GiB）；正式实验仍 NOT RUN/BLOCKED，未触碰宿主 Swap/ZRAM/PAGEOUT/drop_caches。
+- R19-A 收口：`pc_finish_v2` 要求 `accepted_bytes > 0` 且 scope 实测观测 > 0 才报 OK；零实测减少保持 PARTIAL（execution accepted 与 measured reduction 分离）；file 写入成功但 `memory.current` 不可读时最终归类 `telemetry_missing`（不伪装为 0），补 fixture 覆盖。
+- R19-B 收口：`no_progress` 纳入 `stop_early`，两 scope 零进展 fixture 断言 stop=no_progress、status=PARTIAL；`pc_finish_v2` 不把中止轮报告为 OK。
+- R19-C 收口：`analyze` 新增 `evaluate_control_host_io()`，Control 自身 host refault/swap 速率超限时标记 `control_host_io_violation` 并使 block invalid（从收益统计排除），但 treatment 自身可检查的安全限值（绝对 PSI/延迟/错误等）仍独立评估并进入整体 FAIL；补分析测试并同步协议文档。
+- 文档：新增 `docs/R22-RELEASE-READINESS.md`（PR #56-#63 堆叠盘点、产物/release notes 状态、发布前检查清单、Owner 决策项）；`docs/PRODUCT-STATUS.md` 统一旧 R8 能力表与 R18-R21 用户委托 per-scope cgroup `memory.reclaim` 口径；`docs/RELEASE-READY.md` 加历史注记；更新 `UNRELEASED.{en,zh-CN}.md`、`docs/R20-ANON-ZRAM.md`。
+- 验证：定向 144 tests OK（R19 会计/fixture/引擎/归因/R19-C 分析、R20/R21、R18、发布打包、publication hygiene）；`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed）；`zam check`/`zam test`（202 passed）/`zam build` OK（产物 `16737994e4240fe0123817bdb04c3eeae8dfdf81adc5f3464938e0d6431f00af`）；`verify_project.py` PASS；shell syntax、`git diff --check` OK；最终 head 全量测试/CI 结果见 PR/Issue #79。
+- 仍未执行：R19-C/R20 真实效果实验 NOT RUN/BLOCKED；未合并 PR #63 或历史堆叠 PR，未创建版本号/tag/Release/安装包；未修改 PR #63。
+
 ## 2026-12-30 R21：anon/ZRAM 产品化收尾（Issue #77，基线 PR #76 merge `8ce5cf5`）
 
 - 默认策略改为显式 opt-in：`mr_pc_begin()` 对 `allow_anon < 0` 解析为 0，Quick 始终强制 0；CLI 默认关闭、新增 `--allow-anon`（与 `--no-anon` 互斥，冲突 exit 2）；GUI Smart/Deep 确认页明确 opt-in 文案，由 `product_begin_round()` 在确认路径显式启用，Quick/自动保持 file-only。
@@ -7,7 +17,7 @@
 - 只读预检：新增 `scripts/check-anon-preflight.sh`（fake root 可测，检查 cgroup v2、Swap、ZRAM 健康/空间并输出 `anon_runtime_ready`，缺失/未知 fail-closed，不写系统）；`scripts/install-arch.sh` production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`，不改变安装 gate/不执行安装。
 - 文档/测试：新增 `docs/R21-PRODUCTIZATION.md`、`docs/release-notes/UNRELEASED.{en,zh-CN}.md` 草案（未发布），更新 `docs/PRODUCT-STATUS.md`、`docs/R20-ANON-ZRAM.md` 注记；新增 `tests/test_r21_productization.py` 并扩展 R20 产品 fixture 默认 opt-in 测试与 R11 安装预检断言。
 - Review Round 1 修复：Deep 菜单/F10 两步确认 worker 显式 opt-in；CLI 有效策略归一化（Quick 强制关闭）；preflight 校验 mm_stat/io_stat 字段、压缩比、256 MiB reserve 与至少 16 MiB 可用空间，畸形/满池 fail-closed。
-- 验证：R21 15 OK、R20 26 OK、R11 11 OK、policy bridge 13 OK、R19/R13/R12/R19b/发布打包/publication hygiene 全 OK；`test_smart_clean_ui` 47 OK；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `99b4f3ec00fa65740ab8a368f1efe7386294b6fe49aaa4e39d34e076df4b7533`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head 全量测试与 CI 结果见 PR/Issue #77。
+- 验证：R21 15 OK、R20 26 OK、R11 11 OK、policy bridge 13 OK、R19/R13/R12/R19b/发布打包/publication hygiene 全 OK；`test_smart_clean_ui` 47 OK；`zam check/test/build` OK（`zam test` 202 passed，最终 head 构建产物 `58e3b388caaf2e6598c4c29923be2f38809bf04cf72c2b968b2d71b507dba6b1`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head `1eb1f66` 全量 Python 测试 1579 tests OK（skipped=6、expected failures=1、880.127s），PR #78 已合并（merge commit `a9b5b2838f6446897aed340c636e26c6824c2143`），Issue #77 已关闭。
 - 仍未验证：R19-C（Issue #69）与 R20 真实 anon/ZRAM 效果实验 NOT RUN/BLOCKED；不宣称净收益，不操作宿主机 Swap/ZRAM/PAGEOUT/drop_caches，不修改 PR #63。
 
 ## 2026-12-30 R20：anon/ZRAM fail-closed 路径与收尾（PR #74 已合并；Issue #75 收尾）

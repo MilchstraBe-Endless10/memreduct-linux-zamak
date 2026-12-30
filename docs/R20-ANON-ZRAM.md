@@ -99,4 +99,4 @@ OK
 - **R19-C 正式隔离效果实验：NOT RUN / BLOCKED**（Issue #69 保持 OPEN）；需要一次性隔离 VM/专用测试机及 Owner 明确批准后才能执行。
 - 匿名路径仍依赖内核/驱动对 `memory.stat`、`workingset_refault_anon`、`memory.pressure`、ZRAM 与 swap 的正确暴露；字段缺失或异常时 fail-closed 拒绝，但这会降低可回收机会。
 - 最近窗口阈值（10%/s）、active 惩罚（1/8）、local PSI 门（15/8）与批次 32 MiB 上限为保守默认值，尚未经过真实隔离环境效果验证；后续 R21 产品化/实验阶段需用受保护入口评估，不应用本阶段结果宣称效果。
-- 历史未修交接项保持：file 路径 execution accepted 与 observed_file=0 的会计语义（R19-A round3 medium）、`no_progress` 停止可能报告 OK status（R19-B low）、R19-C Control 自身 host refault/swap 未单独 post-hoc invalidation（R19-C round3 low）、旧内核缺 file_dirty/file_writeback/refault 时 fail-closed 跳过文件候选。
+- 历史交接项已由 R22（Issue #79）收口：file 路径零实测减少不再报告 OK（要求 `accepted_bytes > 0` 且 scope 观测 > 0；`memory.current` 不可读按 `telemetry_missing` 失败关闭）、`no_progress` 纳入 early-stop 分类、R19-C `analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 使 block invalid。旧内核缺 `file_dirty`/`file_writeback`/`refault` 时仍 fail-closed 跳过文件候选（保守行为，非缺陷）。

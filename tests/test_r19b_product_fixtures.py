@@ -321,6 +321,10 @@ int main(int argc, char **argv)
         cfg.max_batches = 2;
         cfg.max_request_bytes = 64ull * 1024 * 1024;
     }
+    if (strcmp(mode, "no_progress_two") == 0) {
+        cfg.max_batches = 2;
+        cfg.max_request_bytes = 64ull * 1024 * 1024;
+    }
     if (strcmp(mode, "scope_gone") == 0) {
         int brc = mr_pc_begin(&cfg);
         struct mr_pc_action a;
@@ -491,6 +495,19 @@ class R19BProductFixturesTest(unittest.TestCase):
                 self.assertIn(key, candidate)
         self.assertEqual(v["execution_outcome"], "8", v)
         self.assertEqual(v["accepted"], "0", v)
+        self.assertEqual(v["status"], "1", v)
+
+    def test_two_scope_zero_progress_stops_with_partial_status(self):
+        v = self.run_mode({
+            "app-cold-a.App-1.scope": {"file_dirty": 0},
+            "app-cold-b.App-2.scope": {"file_dirty": 0},
+        }, "no_progress_two")
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["batches"], "2", v)
+        self.assertEqual(v["stop"], "no_progress", v)
+        self.assertEqual(v["status"], "1", v)
+        self.assertEqual(v["accepted"], "0", v)
+        self.assertEqual(v["observed_file"], "0", v)
 
     def test_lifetime_high_recent_low_refault_is_not_rejected(self):
         scope = "app-long-lived.App-1.scope"

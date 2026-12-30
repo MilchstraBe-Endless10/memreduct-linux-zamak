@@ -751,6 +751,23 @@ def evaluate_safety(entry, rec, ctrl, cfg):
     return violations, sorted(set(missing))
 
 
+def evaluate_control_host_io(ctrl, cfg):
+    violations = []
+    for label in POST_LABELS:
+        for metric, limit, name in (
+            ("refault_file_pages_per_s",
+             cfg["max_refault_file_pages_per_s"], "refault_file"),
+            ("refault_anon_pages_per_s",
+             cfg["max_refault_anon_pages_per_s"], "refault_anon"),
+            ("pswpin_pages_per_s", cfg["max_swap_pages_per_s"], "pswpin"),
+            ("pswpout_pages_per_s", cfg["max_swap_pages_per_s"], "pswpout"),
+        ):
+            value = metric_value(ctrl, label, metric)
+            if value is not None and value > limit:
+                violations.append(f"{label}:{name}={value}>{limit}")
+    return violations
+
+
 def analyze(records, cfg=None, required_blocks=None):
     cfg = merge_cfg(cfg)
     if required_blocks is not None:
@@ -846,7 +863,15 @@ def analyze(records, cfg=None, required_blocks=None):
             if isinstance(ctrl, dict) and ctrl.get("safety_stop"):
                 entry["valid"] = False
                 entry["invalid_reasons"].append("control_safety_stop")
-            if entry["valid"]:
+            if isinstance(ctrl, dict):
+                control_io_violations = evaluate_control_host_io(ctrl, cfg)
+                if control_io_violations:
+                    entry["valid"] = False
+                    entry["invalid_reasons"].extend(
+                        f"control_host_io_violation:{v}"
+                        for v in control_io_violations)
+            have_pair = isinstance(rec, dict) and isinstance(ctrl, dict)
+            if have_pair:
                 for label in SAMPLE_KEYS:
                     for side, obj in (("arm", rec), ("control", ctrl)):
                         sample = (obj.get("samples") or {}).get(label)
@@ -858,7 +883,7 @@ def analyze(records, cfg=None, required_blocks=None):
                             entry["valid"] = False
                             entry["invalid_reasons"].append(
                                 f"incomplete_{side}_window_{label}")
-            if entry["valid"]:
+            if have_pair:
                 for label in labels:
                     entry["adjusted"][label] = {}
                     for metric in METRICS:
@@ -879,13 +904,14 @@ def analyze(records, cfg=None, required_blocks=None):
                     entry["missing_metrics"].extend(
                         f"safety:{m}" for m in safety_missing)
                 entry["missing_metrics"] = sorted(set(entry["missing_metrics"]))
-                mem = entry["adjusted"]["t1"].get("mem_available_delta")
-                entry["benefit"] = {
-                    "t1_adjusted_mem_available_delta": mem,
-                    "meets_threshold": bool(
-                        mem is not None and
-                        mem >= cfg["min_mem_available_benefit_bytes"]),
-                }
+                if entry["valid"]:
+                    mem = entry["adjusted"]["t1"].get("mem_available_delta")
+                    entry["benefit"] = {
+                        "t1_adjusted_mem_available_delta": mem,
+                        "meets_threshold": bool(
+                            mem is not None and
+                            mem >= cfg["min_mem_available_benefit_bytes"]),
+                    }
             per_block.append(entry)
     aggregate = {}
     for arm in ARMS:
