@@ -1,0 +1,19 @@
+# Mem Reduct Zamak — unreleased productization draft
+
+**Status: draft only — no version, tag, release, or package is created by this document.**
+
+This draft describes the R21 productization work after the v0.3.0-beta.1 release. The accepted production-release profile and its page-cache gate remain unchanged; the cross-process, advise, and workingset gates stay disabled by default.
+
+## Highlights (draft)
+
+- **Anonymous/ZRAM reclaim is explicit opt-in.** Quick and automatic cleaning remain file-only. The CLI requires `--allow-anon` for bounded anonymous-page reclaim; the GUI Smart/Deep confirmation page states that cold anonymous reclaim is opt-in and runs only after Execute. The engine default is off when no explicit choice is made.
+- **Clearer audit and stop reporting.** CLI text/JSON reports expose `anon_policy`, `allow_anon`, readable stop reasons, and the existing candidate audit fields (phase, recent anonymous refault window/delta/rate/ratio, `no_anon` vs `telemetry_missing`). GUI result text keeps the R20 `refault_high` / `refault_unknown` bilingual explanations. Unknown telemetry remains unknown and is never zero-filled.
+- **Read-only anon/ZRAM preflight.** `scripts/check-anon-preflight.sh` reports cgroup v2 capability, swap devices, ZRAM health/room, and `anon_runtime_ready` without writing the system; missing or unreadable fields fail closed. The production-release preflight summary reports `anon_policy=opt_in anon_default=off`.
+
+## Not claimed / not run
+
+- Real R19-C isolated effect experiments (Issue #69) and real R20 anonymous/ZRAM effect experiments remain **NOT RUN / BLOCKED**. This draft does not claim net memory gain, compression savings, or latency improvements.
+- No host Swap/ZRAM changes, PAGEOUT, global `drop_caches`, or system file installation were performed for this draft.
+- This is not feature-equivalent to Windows Mem Reduct 3.5.2; PAGEOUT (M1) remains disabled, and full-page pixel identity remains NOT PASS.
+
+Release version, packaging, checksums, and publication require a separate R22 decision and approval.

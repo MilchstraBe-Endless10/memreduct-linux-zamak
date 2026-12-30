@@ -1,5 +1,11 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2026-12-30 R21 产品化补充（Issue #77）
+
+- anon/ZRAM 路径改为显式 opt-in，默认关闭：Quick 与自动清理保持 file-only；CLI 需 `--allow-anon`（`--no-anon` 兼容）；GUI Smart/Deep 在确认页明确提示冷匿名页为 opt-in，点击 Execute 后才启用；保留全部 PSI/refault/Swap I/O/ZRAM/disk-swap/identity/取消安全门与冻结 ABI。
+- CLI 文本/JSON 增加 `anon_policy=opt_in`、`allow_anon` 与可读停止原因；`scripts/check-anon-preflight.sh` 只读报告 cgroup v2、Swap、ZRAM 健康/空间与 `anon_runtime_ready`，缺失/未知 fail-closed；production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`。
+- R19-C 正式隔离效果实验（Issue #69）与 R20 真实 anon/ZRAM 效果实验仍 **NOT RUN / BLOCKED**，不宣称净收益；production-release profile/gate 不变，未安装或覆盖系统文件。
+
 - 更新：2026-12-18（R8-R7 实测完成）
 - 依据：R8-R5 真机安装/回滚/重装闭环（PR #48 CI 10/10）、R8-R6 能力
   审查与 harness（PR #49 CI 10/10）。

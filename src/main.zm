@@ -3004,8 +3004,8 @@ fn draw_clean_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, disabled: &ui.
     # session; the helper writes /proc/sys/vm/drop_caches and clears every
     # user on the machine. Naming the blast radius is the difference between a
     # choice and a surprise.
-    let names_en = ["Trim this app's memory (no privilege)", "Manual: clean page cache — ENTIRE MACHINE, all users (needs authorization)", "Modified page list", "Standby list", "Standby list (without priority)", "Modified file cache", "Registry cache (Windows)", "Combine memory lists (Windows)", "Select user app to reclaim (experimental)", "Smart clean (default) — enrolled apps, file + cold anon", "Quick clean — enrolled apps, file pages only"]
-    let names_zh = ["释放本程序内存（无需授权）", "手动：清理页缓存 — 全机、所有用户（需系统授权）", "已修改页列表", "备用列表", "无优先级备用列表", "已修改文件缓存", "注册表缓存（Windows）", "合并内存列表（Windows）", "选择用户应用回收（实验）", "智能清理（默认）— 已纳入应用，文件页+冷匿名页", "快速清理 — 已纳入应用，仅文件页"]
+    let names_en = ["Trim this app's memory (no privilege)", "Manual: clean page cache — ENTIRE MACHINE, all users (needs authorization)", "Modified page list", "Standby list", "Standby list (without priority)", "Modified file cache", "Registry cache (Windows)", "Combine memory lists (Windows)", "Select user app to reclaim (experimental)", "Smart clean (default) — enrolled apps, file + opt-in cold anon", "Quick clean — enrolled apps, file pages only"]
+    let names_zh = ["释放本程序内存（无需授权）", "手动：清理页缓存 — 全机、所有用户（需系统授权）", "已修改页列表", "备用列表", "无优先级备用列表", "已修改文件缓存", "注册表缓存（Windows）", "合并内存列表（Windows）", "选择用户应用回收（实验）", "智能清理（默认）— 已纳入应用，文件页+可选冷匿名页", "快速清理 — 已纳入应用，仅文件页"]
     # Capability class per row, from docs/CAPABILITY-AUDIT.md Table 1. Three
     # words, three honest answers:
     #   0 equivalent  — the Linux action gives the user the same experience
@@ -4636,14 +4636,14 @@ fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
         let scope_line = if s.smart_mode == 3:
             label(s.zh, "Scope: configured apps only" + scope_detail + "; file pages only.", "范围：仅已配置应用" + scope_detail + "；仅文件页。")
         else:
-            label(s.zh, "Scope: configured apps only" + scope_detail + "; file pages + cold anon.", "范围：仅已配置应用" + scope_detail + "；文件页 + 冷匿名页。")
+            label(s.zh, "Scope: configured apps only" + scope_detail + "; file pages + opt-in cold anon after Execute.", "范围：仅已配置应用" + scope_detail + "；文件页 + 冷匿名页（点击执行即启用）。")
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7), smart_fit(s, scope_line, &panel), fg, size=7.0)
         let impact_line = if s.smart_mode == 3:
             label(s.zh, "Impact: low-risk file-only; no anonymous reclaim or swap.", "影响：低风险仅文件页；不回收匿名页、不使用 Swap。")
         elif s.smart_mode == 2:
-            label(s.zh, "Impact: deeper file + cold anon; may use more swap/I/O and slow apps.", "影响：深度文件页 + 冷匿名页；可能增加 Swap/I/O 并使应用变慢。")
+            label(s.zh, "Impact: deeper file pages + opt-in cold anon; may use more swap/I/O and slow apps.", "影响：深度文件页 + opt-in 冷匿名页；可能增加 Swap/I/O 并使应用变慢。")
         else:
-            label(s.zh, "Impact: file + cold anon when safe; may use ZRAM/swap.", "影响：安全时回收文件页 + 冷匿名页；可能使用 ZRAM/Swap。")
+            label(s.zh, "Impact: file pages + opt-in cold anon when safe; may use ZRAM/swap.", "影响：安全时回收文件页 + opt-in 冷匿名页；可能使用 ZRAM/Swap。")
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 8), smart_fit(s, impact_line, &panel), secondary, size=7.0)
         let avail_line = label(s.zh, f"MemAvailable now: {bal_mib_short(s.flow_avail_kib * 1024)} · file pages: {bal_mib_short(s.flow_file_kib * 1024)}",
             f"当前可用内存：{bal_mib_short(s.flow_avail_kib * 1024)} · 文件页：{bal_mib_short(s.flow_file_kib * 1024)}")
