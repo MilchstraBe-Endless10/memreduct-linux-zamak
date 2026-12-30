@@ -223,7 +223,7 @@ def delegated_memory_cgroup():
             "subtree_control": []}
 
 
-def preflight(workroot=None):
+def preflight(workroot=None, fixture_bytes=0):
     mem = read_meminfo()
     disk = disk_free_bytes("/")
     psi = read_psi()
@@ -231,6 +231,8 @@ def preflight(workroot=None):
     staging = _select_staging_base(workroot, 2 * GIB)
     reasons = []
     warnings = []
+    fixture_bytes = max(0, int(fixture_bytes or 0))
+    hard_floor = DEFAULT_CFG["min_host_mem_available_bytes"]
     if not cgroup_v2_available():
         reasons.append("no_cgroup_v2")
     if not delegated["available"]:
@@ -239,7 +241,11 @@ def preflight(workroot=None):
     mem_avail = mem.get("MemAvailable")
     if mem_total is None or mem_total < 2 * GIB:
         reasons.append("host_mem_total_below_2gib")
-    if mem_avail is None or mem_avail < 1 * GIB:
+    if mem_avail is None or mem_avail < hard_floor:
+        reasons.append("host_mem_available_below_hard_floor")
+    elif fixture_bytes > 0 and mem_avail < hard_floor + fixture_bytes:
+        reasons.append("host_mem_available_below_fixture_headroom")
+    elif mem_avail < 1 * GIB:
         warnings.append("host_mem_available_below_1gib")
     if disk is None or disk < 2 * GIB:
         reasons.append("host_disk_free_below_2gib")
@@ -765,6 +771,7 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
         elapsed = max(s_mono - p_mono, 1.0)
         scope = snap.get("scope") or {}
         prev_scope = prev.get("scope") or {}
+        missing_scope = []
         for key, limit, name in (
             ("workingset_refault_file",
              cfg["max_refault_file_pages_per_s"], "scope_refault_file"),
@@ -773,10 +780,17 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
         ):
             pv = _num(prev_scope, key)
             cv = _num(scope, key)
-            if pv is not None and cv is not None and cv >= pv:
+            if pv is None or cv is None:
+                missing_scope.append(name)
+            elif cv < pv:
+                reasons.append(f"{name}_reset={cv}<{pv}")
+            else:
                 rate = (cv - pv) / elapsed
                 if rate > limit:
                     reasons.append(f"{name}_rate={rate}>{limit}")
+        if missing_scope:
+            reasons.append(
+                "scope_refault_telemetry_missing=" + ",".join(missing_scope))
     wl = snap.get("workload") or {}
     b_wl = baseline.get("workload") or {}
     p95 = _num(wl, "p95_ms")
@@ -1444,18 +1458,22 @@ def _scope_rel(cg):
     return os.path.basename(cg)
 
 
-def _wait_file(path, timeout_s, proc=None):
+def _wait_file(path, timeout_s, proc=None, min_mem_available=None):
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if os.path.exists(path):
-            return True
+            return "ready"
+        if min_mem_available is not None:
+            mem = read_meminfo().get("MemAvailable")
+            if mem is None or mem < min_mem_available:
+                return "low_mem"
         if proc is not None and proc.poll() is not None:
-            return os.path.exists(path)
+            return "ready" if os.path.exists(path) else "exited"
         time.sleep(0.2)
-    return os.path.exists(path)
+    return "ready" if os.path.exists(path) else "timeout"
 
 
-def start_workload(block, arm, args, plan):
+def start_workload(block, arm, args, plan, cfg=None):
     fixture = plan["fixture"]
     min_free = ((fixture["cold_mib"] + fixture["hot_mib"]) * MIB +
                 512 * MIB)
@@ -1486,7 +1504,10 @@ def start_workload(block, arm, args, plan):
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True)
-    if not _wait_file(ready, 120.0, proc):
+    floor = (cfg or DEFAULT_CFG)["min_host_mem_available_bytes"]
+    wait_status = _wait_file(ready, 120.0, proc,
+                             min_mem_available=floor)
+    if wait_status != "ready":
         err = ""
         try:
             err = proc.stderr.read()[:400]
@@ -1495,6 +1516,10 @@ def start_workload(block, arm, args, plan):
         if proc.poll() is None:
             proc.kill()
         shutil.rmtree(workdir, ignore_errors=True)
+        if wait_status == "low_mem":
+            raise RuntimeError(
+                "host MemAvailable below hard floor during workload "
+                "initialization")
         raise RuntimeError(f"workload failed to become ready: {err!r}")
     cg = r12.scope_cgroup(unit + ".scope")
     if not cg or not os.path.isdir(cg):
@@ -1569,7 +1594,39 @@ def _safety_gate(snap, baseline, cfg):
 
 
 def run_arm(block, arm, args, cfg, plan):
-    fx = start_workload(block, arm, args, plan)
+    fixture = plan["fixture"]
+    fixture_bytes = ((fixture["cold_mib"] + fixture["hot_mib"] +
+                      fixture["anon_mib"]) * MIB)
+    need_mem = cfg["min_host_mem_available_bytes"] + fixture_bytes
+    mem_avail = read_meminfo().get("MemAvailable")
+    if mem_avail is None or mem_avail < need_mem:
+        reason = (f"mem_available={mem_avail}<hard_floor_plus_fixture="
+                  f"{need_mem}")
+        return {
+            "block": block, "arm": arm, "unit": None,
+            "scope_rel": None, "ready": {},
+            "valid": False, "invalid_reasons": ["host_mem_available_prestart"],
+            "safety_stop": {
+                "source": "host", "at": "before_start",
+                "reasons": [reason],
+            },
+            "samples": {}, "action": None, "workload": None,
+            "comparability": None, "no_action": False,
+        }
+    try:
+        fx = start_workload(block, arm, args, plan, cfg)
+    except RuntimeError as exc:
+        return {
+            "block": block, "arm": arm, "unit": None,
+            "scope_rel": None, "ready": {},
+            "valid": False, "invalid_reasons": ["workload_start_failed"],
+            "safety_stop": {
+                "source": "host", "at": "start",
+                "reasons": [str(exc)],
+            },
+            "samples": {}, "action": None, "workload": None,
+            "comparability": None, "no_action": False,
+        }
     record = {
         "block": block, "arm": arm, "unit": fx["unit"],
         "scope_rel": _scope_rel(fx["cgroup"]), "ready": fx["ready"],
@@ -1729,6 +1786,7 @@ def run_arm(block, arm, args, cfg, plan):
                             "reasons": gate,
                             "previous": prev_label,
                             "monotonic": now,
+                            "probe": probe,
                         }
                         record["valid"] = False
                         record["invalid_reasons"].append(
@@ -1838,6 +1896,7 @@ def run_experiment(args, cfg):
     pilot = bool(getattr(args, "pilot", False))
     cfg = merge_cfg(cfg)
     cfg["real_host"] = True
+    fixture_bytes = ((args.cold_mib + args.hot_mib + args.anon_mib) * MIB)
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      cold_mib=args.cold_mib, hot_mib=args.hot_mib,
                      anon_mib=args.anon_mib, budget_mib=args.budget_mib,
@@ -1852,7 +1911,8 @@ def run_experiment(args, cfg):
         "execution_environment": "real_host",
         "pilot": pilot,
         "cli": args.cli,
-        "preflight": preflight(args.workroot),
+        "preflight": preflight(args.workroot,
+                               fixture_bytes=fixture_bytes),
         "workload_script": "scripts/r19c_workload.py",
         "workload_version": "R19-C-v1",
     }
@@ -1909,8 +1969,10 @@ def main(argv=None):
             age_s=args.age, cfg={"real_host": True},
             pilot=args.pilot)}, indent=1))
         return 0
+    fixture_bytes = ((args.cold_mib + args.hot_mib + args.anon_mib) * MIB)
     if args.preflight:
-        print(json.dumps(preflight(args.workroot), indent=1))
+        print(json.dumps(preflight(args.workroot,
+                                   fixture_bytes=fixture_bytes), indent=1))
         return 0
     if args.analyze:
         data = _read_json(args.analyze)
@@ -1934,7 +1996,7 @@ def main(argv=None):
             print("refusing to run: R19-C requires --owner-approved on the "
                   "current real host", file=sys.stderr)
             return 2
-        pf = preflight(args.workroot)
+        pf = preflight(args.workroot, fixture_bytes=fixture_bytes)
         if pf["blocked"]:
             print(json.dumps({
                 "refused": True,
@@ -1967,7 +2029,7 @@ def main(argv=None):
             return 2
         run_experiment(args, merge_cfg())
         return 0
-    pf = preflight(args.workroot)
+    pf = preflight(args.workroot, fixture_bytes=fixture_bytes)
     print(json.dumps({
         "dry_run": True,
         "read_only": True,

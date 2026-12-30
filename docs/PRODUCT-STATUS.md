@@ -3,7 +3,7 @@
 ## 2026-12-30 R22 收口与真实主机验证补充（Issue #79 / Issue #69）
 
 - R19-A/B/C 历史交接项已修复：零实测减少不再报 OK；`memory.current` 不可读按 `telemetry_missing`；`no_progress` 纳入 early-stop；R19-C 真实主机模式不再因宿主全局 PSI/refault/swap 或 Control 宿主 I/O 超限停止/判 invalid，宿主背景压力只记录并作为 Control 校正后的描述性指标，运行时保留 scope-local refault、workload P95/错误与 MemAvailable 硬下限门。
-- R19-C 已切换为当前真实主机受控模式：`--preflight` 仅因能力/容量/工具缺失阻断，宿主 MemAvailable/PSI 偏高记入 `warnings`；`--dry-run` 通过；真实受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据，未运行前不宣称净收益。R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
+- R19-C 已切换为当前真实主机受控模式：`--preflight` 仅因能力/容量/工具缺失或 512 MiB 硬下限/fixture headroom 不足阻断，宿主 MemAvailable/PSI 在硬下限以上偏高记入 `warnings`；`--dry-run` 通过；真实受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据，未运行前不宣称净收益。R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
 
 ## 2026-12-30 R21 产品化补充（Issue #77）
 

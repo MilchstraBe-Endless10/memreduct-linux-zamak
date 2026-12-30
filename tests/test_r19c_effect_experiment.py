@@ -245,6 +245,37 @@ class R19CPlanAndPreflightTest(unittest.TestCase):
         self.assertIn("host_psi_high", pf["warnings"])
         self.assertIn("host_mem_available_below_1gib", pf["warnings"])
 
+    def test_preflight_blocks_hard_floor_and_fixture_headroom(self):
+        def run_preflight(mem_avail, fixture_bytes):
+            mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": mem_avail}
+            with mock.patch.object(r19c, "read_meminfo", return_value=mem), \
+                    mock.patch.object(r19c, "disk_free_bytes",
+                                      return_value=20 * 1024 * MIB), \
+                    mock.patch.object(r19c, "read_psi",
+                                      return_value={"some_avg10": 0.0}), \
+                    mock.patch.object(r19c, "cgroup_v2_available",
+                                      return_value=True), \
+                    mock.patch.object(r19c, "delegated_memory_cgroup",
+                                      return_value={"available": True}), \
+                    mock.patch.object(r19c, "_select_staging_base",
+                                      return_value={"base": "/var/tmp",
+                                                    "filesystem": "btrfs",
+                                                    "free_bytes": 20 * 1024 * MIB,
+                                                    "min_free_bytes": 2 * 1024 * MIB,
+                                                    "reason": None}), \
+                    mock.patch.object(r19c.shutil, "which",
+                                      return_value="/usr/bin/tool"):
+                return r19c.preflight(fixture_bytes=fixture_bytes)
+        below = run_preflight(400 * MIB, 0)
+        self.assertTrue(below["blocked"])
+        self.assertIn("host_mem_available_below_hard_floor", below["reasons"])
+        tight = run_preflight(700 * MIB, 256 * MIB)
+        self.assertTrue(tight["blocked"])
+        self.assertIn("host_mem_available_below_fixture_headroom",
+                      tight["reasons"])
+        enough = run_preflight(900 * MIB, 256 * MIB)
+        self.assertFalse(enough["blocked"], enough["reasons"])
+
     def test_preflight_blocks_when_staging_has_no_space(self):
         mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": 6 * 1024 * MIB}
         with mock.patch.object(r19c, "read_meminfo", return_value=mem), \
@@ -681,6 +712,52 @@ class R19CAnalysisTest(unittest.TestCase):
             big_probe, short_base, short_base, cfg)
         self.assertTrue(any(r.startswith("scope_refault_file_rate")
                             for r in big_reasons), big_reasons)
+        missing = {
+            "monotonic": 0.36,
+            "scope": {},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        missing_reasons = r19c._runtime_gate(
+            missing, short_base, short_base, cfg)
+        self.assertTrue(any(r.startswith("scope_refault_telemetry_missing")
+                            for r in missing_reasons), missing_reasons)
+        reset_base = {
+            "monotonic": 0.0,
+            "scope": {"workingset_refault_file": 100,
+                      "workingset_refault_anon": 100},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        reset_probe = {
+            "monotonic": 0.36,
+            "scope": {"workingset_refault_file": 50,
+                      "workingset_refault_anon": 100},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        reset_reasons = r19c._runtime_gate(
+            reset_probe, reset_base, reset_base, cfg)
+        self.assertTrue(any(r.startswith("scope_refault_file_reset")
+                            for r in reset_reasons), reset_reasons)
+
+    def test_run_arm_refuses_low_memory_before_starting_workload(self):
+        cfg = r19c.merge_cfg({"real_host": True})
+        plan = r19c.make_plan(blocks=1)
+        with mock.patch.object(r19c, "read_meminfo",
+                               return_value={"MemAvailable": 100 * MIB}), \
+                mock.patch.object(r19c, "start_workload") as start:
+            rec = r19c.run_arm(0, "quick", None, cfg, plan)
+        start.assert_not_called()
+        self.assertFalse(rec["valid"])
+        self.assertEqual(rec["safety_stop"]["at"], "before_start")
+        self.assertIn("host_mem_available_prestart", rec["invalid_reasons"])
+
+    def test_wait_file_reports_low_memory_during_initialization(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(r19c, "read_meminfo",
+                                  return_value={"MemAvailable": 100 * MIB}):
+            status = r19c._wait_file(
+                os.path.join(tmp, "missing"), 1.0, None,
+                min_mem_available=512 * MIB)
+        self.assertEqual(status, "low_mem")
 
     def test_runtime_gate_detects_refault_swap_latency_and_errors(self):
         cfg = r19c.merge_cfg()
