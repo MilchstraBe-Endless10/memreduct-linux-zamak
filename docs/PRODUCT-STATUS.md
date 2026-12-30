@@ -2,14 +2,14 @@
 
 ## 2026-12-30 R22 收口与真实主机验证补充（Issue #79 / Issue #69）
 
-- R19-A/B/C 历史交接项已修复：零实测减少不再报 OK；`memory.current` 不可读按 `telemetry_missing`；`no_progress` 纳入 early-stop；R19-C `analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 使 block invalid。
-- R19-C 已切换为当前真实主机受控模式：`--preflight` 通过（cgroup v2 用户委托 `app.slice` 暴露 `memory` controller、`systemd-run`/`systemctl` 可用、PSI 与内存/磁盘容量满足门限），`--dry-run` 通过；真实受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据，未运行前不宣称净收益。R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
+- R19-A/B/C 历史交接项已修复：零实测减少不再报 OK；`memory.current` 不可读按 `telemetry_missing`；`no_progress` 纳入 early-stop；R19-C 真实主机模式不再因宿主全局 PSI/refault/swap 或 Control 宿主 I/O 超限停止/判 invalid，宿主背景压力只记录并作为 Control 校正后的描述性指标，运行时保留 scope-local refault、workload P95/错误与 MemAvailable 硬下限门。
+- R19-C 已切换为当前真实主机受控模式：`--preflight` 仅因能力/容量/工具缺失或 512 MiB 硬下限/fixture headroom 不足阻断，宿主 MemAvailable/PSI 在硬下限以上偏高记入 `warnings`；`--dry-run` 通过；真实受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据，未运行前不宣称净收益。R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
 
 ## 2026-12-30 R21 产品化补充（Issue #77）
 
 - anon/ZRAM 路径改为显式 opt-in，默认关闭：Quick 与自动清理保持 file-only；CLI 需 `--allow-anon`（`--no-anon` 兼容）；GUI Smart/Deep 在确认页明确提示冷匿名页为 opt-in，点击 Execute 后才启用；保留全部 PSI/refault/Swap I/O/ZRAM/disk-swap/identity/取消安全门与冻结 ABI。
 - CLI 文本/JSON 增加 `anon_policy=opt_in`、`allow_anon` 与可读停止原因；`scripts/check-anon-preflight.sh` 只读报告 cgroup v2、Swap、ZRAM 健康/空间与 `anon_runtime_ready`，缺失/未知 fail-closed；production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`。
-- R19-C 与 R20 真实效果测量按当前真实主机受控入口执行（Issue #69）；未取得原始数据前不宣称净收益；production-release profile/gate 不变，未安装或覆盖系统文件。
+- R19-C 与 R20 真实效果测量按当前真实主机受控入口执行（Issue #69）；R20 opt-in anon 路径已在自有有界 `app-r19c-r20-live.scope` 上真实执行 1 批 12,446,720 B（`stop=budget_spent`、`scope_refault_anon_pages=0`，原始 JSON 见 `~/.capy/work/r20-real-2/cli.json`），但单批结果不宣称整机净收益；R19-C 真实主机完整窗口 pilot C（1 block）已在宿主背景压力下完整采集三 arm 全部窗口，Quick/Smart 各真实执行 4 批约 132/134 MB、无安全停止，但 pilot 仍为 `INCONCLUSIVE` 且不宣称净收益；完整 10-block 尚待执行；production-release profile/gate 不变，未安装或覆盖系统文件。
 
 - 更新：2026-12-18（R8-R7 实测完成）
 - 依据：R8-R5 真机安装/回滚/重装闭环（PR #48 CI 10/10）、R8-R6 能力

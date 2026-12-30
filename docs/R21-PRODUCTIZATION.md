@@ -10,7 +10,7 @@ R21 在 **Architecture A：普通用户 GUI + 现有内核能力** 边界内，�
 - 保留既有 per-scope cgroup v2 `memory.reclaim`、file-first、PSI/refault/Swap I/O/ZRAM/disk-swap/identity/取消等全部安全门，不放宽任何阈值。
 - 不改冻结的 `mr_pc_result` / `mr_pc_result_v2` ABI；新增信息放在 CLI 报告/文本与 preflight 输出。
 - 不创建/删除/调整 ZRAM，不执行 `swapoff`、全局 `drop_caches`、系统 PAGEOUT，不新增 root daemon/helper，不安装或覆盖 `/usr/bin/memreduct-zamak`。
-- R19-C 与 R20 效果验证按当前真实主机受控入口执行（`docs/R19-C-EFFECT-EXPERIMENT.md`）；未取得实测数据前不宣称净收益。
+- R19-C 与 R20 效果验证按当前真实主机受控入口执行（`docs/R19-C-EFFECT-EXPERIMENT.md`）；R19-C 真实主机模式不再因宿主全局 PSI/refault/swap 背景压力阻断，宿主压力只记录并作为 Control 校正后的描述性指标；未取得实测数据前不宣称净收益。
 
 ## 实现
 
@@ -48,6 +48,6 @@ R21 在 **Architecture A：普通用户 GUI + 现有内核能力** 边界内，�
 
 ## 当前验证边界
 
-- R19-C 与 R20 的真实效果测量按当前真实主机受控入口与显式 opt-in 执行；在取得原始数据前不宣称净收益、ZRAM 压缩率或延迟改善。
+- R19-C 与 R20 的真实效果测量按当前真实主机受控入口与显式 opt-in 执行；R19-C 不再要求用户先降低后台负载，宿主背景压力仅记录并作为 Control 校正后的描述性指标；在取得完整协议原始数据前不宣称净收益、ZRAM 压缩率或延迟改善。
 - 未操作宿主 Swap/ZRAM、未执行 `drop_caches`、未安装或覆盖系统文件；所有高影响测量均受安全门与有界预算约束。
 - 未修改 PR #63；R22 beta/release 决定不在本 Issue 范围。
