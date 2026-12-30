@@ -5,7 +5,7 @@
 - R19-C 只读预检仍 `blocked=true`（`not_isolated_vm`、无 qemu/kvm/libvirt/可用容器运行时/镜像、宿主 MemAvailable 约 1.31 GB 低于 8 GiB）；正式实验仍 NOT RUN/BLOCKED，未触碰宿主 Swap/ZRAM/PAGEOUT/drop_caches。
 - R19-A 收口：`pc_finish_v2` 要求 `accepted_bytes > 0` 且 scope 实测观测 > 0 才报 OK；零实测减少保持 PARTIAL（execution accepted 与 measured reduction 分离）；file 写入成功但 `memory.current` 不可读时最终归类 `telemetry_missing`（不伪装为 0），补 fixture 覆盖。
 - R19-B 收口：`no_progress` 纳入 `stop_early`，两 scope 零进展 fixture 断言 stop=no_progress、status=PARTIAL；`pc_finish_v2` 不把中止轮报告为 OK。
-- R19-C 收口：`analyze` 新增 `evaluate_control_host_io()`，Control 自身 host refault/swap 速率超限时标记 `control_host_io_violation` 并使 block invalid（INCONCLUSIVE），补分析测试并同步协议文档。
+- R19-C 收口：`analyze` 新增 `evaluate_control_host_io()`，Control 自身 host refault/swap 速率超限时标记 `control_host_io_violation` 并使 block invalid（从收益统计排除），但 treatment 自身可检查的安全限值（绝对 PSI/延迟/错误等）仍独立评估并进入整体 FAIL；补分析测试并同步协议文档。
 - 文档：新增 `docs/R22-RELEASE-READINESS.md`（PR #56-#63 堆叠盘点、产物/release notes 状态、发布前检查清单、Owner 决策项）；`docs/PRODUCT-STATUS.md` 统一旧 R8 能力表与 R18-R21 用户委托 per-scope cgroup `memory.reclaim` 口径；`docs/RELEASE-READY.md` 加历史注记；更新 `UNRELEASED.{en,zh-CN}.md`、`docs/R20-ANON-ZRAM.md`。
 - 验证：定向 144 tests OK（R19 会计/fixture/引擎/归因/R19-C 分析、R20/R21、R18、发布打包、publication hygiene）；`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed）；`zam check`/`zam test`（202 passed）/`zam build` OK（产物 `16737994e4240fe0123817bdb04c3eeae8dfdf81adc5f3464938e0d6431f00af`）；`verify_project.py` PASS；shell syntax、`git diff --check` OK；最终 head 全量测试/CI 结果见 PR/Issue #79。
 - 仍未执行：R19-C/R20 真实效果实验 NOT RUN/BLOCKED；未合并 PR #63 或历史堆叠 PR，未创建版本号/tag/Release/安装包；未修改 PR #63。

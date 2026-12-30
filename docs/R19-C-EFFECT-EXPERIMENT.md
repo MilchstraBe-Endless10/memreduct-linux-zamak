@@ -52,7 +52,7 @@
   - 对照校正后的 workload P95 延迟增量 ≤ max(5 ms, 10% 对照 P95)；
   - workload 错误增量 ≤ 0；Host MemAvailable 低于 512 MiB 时停止；
   - 任一安全门触发即停止该 arm、记录 `safety_stop` 并标记 `FAIL`；T1 立即检查，等待 +30/+60/+300 期间每 0.5s 实时采样并执行运行时门（PSI、MemAvailable、窗口 P95/错误；treatment arm 额外实时执行原始 host refault file/anon 与 swap I/O 限值作为保守停止门）；违规保留在记录中，即使后续恢复也不能洗掉；
-  - 协议中的 host refault/swap 限值是 control-corrected：`control` arm 的实时探针不应用原始 host refault/swap 绝对限值（避免空闲对照窗被宿主机其他进程的 refault 误判 FAIL）；treatment arm 在事后 `analyze` 中按 Control 校正后的差值与阈值判定，`control` arm 自身的 refault/swap 速率也在事后 `analyze` 中按配置限值检查，超限时该 block 标记 invalid（`control_host_io_violation`），不得把不稳定对照当作干净基线；PSI、MemAvailable、窗口 P95/错误对三个 arm 仍实时生效；
+  - 协议中的 host refault/swap 限值是 control-corrected：`control` arm 的实时探针不应用原始 host refault/swap 绝对限值（避免空闲对照窗被宿主机其他进程的 refault 误判 FAIL）；treatment arm 在事后 `analyze` 中按 Control 校正后的差值与阈值判定，`control` arm 自身的 refault/swap 速率也在事后 `analyze` 中按配置限值检查，超限时该 block 标记 invalid（`control_host_io_violation`）并从收益统计排除，但仍独立评估 treatment 自身可检查的安全限值（如绝对 PSI/延迟/错误），保留违规并进入整体 FAIL，不得把不稳定对照当作干净基线；PSI、MemAvailable、窗口 P95/错误对三个 arm 仍实时生效；
   - 所有三个 arm（包括 `control`）的 `safety_stop` 都进入全局安全失败集合并强制整体 `FAIL`；CLI 结构化结果中的安全停止/错误（如 `refault`、`pressure_worse`、`swap_io`、`psi_rose`、`zram_unhealthy`、`disk_swap_active`、`error`、`cancelled`、`telemetry_missing`、`no_progress`、`zram_cost`、EAGAIN 不可验证等）同样记录为 fatal `safety_stop` 并强制 `FAIL`；`refused`/`no_action`/零 accepted 标记为无效 trial，不当作成功执行；即使 CLI 在 begin 锁忙等拒绝场景返回 rc=1 且带结构化 `status=3`/`stop=busy` JSON，也按 refused 处理而不是 fatal `safety_stop`；
   - 不完整/缺失观测为 `INCONCLUSIVE`。
 

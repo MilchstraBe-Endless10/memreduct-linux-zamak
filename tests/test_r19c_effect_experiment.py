@@ -430,6 +430,23 @@ class R19CAnalysisTest(unittest.TestCase):
             for item in invalid for reason in item["invalid_reasons"]))
         self.assertFalse(out["claims"]["net_benefit_claimed"])
 
+    def test_control_invalidation_keeps_treatment_safety_failure(self):
+        records = make_records(blocks=11)
+        ctrl = next(r for r in records
+                    if r["arm"] == "control" and r["block"] == 0)
+        ctrl["samples"]["t1"]["host"]["refault_file"] = 10000
+        quick = next(r for r in records
+                     if r["arm"] == "quick" and r["block"] == 0)
+        for label in ("t1", "30", "60", "300"):
+            quick["samples"][label]["host"]["psi_some_avg10"] = 20.0
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertTrue(out["safety_fail"])
+        self.assertTrue(any(
+            "psi_some_avg10" in violation
+            for violation in out["arm_verdicts"]["quick"]["safety_violations"]))
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
     def test_cli_classification_separates_fatal_refused_and_no_action(self):
         ok = r19c.classify_cli_result(0, {
             "status": 0, "stop": "none", "batches": 1,

@@ -870,7 +870,8 @@ def analyze(records, cfg=None, required_blocks=None):
                     entry["invalid_reasons"].extend(
                         f"control_host_io_violation:{v}"
                         for v in control_io_violations)
-            if entry["valid"]:
+            have_pair = isinstance(rec, dict) and isinstance(ctrl, dict)
+            if have_pair:
                 for label in SAMPLE_KEYS:
                     for side, obj in (("arm", rec), ("control", ctrl)):
                         sample = (obj.get("samples") or {}).get(label)
@@ -882,7 +883,7 @@ def analyze(records, cfg=None, required_blocks=None):
                             entry["valid"] = False
                             entry["invalid_reasons"].append(
                                 f"incomplete_{side}_window_{label}")
-            if entry["valid"]:
+            if have_pair:
                 for label in labels:
                     entry["adjusted"][label] = {}
                     for metric in METRICS:
@@ -903,13 +904,14 @@ def analyze(records, cfg=None, required_blocks=None):
                     entry["missing_metrics"].extend(
                         f"safety:{m}" for m in safety_missing)
                 entry["missing_metrics"] = sorted(set(entry["missing_metrics"]))
-                mem = entry["adjusted"]["t1"].get("mem_available_delta")
-                entry["benefit"] = {
-                    "t1_adjusted_mem_available_delta": mem,
-                    "meets_threshold": bool(
-                        mem is not None and
-                        mem >= cfg["min_mem_available_benefit_bytes"]),
-                }
+                if entry["valid"]:
+                    mem = entry["adjusted"]["t1"].get("mem_available_delta")
+                    entry["benefit"] = {
+                        "t1_adjusted_mem_available_delta": mem,
+                        "meets_threshold": bool(
+                            mem is not None and
+                            mem >= cfg["min_mem_available_benefit_bytes"]),
+                    }
             per_block.append(entry)
     aggregate = {}
     for arm in ARMS:
