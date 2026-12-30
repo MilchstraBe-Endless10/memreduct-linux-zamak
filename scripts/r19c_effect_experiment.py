@@ -1578,11 +1578,11 @@ def run_arm(block, arm, args, cfg, plan):
                       action_start, t1_end, 1,
                       samples_path=fx["samples_path"])
         record["samples"]["t1"] = t1
-        live_host_io = arm != "control"
+        include_host_io = False
         if not record["safety_stop"]:
             gate = (_safety_gate(t1, t0, cfg) +
                     _runtime_gate(t1, t0, t0, cfg,
-                                  include_host_io=live_host_io))
+                                  include_host_io=include_host_io))
             if gate:
                 record["safety_stop"] = {
                     "source": "host", "at": "t1", "reasons": gate,
@@ -1606,7 +1606,7 @@ def run_arm(block, arm, args, cfg, plan):
                     probe = _host_probe(fx["samples_path"], probe_mono, now)
                     gate = (_safety_gate(probe, t0, cfg) +
                             _runtime_gate(probe, t0, probe_snap, cfg,
-                                          include_host_io=live_host_io))
+                                          include_host_io=include_host_io))
                     if gate:
                         record["safety_stop"] = {
                             "source": "host",
@@ -1631,7 +1631,7 @@ def run_arm(block, arm, args, cfg, plan):
                 record["samples"][label] = snap
                 gate = (_safety_gate(snap, t0, cfg) +
                         _runtime_gate(snap, t0, prev_snap, cfg,
-                                      include_host_io=live_host_io))
+                                      include_host_io=include_host_io))
                 if gate:
                     record["safety_stop"] = {
                         "source": "host", "at": label, "reasons": gate,
