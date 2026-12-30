@@ -33,4 +33,4 @@ R19-B 在候选评分中把 cgroup v2 `workingset_refault_file` 的**生命周�
 9. 执行阶段 refault 计数器 reset：stop `refault`、batch delta `-1`。
 10. 既有 R19-A 归因/ABI、R19 执行会计、取消、PSI/Swap I/O 门与 GUI 遥测回归。
 
-验证命令与最终结果记录在 PR 及 `memory/SHORT_TERM.md`；正式 R19-C 隔离效果实验仍按 Issue #69 等待本修复合并后再启动。
+验证命令与最终结果记录在 PR 及 `memory/SHORT_TERM.md`；R19-C 效果验证按 Issue #69 的当前真实主机受控模式推进。

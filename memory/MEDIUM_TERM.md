@@ -2,13 +2,13 @@
 
 ## 2026-12-30 R22：R19 遗留收口与发布准备（Issue #79，基线 PR #78 merge `a9b5b28`）
 
-- R19-C 只读预检仍 `blocked=true`（`not_isolated_vm`、无 qemu/kvm/libvirt/可用容器运行时/镜像、宿主 MemAvailable 约 1.31 GB 低于 8 GiB）；正式实验仍 NOT RUN/BLOCKED，未触碰宿主 Swap/ZRAM/PAGEOUT/drop_caches。
+- R19-C 已切换为当前真实主机受控模式：`--preflight` 输出 `blocked=false`、`reasons=[]`、`execution_environment=real_host`，`--dry-run` 通过；真实受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 推进，未触碰宿主 Swap/ZRAM/PAGEOUT/drop_caches。
 - R19-A 收口：`pc_finish_v2` 要求 `accepted_bytes > 0` 且 scope 实测观测 > 0 才报 OK；零实测减少保持 PARTIAL（execution accepted 与 measured reduction 分离）；file 写入成功但 `memory.current` 不可读时最终归类 `telemetry_missing`（不伪装为 0），补 fixture 覆盖。
 - R19-B 收口：`no_progress` 纳入 `stop_early`，两 scope 零进展 fixture 断言 stop=no_progress、status=PARTIAL；`pc_finish_v2` 不把中止轮报告为 OK。
 - R19-C 收口：`analyze` 新增 `evaluate_control_host_io()`，Control 自身 host refault/swap 速率超限时标记 `control_host_io_violation` 并使 block invalid（从收益统计排除），但 treatment 自身可检查的安全限值（绝对 PSI/延迟/错误等）仍独立评估并进入整体 FAIL；补分析测试并同步协议文档。
 - 文档：新增 `docs/R22-RELEASE-READINESS.md`（PR #56-#63 堆叠盘点、产物/release notes 状态、发布前检查清单、Owner 决策项）；`docs/PRODUCT-STATUS.md` 统一旧 R8 能力表与 R18-R21 用户委托 per-scope cgroup `memory.reclaim` 口径；`docs/RELEASE-READY.md` 加历史注记；更新 `UNRELEASED.{en,zh-CN}.md`、`docs/R20-ANON-ZRAM.md`。
 - 验证：定向 144 tests OK（R19 会计/fixture/引擎/归因/R19-C 分析、R20/R21、R18、发布打包、publication hygiene）；`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed）；`zam check`/`zam test`（202 passed）/`zam build` OK（产物 `16737994e4240fe0123817bdb04c3eeae8dfdf81adc5f3464938e0d6431f00af`）；`verify_project.py` PASS；shell syntax、`git diff --check` OK；最终 head 全量测试/CI 结果见 PR/Issue #79。
-- 仍未执行：R19-C/R20 真实效果实验 NOT RUN/BLOCKED；未合并 PR #63 或历史堆叠 PR，未创建版本号/tag/Release/安装包；未修改 PR #63。
+- R19-C/R20 真实主机受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 与 R20 安全门推进；未合并 PR #63 或历史堆叠 PR，未创建版本号/tag/Release/安装包；未修改 PR #63。
 
 ## 2026-12-30 R21：anon/ZRAM 产品化收尾（Issue #77，基线 PR #76 merge `8ce5cf5`）
 
@@ -18,24 +18,24 @@
 - 文档/测试：新增 `docs/R21-PRODUCTIZATION.md`、`docs/release-notes/UNRELEASED.{en,zh-CN}.md` 草案（未发布），更新 `docs/PRODUCT-STATUS.md`、`docs/R20-ANON-ZRAM.md` 注记；新增 `tests/test_r21_productization.py` 并扩展 R20 产品 fixture 默认 opt-in 测试与 R11 安装预检断言。
 - Review Round 1 修复：Deep 菜单/F10 两步确认 worker 显式 opt-in；CLI 有效策略归一化（Quick 强制关闭）；preflight 校验 mm_stat/io_stat 字段、压缩比、256 MiB reserve 与至少 16 MiB 可用空间，畸形/满池 fail-closed。
 - 验证：R21 15 OK、R20 26 OK、R11 11 OK、policy bridge 13 OK、R19/R13/R12/R19b/发布打包/publication hygiene 全 OK；`test_smart_clean_ui` 47 OK；`zam check/test/build` OK（`zam test` 202 passed，最终 head 构建产物 `58e3b388caaf2e6598c4c29923be2f38809bf04cf72c2b968b2d71b507dba6b1`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head `1eb1f66` 全量 Python 测试 1579 tests OK（skipped=6、expected failures=1、880.127s），PR #78 已合并（merge commit `a9b5b2838f6446897aed340c636e26c6824c2143`），Issue #77 已关闭。
-- 仍未验证：R19-C（Issue #69）与 R20 真实 anon/ZRAM 效果实验 NOT RUN/BLOCKED；不宣称净收益，不操作宿主机 Swap/ZRAM/PAGEOUT/drop_caches，不修改 PR #63。
+- R19-C（Issue #69）与 R20 真实 anon/ZRAM 效果测量按当前真实主机受控入口推进；未取得原始数据前不宣称净收益，不操作宿主机 Swap/ZRAM/PAGEOUT/drop_caches，不修改 PR #63。
 
 ## 2026-12-30 R20：anon/ZRAM fail-closed 路径与收尾（PR #74 已合并；Issue #75 收尾）
 
 - R20（Issue #73）已合并到 `feat/r18-product-completeness`：PR #74，head `28aaeaa90ab620068a8cf6a3c176c9afcb5d761a`，merge commit `c668e9bcb41ed3ab17be2f97bcfa1954400d9190`；Issue #73 已评论并关闭。实现包含近期 `workingset_refault_anon` 250ms 窗口、unknown/重置 fail-closed、ZRAM/磁盘 Swap/PSI/Swap I/O 守卫、候选与结果审计字段，以及 R20 文档/测试。
 - R20 合并前验证：定向 86 tests OK；全量 1559 tests OK（skipped=6、expected failures=1、589.609s）；publication hygiene 3 OK；`verify_project.py` PASS；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `a1a444a8dc0a8b473873187d5e73a6bc52759be025baa4cdc4f0cf3073c5562c`）；`git diff --check` OK；远端 CI 6 success/1 skipped/0 failure。
 - R20 收尾 Issue #75（分支 `fix/issue-75-r20-handoff`，PR #76）：把 `refault_high`/`refault_unknown` 纳入结果归因拒绝分类，产品 finished-result 对 `refault_high` 归类 `refused`、对 `refault_unknown` 归类 `telemetry_missing`，并在 CLI/GUI 中英文停止原因中显式覆盖；合法空 anon scope（`inactive_anon=active_anon=anon_bytes=0`）归类 `no_anon` 而非 `telemetry_missing`；补齐纯评分、产品 fixture、归因和 UI 回归测试。定向验证 139 tests OK，`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed），`zam check/test/build` OK，`verify_project.py` PASS，publication hygiene 3 OK。
-- 仍未验证：R19-C 正式隔离效果实验（Issue #69）与 R20 真实 anon/ZRAM 效果实验仍 NOT RUN/BLOCKED；不宣称净收益，不操作宿主机 Swap/ZRAM、PAGEOUT 或 `/proc/sys/vm/drop_caches`。
+- R19-C（Issue #69）与 R20 真实 anon/ZRAM 效果测量按当前真实主机受控入口推进；未取得原始数据前不宣称净收益，不操作宿主机 Swap/ZRAM、PAGEOUT 或 `/proc/sys/vm/drop_caches`。
 
-## 2026-12-29 R19-C：隔离效果实验协议与预检（正式实验 NOT RUN）
+## 2026-12-29 R19-C：真实主机受控效果实验协议与预检
 
 - R19-C 协议、分析脚本、workload 与受保护运行入口已加入（Issue #69）：Control/Quick/Smart 至少 10 组配对、T0/T1/+30/+60/+300、对照校正 MemAvailable、PSI/refault/Swap I/O/延迟安全门；缺失/不完整观测归 INCONCLUSIVE/NOT_RUN，不宣称单次实验的持续收益。
-- 当前日常宿主机预检 blocked=true（未检测到隔离 VM、无可用隔离运行时/镜像、MemAvailable 低于 8 GiB）；正式高影响效果实验 NOT RUN/BLOCKED，需一次性隔离 VM 或明确授权的专用测试机；不得为 8–9 GiB used 目标扩大预算。
+- 2026-12-30 按 Owner 指示切换为当前真实主机受控模式：本地只读 meminfo/PSI/磁盘与用户委托 cgroup v2 `app.slice` 检查，`--preflight` 通过、`--dry-run` 通过；`--run` 需 `--owner-approved` 与安全门，`--pilot` 支持小规模验证；不得为 8–9 GiB used 目标扩大预算。
 
-## 2026-12-29 R19-B.1：refault 窗口语义修复，R19-C 仍待隔离实验
+## 2026-12-29 R19-B.1：refault 窗口语义修复与 R19-C 真实主机验证
 
 - R19-A.1（PR #66）与 R19-B（PR #67）已合入 `feat/r18-product-completeness`；Issue #68 修复提交 `a0070f8`（分支 `fix/issue-68-refault-window`）：候选评分改用 250ms 窗口近期 refault 增量，unknown/重置/scope 替换 fail-closed，`active_file<0` 归 telemetry_missing，溢出安全比例运算，JSON/CLI/GUI 候选审计显示窗口与 delta。
-- 当前阶段仍是 R19-C 前置修复；正式高影响效果验证仅在隔离 VM/一次性镜像/明确授权的专用测试机按 Issue #69 执行，不在日常桌面宿主机强制制造 eligible，不以 8–9 GiB used 为目标。
+- 当前阶段推进 R19-C 真实主机受控验证：按 Issue #69 使用有界 workload scope、显式预算与安全门，不在日常桌面宿主机强制制造 eligible，不以 8–9 GiB used 为目标。
 更新时间：2026-11-07；当前真实状态以本节为准，后续各节均为有日期的历史快照。
 
 ## 2026-11-07 当前补充：R5 v4 syscall 实际发生但被驻留量限幅；结果界面修正

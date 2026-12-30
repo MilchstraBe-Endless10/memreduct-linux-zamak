@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""R14 isolated-environment experiment plan / preflight / dry-run.
+"""R14 isolated-environment experiment plan / preflight / dry-run (historical archive).
+
+Historical note: the old environment preconditions in this script are obsolete
+and no longer block current validation.  Use r19c_effect_experiment.py for the
+current real-host controlled mode.
 
 The host has no suitable isolated Linux VM environment in R14 (no qemu/virsh,
 no accessible container runtime, and the host is under memory pressure).

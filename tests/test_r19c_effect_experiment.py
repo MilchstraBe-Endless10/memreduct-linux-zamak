@@ -150,6 +150,12 @@ class R19CPlanAndPreflightTest(unittest.TestCase):
                             r19c.make_plan(seed=124, blocks=10)["order"])
         self.assertEqual(plan["action"]["no_anon"], True)
         self.assertEqual(plan["claims"]["sustained_benefit"], False)
+        self.assertEqual(plan["execution_environment"], "real_host")
+        self.assertFalse(plan["pilot"])
+        pilot = r19c.make_plan(seed=123, blocks=1, pilot=True)
+        self.assertEqual(pilot["protocol_version"], "R19-C-v1-pilot")
+        self.assertTrue(pilot["pilot"])
+        self.assertEqual(pilot["acceptance"]["required_blocks"], 10)
 
     def test_plan_rejects_invalid_arms(self):
         with self.assertRaises(ValueError):
@@ -159,61 +165,81 @@ class R19CPlanAndPreflightTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             r19c.make_plan(blocks=0)
 
-    def test_preflight_blocks_without_isolated_vm(self):
-        base = {"reasons": [], "blocked": False}
-        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
-                mock.patch.object(r19c, "detect_virt_vm", return_value=None):
-            pf = r19c.preflight()
-        self.assertTrue(pf["read_only"])
-        self.assertTrue(pf["blocked"])
-        self.assertIn("not_isolated_vm", pf["reasons"])
-        self.assertFalse(pf["isolation"]["inside_isolated_vm"])
-
-    def test_preflight_allows_detected_vm_when_vm_checks_pass(self):
-        base = {"reasons": ["no_qemu_kvm"], "blocked": True}
+    def test_preflight_allows_healthy_real_host(self):
         mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": 6 * 1024 * MIB}
-        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
-                mock.patch.object(r19c, "detect_virt_vm", return_value="kvm"), \
-                mock.patch.object(r19c.r14, "read_meminfo", return_value=mem), \
-                mock.patch.object(r19c.r14, "disk_free_bytes",
+        delegated = {"available": True, "path": "/sys/fs/cgroup/app.slice",
+                     "controllers": ["cpu", "memory", "pids"],
+                     "subtree_control": ["cpu", "memory", "pids"]}
+        with mock.patch.object(r19c, "read_meminfo", return_value=mem), \
+                mock.patch.object(r19c, "disk_free_bytes",
                                   return_value=20 * 1024 * MIB), \
-                mock.patch.object(r19c.r14, "read_psi",
+                mock.patch.object(r19c, "read_psi",
                                   return_value={"some_avg10": 0.0}), \
                 mock.patch.object(r19c, "cgroup_v2_available",
                                   return_value=True), \
+                mock.patch.object(r19c, "delegated_memory_cgroup",
+                                  return_value=delegated), \
                 mock.patch.object(r19c.shutil, "which",
                                   return_value="/usr/bin/tool"):
             pf = r19c.preflight()
+        self.assertTrue(pf["read_only"])
         self.assertFalse(pf["blocked"], pf["reasons"])
         self.assertEqual(pf["reasons"], [])
-        self.assertTrue(pf["isolation"]["inside_isolated_vm"])
+        self.assertEqual(pf["execution_environment"], "real_host")
+        self.assertNotIn("isolation", pf)
+        self.assertTrue(pf["local_capacity"]["delegated_memory_cgroup"]["available"])
 
-    def test_preflight_blocks_vm_with_missing_cgroup_or_memory(self):
-        base = {"reasons": [], "blocked": False}
+    def test_preflight_blocks_missing_cgroup_capacity_and_tools(self):
         mem = {"MemTotal": 1 * 1024 * MIB, "MemAvailable": 512 * MIB}
-        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
-                mock.patch.object(r19c, "detect_virt_vm", return_value="kvm"), \
-                mock.patch.object(r19c.r14, "read_meminfo", return_value=mem), \
-                mock.patch.object(r19c.r14, "disk_free_bytes",
+        with mock.patch.object(r19c, "read_meminfo", return_value=mem), \
+                mock.patch.object(r19c, "disk_free_bytes",
                                   return_value=1 * 1024 * MIB), \
-                mock.patch.object(r19c.r14, "read_psi",
+                mock.patch.object(r19c, "read_psi",
                                   return_value={"some_avg10": 20.0}), \
                 mock.patch.object(r19c, "cgroup_v2_available",
                                   return_value=False), \
+                mock.patch.object(r19c, "delegated_memory_cgroup",
+                                  return_value={"available": False,
+                                                "path": None,
+                                                "controllers": [],
+                                                "subtree_control": []}), \
                 mock.patch.object(r19c.shutil, "which", return_value=None):
             pf = r19c.preflight()
         self.assertTrue(pf["blocked"])
-        for reason in ("no_cgroup_v2", "vm_mem_total_below_2gib",
-                       "vm_mem_available_below_1gib",
-                       "vm_disk_free_below_2gib", "vm_psi_high",
+        for reason in ("no_cgroup_v2", "no_delegated_memory_cgroup",
+                       "host_mem_total_below_2gib",
+                       "host_mem_available_below_1gib",
+                       "host_disk_free_below_2gib", "host_psi_high",
                        "no_systemd_run", "no_systemctl"):
             self.assertIn(reason, pf["reasons"])
 
+    def test_preflight_blocks_when_staging_has_no_space(self):
+        mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": 6 * 1024 * MIB}
+        with mock.patch.object(r19c, "read_meminfo", return_value=mem), \
+                mock.patch.object(r19c, "disk_free_bytes",
+                                  return_value=20 * 1024 * MIB), \
+                mock.patch.object(r19c, "read_psi",
+                                  return_value={"some_avg10": 0.0}), \
+                mock.patch.object(r19c, "cgroup_v2_available",
+                                  return_value=True), \
+                mock.patch.object(r19c, "delegated_memory_cgroup",
+                                  return_value={"available": True}), \
+                mock.patch.object(r19c, "_select_staging_base",
+                                  return_value={"base": None,
+                                                "filesystem": None,
+                                                "free_bytes": None,
+                                                "min_free_bytes": 2 * 1024 * MIB,
+                                                "reason": "host_staging_disk_free_below_min"}), \
+                mock.patch.object(r19c.shutil, "which",
+                                  return_value="/usr/bin/tool"):
+            pf = r19c.preflight()
+        self.assertTrue(pf["blocked"])
+        self.assertIn("host_staging_disk_free_below_2gib", pf["reasons"])
+
     def test_dry_run_is_read_only(self):
-        base = {"reasons": ["no_qemu_kvm"], "blocked": True}
+        pf = {"blocked": True, "reasons": ["host_psi_high"]}
         buf = io.StringIO()
-        with mock.patch.object(r19c.r14, "preflight", return_value=base), \
-                mock.patch.object(r19c, "detect_virt_vm", return_value=None), \
+        with mock.patch.object(r19c, "preflight", return_value=pf), \
                 contextlib.redirect_stdout(buf):
             rc = r19c.main(["--dry-run", "--blocks", "3"])
         self.assertEqual(rc, 0)
@@ -221,6 +247,7 @@ class R19CPlanAndPreflightTest(unittest.TestCase):
         self.assertTrue(payload["read_only"])
         self.assertFalse(payload["would_run"])
         self.assertEqual(payload["plan"]["blocks"], 3)
+        self.assertEqual(payload["plan"]["execution_environment"], "real_host")
         self.assertTrue(payload["preflight"]["blocked"])
 
 
@@ -230,24 +257,13 @@ class R19CGuardTest(unittest.TestCase):
             out = os.path.join(tmp, "out")
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
-                rc = r19c.main(["--run", "--inside-isolated-vm",
+                rc = r19c.main(["--run",
                                 "--out", out, "--workroot", tmp])
             self.assertEqual(rc, 2)
             self.assertIn("--owner-approved", err.getvalue())
             self.assertFalse(os.path.exists(out))
 
-    def test_run_requires_isolated_flag(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                rc = r19c.main(["--run", "--owner-approved",
-                                "--out", os.path.join(tmp, "out"),
-                                "--workroot", tmp])
-            self.assertEqual(rc, 2)
-            self.assertIn("--inside-isolated-vm", err.getvalue())
-            self.assertFalse(os.path.exists(os.path.join(tmp, "out")))
-
-    def test_run_requires_ten_blocks_and_traceability(self):
+    def test_run_requires_out_workroot_commit_and_blocks_or_pilot(self):
         pf = {"blocked": False, "reasons": []}
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "out")
@@ -255,33 +271,63 @@ class R19CGuardTest(unittest.TestCase):
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     rc = r19c.main(["--run", "--owner-approved",
-                                    "--inside-isolated-vm", "--blocks", "9",
+                                    "--blocks", "9",
                                     "--out", out, "--workroot", tmp,
-                                    "--commit", "abc", "--image", "img"])
+                                    "--commit", "abc"])
                 self.assertEqual(rc, 2)
                 self.assertIn("10 paired blocks", err.getvalue())
                 self.assertFalse(os.path.exists(out))
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err):
                     rc = r19c.main(["--run", "--owner-approved",
-                                    "--inside-isolated-vm", "--out", out,
-                                    "--workroot", tmp])
+                                    "--out", out, "--workroot", tmp])
                 self.assertEqual(rc, 2)
                 self.assertIn("--commit", err.getvalue())
                 self.assertFalse(os.path.exists(out))
 
+    def test_run_pilot_allows_smaller_block_count_without_benefit_claim(self):
+        pf = {"blocked": False, "reasons": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            with mock.patch.object(r19c, "preflight", return_value=pf), \
+                    mock.patch.object(r19c, "run_experiment") as run:
+                rc = r19c.main(["--run", "--owner-approved", "--pilot",
+                                "--blocks", "1", "--out", out,
+                                "--workroot", tmp, "--commit", "abc"])
+            self.assertEqual(rc, 0)
+            run.assert_called_once()
+            args, _cfg = run.call_args
+            self.assertEqual(args[0].blocks, 1)
+            self.assertEqual(args[0].image, "real-host")
+            self.assertTrue(args[0].pilot)
+
+    def test_run_pilot_refuses_ten_or_more_blocks(self):
+        pf = {"blocked": False, "reasons": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            with mock.patch.object(r19c, "preflight", return_value=pf):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = r19c.main(["--run", "--owner-approved", "--pilot",
+                                    "--blocks", "10", "--out", out,
+                                    "--workroot", tmp, "--commit", "abc"])
+            self.assertEqual(rc, 2)
+            self.assertIn("pilot requires fewer than 10 blocks",
+                          err.getvalue())
+            self.assertFalse(os.path.exists(out))
+
     def test_run_refuses_blocked_preflight(self):
-        pf = {"blocked": True, "reasons": ["not_isolated_vm"]}
+        pf = {"blocked": True, "reasons": ["host_psi_high"]}
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "out")
             err = io.StringIO()
             with mock.patch.object(r19c, "preflight", return_value=pf), \
                     contextlib.redirect_stderr(err):
                 rc = r19c.main(["--run", "--owner-approved",
-                                "--inside-isolated-vm",
-                                "--out", out, "--workroot", tmp])
+                                "--out", out, "--workroot", tmp,
+                                "--commit", "abc"])
             self.assertEqual(rc, 2)
-            self.assertIn("isolated_environment_blocked", err.getvalue())
+            self.assertIn("real_host_preflight_blocked", err.getvalue())
             self.assertFalse(os.path.exists(out))
 
 
@@ -314,6 +360,27 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertEqual(out["per_block"][0]["block"], 0)
         self.assertEqual(out["action_summary"]["quick"][0]["accepted_bytes"],
                          10 * MIB)
+
+    def test_pilot_analysis_never_claims_net_benefit(self):
+        out = r19c.analyze(make_records(), pilot=True)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertTrue(out["pilot"])
+        self.assertIn("pilot_only_no_benefit_claim", out["reasons"])
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
+    def test_analyze_cli_reads_pilot_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "records.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"meta": {"pilot": True},
+                           "records": make_records()}, f)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = r19c.main(["--analyze", path])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["pilot"])
+        self.assertFalse(payload["claims"]["net_benefit_claimed"])
 
     def test_incomplete_blocks_are_inconclusive(self):
         out = r19c.analyze(make_records(blocks=9))
@@ -549,9 +616,43 @@ class R19CAnalysisTest(unittest.TestCase):
         staged = r19c._neutral_workload_root()
         try:
             self.assertFalse(r19c._has_protected_token(staged))
+            self.assertNotEqual(r19c._filesystem_type(staged), "tmpfs")
         finally:
             import shutil
             shutil.rmtree(staged, ignore_errors=True)
+
+    def test_neutral_staging_falls_back_when_workroot_is_small(self):
+        workroot = tempfile.mkdtemp(prefix="r19c-small-", dir="/var/tmp")
+        staged = None
+        try:
+            def free(path):
+                return 1 * MIB if path == workroot else 20 * 1024 * MIB
+            with mock.patch.object(r19c, "disk_free_bytes", side_effect=free):
+                staged = r19c._neutral_workload_root(
+                    workroot, min_free_bytes=2 * MIB)
+            self.assertFalse(staged.startswith(workroot + os.sep))
+        finally:
+            import shutil
+            shutil.rmtree(workroot, ignore_errors=True)
+            if staged:
+                shutil.rmtree(staged, ignore_errors=True)
+
+    def test_neutral_staging_retries_protected_random_suffix(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            bad = os.path.join(tmp, "r19c-arm-mrl12345")
+            good = os.path.join(tmp, "r19c-arm-safe123")
+            os.makedirs(bad)
+            os.makedirs(good)
+            selected = {"base": tmp, "filesystem": "ext4",
+                        "free_bytes": 20 * 1024 * MIB,
+                        "min_free_bytes": 1, "reason": None}
+            with mock.patch.object(r19c, "_select_staging_base",
+                                   return_value=selected), \
+                    mock.patch.object(r19c.tempfile, "mkdtemp",
+                                      side_effect=[bad, good]):
+                got = r19c._neutral_workload_root(tmp, min_free_bytes=1)
+            self.assertEqual(got, good)
+            self.assertFalse(os.path.exists(bad))
 
     def test_analyze_cli_reads_file(self):
         with tempfile.TemporaryDirectory() as tmp:

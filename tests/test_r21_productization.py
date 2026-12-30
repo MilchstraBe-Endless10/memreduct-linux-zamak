@@ -259,13 +259,14 @@ class ProductPolicyContractTest(unittest.TestCase):
     def test_docs_and_unreleased_notes_state_boundaries(self):
         doc = (ROOT / "docs" / "R21-PRODUCTIZATION.md").read_text(
             encoding="utf-8")
-        for phrase in ("opt-in", "NOT RUN / BLOCKED", "不宣称净收益",
+        for phrase in ("opt-in", "真实主机受控", "不宣称净收益",
                        "check-anon-preflight.sh"):
             self.assertIn(phrase, doc)
         for name, phrases in (
-            ("UNRELEASED.en.md", ("draft only", "opt-in", "NOT RUN / BLOCKED",
+            ("UNRELEASED.en.md", ("draft only", "opt-in",
+                                  "Real-host controlled validation",
                                   "does not claim net memory gain")),
-            ("UNRELEASED.zh-CN.md", ("仅为草案", "opt-in", "NOT RUN / BLOCKED",
+            ("UNRELEASED.zh-CN.md", ("仅为草案", "opt-in", "真实主机受控验证",
                                      "不宣称净收益")),
         ):
             text = (ROOT / "docs" / "release-notes" / name).read_text(

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """R19-C reproducible file-first workload and request-latency probe.
 
-This script is intended to run inside a disposable isolated VM or a dedicated
-approved test host, in its own systemd user scope.  It creates:
+This script runs on the current real host inside a bounded systemd user scope
+created by the R19-C harness.  It creates:
 
   - a cold file-backed fixture (mmap + MADV_COLD) that the product engine may
     reclaim;
@@ -229,10 +229,11 @@ def main(argv=None):
 
     if args.age_s > 0:
         time.sleep(args.age_s)
+    loop_start = time.monotonic()
 
     while not stop_event.is_set():
         now = time.monotonic()
-        if now - start_mono >= args.duration:
+        if now - loop_start >= args.duration:
             break
         offset = rng.randrange(0, max_offset + 1, PAGE) if max_offset else 0
         t0 = time.perf_counter_ns()
@@ -268,7 +269,7 @@ def main(argv=None):
             atomic_json(args.progress_file, progress_payload)
             last_progress = now
         if interval_s > 0:
-            remaining = args.duration - (time.monotonic() - start_mono)
+            remaining = args.duration - (time.monotonic() - loop_start)
             if remaining <= 0:
                 break
             stop_event.wait(min(interval_s, remaining))

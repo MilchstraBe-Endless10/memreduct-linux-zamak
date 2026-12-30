@@ -3,11 +3,11 @@
 状态：**准备与盘点文档 — 未决定版本号、未创建 tag/Release/安装包，未合并 PR #63 或历史堆叠 PR。**
 日期：2026-12-30；Issue #79；基线：`feat/r18-product-completeness` @ `a9b5b2838f6446897aed340c636e26c6824c2143`（R21 / PR #78 merge commit）。
 
-## 1. R19-C / R20 真实效果实验现状
+## 1. R19-C / R20 真实效果验证现状
 
-- 2026-12-30 只读预检仍为 `blocked=true`：`not_isolated_vm`、`no_qemu_kvm`、`no_libvirt`、`no_accessible_container_runtime`、`no_other_vm_runtime`、`no_existing_vm_image`、`host_mem_available_below_8gib`。
-- 当前宿主 `MemAvailable` 约 1.31 GB（低于 8 GiB 门槛）；`systemd-nspawn`/`unshare`/`bwrap` 共享宿主内核与 swap，不能替代隔离 VM。
-- **R19-C 正式实验（Issue #69）与 R20 真实 anon/ZRAM 效果实验仍为 NOT RUN / BLOCKED**；无 Control/Quick/Smart 原始数据，不宣称净收益、压缩节省或延迟改善。发布前如需真实效果结论，必须先提供一次性隔离 VM/可销毁镜像或明确授权的专用测试机并取得 Owner 批准。
+- 2026-12-30 当前真实主机只读预检 `blocked=false`、`reasons=[]`、`execution_environment=real_host`：cgroup v2 可用，用户委托 `app.slice` 暴露 `cpu memory pids` 且 `memory` 可委托；`systemd-run`/`systemctl` 可用；`MemTotal` 15.44 GiB、`MemAvailable` 约 1.18 GB、磁盘可用约 119 GB、PSI some avg10 = 0.71，均满足真实主机门限。
+- R19-C `--dry-run` 已通过（`would_run=false`，未启动 workload、未写 cgroup、未修改 swap/ZRAM）；R20 只读 `scripts/check-anon-preflight.sh` 输出 `anon_runtime_ready=yes`、`zram_healthy_devices=1`、`disk_swap=yes`，未修改宿主 Swap/ZRAM。
+- **R19-C 与 R20 真实主机受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据**；在取得原始数据前不宣称净收益、压缩节省或延迟改善。发布前如需真实效果结论，应先完成该受控验证并在 Issue #69 记录原始 JSON/CSV 与 SHA-256。
 
 ## 2. PR 堆叠盘点（2026-12-30）
 
@@ -18,11 +18,11 @@
 | #56 | R11-FINAL: production-release build, installer wiring, GUI polish, auto-clean acceptance | `main` | `capy/r11-final-production-release` @ `948fe2a` | OPEN Draft | 历史 release 候选；`docs/RELEASE-READY.md` 记录 R11 验收，未合并 |
 | #57 | R12: per-scope anonymous reclaim prototype, controlled experiment and R12 docs | `feat/r11-release` | `feat/r12-anon-reclaim` @ `e553ce4` | OPEN Draft | 堆叠中间层 |
 | #58 | R13: swap backend diagnosis, cold anon evidence, layered planner and anon safety corrections | `feat/r12-anon-reclaim` | `feat/r13-cold-anon` @ `7f0f919` | OPEN Draft | 堆叠中间层 |
-| #59 | R14: ZRAM swap root cause, cold capacity, isolated experiment plan, and feasibility decision | `feat/r13-cold-anon` | `feat/r14-zram-path` @ `8c81624` | OPEN Draft | 堆叠中间层 |
+| #59 | R14: ZRAM swap root cause, cold capacity, experiment plan, and feasibility decision | `feat/r13-cold-anon` | `feat/r14-zram-path` @ `8c81624` | OPEN Draft | 堆叠中间层 |
 | #60 | docs: R15 independent experiment and conditional-go decision | `feat/r14-zram-path` | `feat/r15-independent-experiment` @ `a3cdfce` | OPEN Draft | 堆叠中间层 |
 | #61 | R16: zram lifecycle safety, multi-zram budget fix, experiment environment prep | `feat/r15-independent-experiment` | `capy/r16-zram-lifecycle-safety` @ `1a93516` | OPEN Draft | 堆叠中间层 |
 | #62 | R17: unified product clean engine, multi-ZRAM accounting, local GUI/CLI entry | `feat/r16-experiment-readiness` | `feat/r17-product-clean` @ `5741392` | OPEN Draft | 堆叠中间层 |
-| #63 | R18: product completeness, unified multi-ZRAM, auto trigger, GUI result fixes | `feat/r17-product-clean` | `feat/r18-product-completeness` @ `a9b5b28` | OPEN Draft | 已含 R18-R21（含 PR #78）；head CI 已通过；`mergeStateStatus=CLEAN` |
+| #63 | R18: product completeness, unified multi-ZRAM, auto trigger, GUI result fixes | `feat/r17-product-clean` | `feat/r18-product-completeness` @ `c499b28` | OPEN Draft | 已含 R18-R22（含 PR #78/#80）；head CI 全绿；`mergeStateStatus=CLEAN` |
 
 说明：
 
@@ -46,14 +46,14 @@
 3. 在最终 `main` 重新构建 production-release profile，核对 4-gate disassembly（`mr_production_clean_enabled=1`、跨进程/advise/workingset gate 默认关闭）、`--check-production-release` 与已安装状态边界。
 4. 重跑发布前验证：全量 Python 测试、`verify_project.py`、`bash -n scripts/*.sh scripts/ci/*.sh`、`zam check .`、`zam test .`、`zam build .`、`git diff --check`，并绑定最终 commit SHA。
 5. 更新 `CHANGELOG.md`、正式版本 release notes（中英文）、`packaging/PKGBUILD.release` 的版本/tarball SHA-256；执行 `scripts/package-release.sh` 并解包复验 `SHA256SUMS` 与 `production-release-sha256.txt`。
-6. 若发布口径需要真实效果结论：先解除 Issue #69 / R20 实验 BLOCKED（隔离 VM + Owner 批准）；否则发布说明必须继续明确 NOT RUN、不宣称净收益。
-7. 复核 `docs/PRODUCT-STATUS.md`、`docs/RELEASE-READY.md`、`docs/R22-RELEASE-READINESS.md` 的口径一致，关闭已核对的历史 Issue（#44/#33/#64），保留 #69 直到实验完成。
+6. 若发布口径需要真实效果结论：按当前真实主机受控入口完成 Issue #69 / R20 测量并记录原始数据；未完成时发布说明必须明确不宣称净收益。
+7. 复核 `docs/PRODUCT-STATUS.md`、`docs/RELEASE-READY.md`、`docs/R22-RELEASE-READINESS.md` 的口径一致，关闭已核对的历史 Issue（#44/#33/#64），保留 #69 直到真实主机测量完成。
 
 ## 5. 需 Owner 决策 / 阻塞项
 
 - 版本号、tag、GitHub Release 与公开发布批准（当前未决定）。
 - PR #56-#63 堆叠的合并/重定向策略与是否合并 PR #63（当前 Draft/OPEN，未合并）。
-- 是否在 beta 发布前执行 R19-C/R20 真实隔离实验（当前环境 BLOCKED，需要隔离 VM/专用测试机与批准）。
+- 是否在 beta 发布前完成 R19-C/R20 当前真实主机受控测量（预检与 dry-run 已通过，按受控入口推进）。
 - 是否将用户委托 per-scope 路径之外的 Architecture B（特权 helper / 系统级 ZRAM/Swap 配置）产品化（需独立 ADR/威胁模型，当前不做）。
 - 旧内核缺少 `file_dirty`/`file_writeback`/`refault` 时是否维持 fail-closed 跳过文件候选（当前保守行为，非本轮缺陷）。
 
