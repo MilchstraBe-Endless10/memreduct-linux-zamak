@@ -103,7 +103,9 @@ python3 scripts/r19c_effect_experiment.py --run \
 - cgroup v2：`/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice` 暴露 `cpu memory pids`，`cgroup.subtree_control` 为 `cpu memory pids` 且可写；`systemd-run`/`systemctl` 可用；
 - 只读观测：`MemTotal = 16,575,193,088 B`（15.44 GiB）、`MemAvailable = 1,182,756,864 B`、磁盘可用 `119,166,631,936 B`、PSI some avg10 = 0.71；
 - `--dry-run`：`dry_run=true`、`would_run=false`、`plan.execution_environment=real_host`、未启动 workload、未写 cgroup、未修改 swap/ZRAM；
-- 真实主机受控 pilot（2026-12-30，commit `0c8b5e5`，fixture 64/8/16/32 MiB，1 block）：Quick 真实执行 `accepted_bytes=32237568`、2 batches，candidate_audit 命中 workload scope（`reason=ok`）；随后 host-wide refault/swap 实时安全门触发（`refault_file_rate`、`refault_anon_rate`、`pswpin_rate` 超限），Quick 在 T1 停止，Control 在 during_30 因 PSI 门停止，pilot 判定 `FAIL` 且 `net_benefit_claimed=false`。该结果证明真实执行与安全门生效，不宣称净收益；完整 10-block 仍需在满足安全门的窗口执行并记录。
+- 真实主机受控 pilot A（2026-12-30，commit `0c8b5e5`，fixture 64/8/16/32 MiB，1 block）：Quick 真实执行 `accepted_bytes=32237568`、2 batches，candidate_audit 命中 workload scope（`reason=ok`）；随后 host-wide refault/swap 实时安全门触发（`refault_file_rate=2917>64`、`refault_anon_rate=2810>64`、`pswpin_rate=2552>2000`），Quick 在 T1 停止，Control 在 during_30 因 PSI full 5.06 停止，Smart 在 T0 因 PSI full 5.33 不满足可比性；pilot 判定 `FAIL`、`pilot=true`、`net_benefit_claimed=false`。
+- 真实主机受控 pilot B（2026-12-30，commit `85c3f92`，fixture 16/4/4/8 MiB，1 block）：Control 采集 T0/T1/+30/+60 后在 during_300 因 PSI 相对增加（some +1.09、full +1.29）停止；Quick/Smart 因 8 MiB 预算落在宿主 MemAvailable 自然波动内返回 `no_target`，且 T1 仍触发 live host refault 安全门（`refault_file_rate=2793/137>64`、`refault_anon_rate=877/306>64`）；pilot 判定 `FAIL`、`pilot=true`、`net_benefit_claimed=false`。
+- 两个 pilot 均为真实主机受控测量：证明真实执行路径、workload scope 候选命中、实时安全门与 pilot 不宣称收益的行为；未放宽任何安全门。完整 10-block 仍需在满足安全门的窗口执行并记录原始 JSON/CSV 与 SHA-256。
 
 ## 6. 下一步
 

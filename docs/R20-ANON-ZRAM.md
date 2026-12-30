@@ -96,7 +96,7 @@ OK
 ## 当前验证状态与剩余风险
 
 - **当前真实主机 anon/ZRAM 运行时预检**：`scripts/check-anon-preflight.sh` 只读输出 `anon_policy=opt_in anon_default=off cgroup_v2=yes swap_status=readable swap_devices=3 disk_swap=yes zram_devices=1 zram_healthy_devices=1 zram_unhealthy_devices=0 zram_unknown_devices=0 zram_swap_devices=1 zram_room_logical_bytes=460726272 zram_room_anon_bytes=460726272 zram_room_physical_bytes=0 anon_runtime_ready=yes install=not_run`；说明运行时路径可用，未修改 Swap/ZRAM，也未执行系统 PAGEOUT。
-- **R20 真实匿名页/ZRAM 效果测量**：待按真实主机受控入口（显式 `--allow-anon`、有界预算与全部安全门）执行并记录原始数据；在取得原始数据前不宣称任何净收益、延迟或压缩率结论，不补造数据。
+- **R20 真实匿名页/ZRAM 受控入口**：已用当前真实主机上的有界 `app-r19c-r20-*` workload scope 验证 `memreduct-cli --clean --mode smart --allow-anon`；CLI 报告 `anon_policy=opt_in`、`allow_anon=1`、`zram_healthy_devices=1`、`zram_unhealthy_devices=0`，因新鲜匿名缓冲仍为 active（`inactive_anon=0`）按 `no_anon`/`no_target` fail-closed 返回，未执行匿名写入、未修改 Swap/ZRAM、未执行 PAGEOUT；在取得有效匿名候选与原始数据前不宣称任何净收益、延迟或压缩率结论。
 - **R19-C 效果实验**：按 `docs/R19-C-EFFECT-EXPERIMENT.md` 的当前真实主机受控模式执行（Issue #69）；预检与 dry-run 已通过，受控测量结果随后记录。
 - 匿名路径仍依赖内核/驱动对 `memory.stat`、`workingset_refault_anon`、`memory.pressure`、ZRAM 与 swap 的正确暴露；字段缺失或异常时 fail-closed 拒绝，但这会降低可回收机会。
 - 最近窗口阈值（10%/s）、active 惩罚（1/8）、local PSI 门（15/8）与批次 32 MiB 上限为保守默认值，尚未经过真实主机效果验证；后续需用受保护入口评估，不应用本阶段结果宣称效果。
