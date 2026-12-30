@@ -751,6 +751,23 @@ def evaluate_safety(entry, rec, ctrl, cfg):
     return violations, sorted(set(missing))
 
 
+def evaluate_control_host_io(ctrl, cfg):
+    violations = []
+    for label in POST_LABELS:
+        for metric, limit, name in (
+            ("refault_file_pages_per_s",
+             cfg["max_refault_file_pages_per_s"], "refault_file"),
+            ("refault_anon_pages_per_s",
+             cfg["max_refault_anon_pages_per_s"], "refault_anon"),
+            ("pswpin_pages_per_s", cfg["max_swap_pages_per_s"], "pswpin"),
+            ("pswpout_pages_per_s", cfg["max_swap_pages_per_s"], "pswpout"),
+        ):
+            value = metric_value(ctrl, label, metric)
+            if value is not None and value > limit:
+                violations.append(f"{label}:{name}={value}>{limit}")
+    return violations
+
+
 def analyze(records, cfg=None, required_blocks=None):
     cfg = merge_cfg(cfg)
     if required_blocks is not None:
@@ -846,6 +863,13 @@ def analyze(records, cfg=None, required_blocks=None):
             if isinstance(ctrl, dict) and ctrl.get("safety_stop"):
                 entry["valid"] = False
                 entry["invalid_reasons"].append("control_safety_stop")
+            if isinstance(ctrl, dict):
+                control_io_violations = evaluate_control_host_io(ctrl, cfg)
+                if control_io_violations:
+                    entry["valid"] = False
+                    entry["invalid_reasons"].extend(
+                        f"control_host_io_violation:{v}"
+                        for v in control_io_violations)
             if entry["valid"]:
                 for label in SAMPLE_KEYS:
                     for side, obj in (("arm", rec), ("control", ctrl)):

@@ -1,5 +1,10 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2026-12-30 R22 收口补充（Issue #79）
+
+- R19-A/B/C 历史交接项已修复：零实测减少不再报 OK；`memory.current` 不可读按 `telemetry_missing`；`no_progress` 纳入 early-stop；R19-C `analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 使 block invalid。
+- R19-C 隔离预检仍 `blocked=true`（无隔离 VM/镜像、宿主可用内存低于 8 GiB），正式效果实验仍 **NOT RUN / BLOCKED**；R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
+
 ## 2026-12-30 R21 产品化补充（Issue #77）
 
 - anon/ZRAM 路径改为显式 opt-in，默认关闭：Quick 与自动清理保持 file-only；CLI 需 `--allow-anon`（`--no-anon` 兼容）；GUI Smart/Deep 在确认页明确提示冷匿名页为 opt-in，点击 Execute 后才启用；保留全部 PSI/refault/Swap I/O/ZRAM/disk-swap/identity/取消安全门与冻结 ABI。
@@ -16,7 +21,8 @@
 |---|---|---|
 | 默认均衡清理（sync/compact 路径） | 可用，默认 profile **gate=0**（opt-in 安装、默认关闭） | M0 链路；R8-R1..R5 验收 |
 | 单进程 PAGEOUT（M1 workingset helper） | 已安装未启用；**真机已执行 4 次** | advised==accepted（6 批 67 MiB 实测）；本机 swap 持续活动下 gate 2 限每轮 1 批后停；R8-R7 §2.3 |
-| cgroup 级 memory.reclaim | **未实现**（helper 零副作用拒绝） | 不得在产品文档宣称 |
+| 用户委托 per-scope cgroup v2 `memory.reclaim` | **已实现**（R18-R21 产品路径；file-only 默认，匿名页需显式 opt-in） | 仅普通用户 delegated subtree；不新增 root helper/daemon，不修改系统 Swap/ZRAM |
+| 特权 helper 级 cgroup 回收 / Architecture B 系统级配置 | **未实现**（helper 零副作用拒绝） | 需独立 ADR、威胁模型与 Owner 批准；不得在产品文档宣称 |
 | 安装/回滚/重装 | 真机闭环 VERIFIED | 事务化安装器 + 逐文件 SHA 复验 + 备份目录 |
 | Polkit 认证链 | 授权→helper root 启动 VERIFIED；对话框/取消路径**环境性不可测**（empower 组全放行） | 处置建议见 R5 报告 §3.6 |
 
@@ -36,5 +42,5 @@
 3. 卡顿场景 → **已实测**：清理后 60–300 s 切回，延迟 +196 ms（zram 解压主导）。
 4. 默认均衡清理是否调整 → 待数据。
 5. 应用级清理选择 → **值得做，按应用 opt-in**（不支持自动全选）。
-6. 新回收机制（如 cgroup memory.reclaim）→ 本树未实现；需独立 ADR +
-   威胁模型 + Owner 批准，当前**不建议**。
+6. 特权 helper 级 cgroup 回收 / Architecture B 系统级 ZRAM/Swap 配置 → 本树未实现；需独立 ADR +
+   威胁模型 + Owner 批准，当前**不建议**。用户委托 per-scope cgroup v2 `memory.reclaim` 已由 R18-R21 实现并默认 file-only。

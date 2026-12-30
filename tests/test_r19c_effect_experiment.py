@@ -415,6 +415,21 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertTrue(out["global_safety_stops"])
         self.assertEqual(out["global_safety_stops"][0]["arm"], "control")
 
+    def test_control_host_io_violation_invalidates_block(self):
+        records = make_records()
+        ctrl = next(r for r in records
+                    if r["arm"] == "control" and r["block"] == 0)
+        ctrl["samples"]["t1"]["host"]["refault_file"] = 10000
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertEqual(out["complete_blocks"], 9)
+        invalid = [i for i in out["invalid_samples"] if i["block"] == 0]
+        self.assertTrue(invalid)
+        self.assertTrue(any(
+            "control_host_io_violation" in reason
+            for item in invalid for reason in item["invalid_reasons"]))
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+
     def test_cli_classification_separates_fatal_refused_and_no_action(self):
         ok = r19c.classify_cli_result(0, {
             "status": 0, "stop": "none", "batches": 1,

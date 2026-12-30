@@ -1545,6 +1545,7 @@ static int pc_execute_action(const struct mr_pc_action *a)
     int64_t scope_psi_after = before.local_psi;
     int64_t scope_psi_peak = before.local_psi;
     int action_ok = 0;
+    int current_unreadable = 0;
     if (a->kind == MR_PC_ACTION_FILE) {
         struct mr_bal_exec_config ec;
         memset(&ec, 0, sizeof ec);
@@ -1574,6 +1575,8 @@ static int pc_execute_action(const struct mr_pc_action *a)
                 observed_file = er.scope_file_before - er.scope_file_after;
             const char *estop = pc_map_exec_stop(er.stop_reason);
             pc_set_stop(estop);
+            current_unreadable = er.scope_current_before < 0 ||
+                                 er.scope_current_after < 0;
             if (er.stop_reason == MR_BAL_EXEC_STOP_NO_COLD_PAGES ||
                 er.stop_reason == MR_BAL_EXEC_STOP_LOW_YIELD ||
                 er.stop_reason == MR_BAL_EXEC_STOP_EAGAIN_ASK_UNMET ||
@@ -1885,6 +1888,10 @@ static int pc_execute_action(const struct mr_pc_action *a)
             pc_set_stop("target_met");
             pc.phase_done = 1;
         }
+    }
+    if (current_unreadable && !mr_ra_stop_is_error(pc.res.stop)) {
+        pc_set_stop("telemetry_missing");
+        pc.phase_done = 1;
     }
     struct pc_scope *s = &pc.scopes[a->scope_index];
     int64_t action_duration_ms = pc_now_ms() - action_start_ms;
@@ -2386,6 +2393,7 @@ static int pc_finish_v2(struct mr_pc_result_v2 *out)
                      strcmp(pc.res.stop, "zram_unhealthy") == 0 ||
                      strcmp(pc.res.stop, "zram_cost") == 0 ||
                      strcmp(pc.res.stop, "no_gain") == 0 ||
+                     strcmp(pc.res.stop, "no_progress") == 0 ||
                      strcmp(pc.res.stop, "no_anon") == 0 ||
                      strcmp(pc.res.stop, "psi_rose") == 0 ||
                      strcmp(pc.res.stop, "telemetry_missing") == 0;
@@ -2437,6 +2445,7 @@ static int pc_finish_v2(struct mr_pc_result_v2 *out)
     } else if (pc.res.batches == 0) {
         pc.res.status = MR_PC_REFUSED;
     } else if (pc.res.execution_outcome == MR_RA_EXEC_ACCEPTED &&
+               pc.res.accepted_bytes > 0 && measured > 0 &&
                pc.target_kind == MR_PC_TARGET_NONE && !stop_early) {
         pc.res.status = MR_PC_OK;
     } else {
