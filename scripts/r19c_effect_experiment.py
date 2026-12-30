@@ -590,11 +590,12 @@ def _neutral_workload_root(workroot=None, min_free_bytes=2 * GIB):
             f"no neutral non-tmpfs workload staging path with "
             f"{min_free_bytes} free bytes: {selected['reason']}; provide a "
             f"file-backed --workroot with capacity or make /var/tmp writable")
-    path = tempfile.mkdtemp(prefix="r19c-arm-", dir=selected["base"])
-    if _has_protected_token(path):
+    for _ in range(20):
+        path = tempfile.mkdtemp(prefix="r19c-arm-", dir=selected["base"])
+        if not _has_protected_token(path):
+            return path
         shutil.rmtree(path, ignore_errors=True)
-        raise RuntimeError("workload staging path contains a protected token")
-    return path
+    raise RuntimeError("workload staging path contains a protected token")
 
 
 def _workload_python():

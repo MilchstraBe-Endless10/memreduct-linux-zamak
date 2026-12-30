@@ -637,6 +637,23 @@ class R19CAnalysisTest(unittest.TestCase):
             if staged:
                 shutil.rmtree(staged, ignore_errors=True)
 
+    def test_neutral_staging_retries_protected_random_suffix(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            bad = os.path.join(tmp, "r19c-arm-mrl12345")
+            good = os.path.join(tmp, "r19c-arm-safe123")
+            os.makedirs(bad)
+            os.makedirs(good)
+            selected = {"base": tmp, "filesystem": "ext4",
+                        "free_bytes": 20 * 1024 * MIB,
+                        "min_free_bytes": 1, "reason": None}
+            with mock.patch.object(r19c, "_select_staging_base",
+                                   return_value=selected), \
+                    mock.patch.object(r19c.tempfile, "mkdtemp",
+                                      side_effect=[bad, good]):
+                got = r19c._neutral_workload_root(tmp, min_free_bytes=1)
+            self.assertEqual(got, good)
+            self.assertFalse(os.path.exists(bad))
+
     def test_analyze_cli_reads_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "records.json")
