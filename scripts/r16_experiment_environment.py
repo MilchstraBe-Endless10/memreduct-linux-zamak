@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """R16 independent experiment environment plan / preflight / prepare / cleanup.
 
+Historical archive: old environment preconditions in this script are obsolete
+and no longer block current validation; use r19c_effect_experiment.py for
+the current real-host controlled mode.
+
 Read-only by default.  ``prepare`` only runs with ``--execute`` and
 ``--owner-approved`` inside an explicitly marked isolated VM (or a fixture
 root used by tests); it never starts a VM, downloads an image, or changes the

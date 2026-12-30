@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """R19-C reproducible file-first workload and request-latency probe.
 
-This script is intended to run inside a disposable isolated VM or a dedicated
-approved test host, in its own systemd user scope.  It creates:
+This script runs on the current real host inside a bounded systemd user scope
+created by the R19-C harness.  It creates:
 
   - a cold file-backed fixture (mmap + MADV_COLD) that the product engine may
     reclaim;

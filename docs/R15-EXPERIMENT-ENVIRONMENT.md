@@ -1,5 +1,8 @@
 # R15 独立实验环境资源确认与启动方案
 
+> **历史归档说明**：本文档记录 R14–R16 时点的探索与环境前置条件；这些旧前置条件已按 Owner 指示废弃，不再阻塞当前验证。当前验证采用当前真实主机受控模式，见 `docs/R19-C-EFFECT-EXPERIMENT.md` 与 `docs/R20-ANON-ZRAM.md`。
+
+
 日期：2026-12-27（UTC）
 状态：**CONDITIONAL GO（初步，限定范围；Owner 已批准宿主 root 变更并已新增 zram1；代表性 fixture 已实现；正式第二阶段因 preflight 失败未执行；完整 A–E 与 3-block/300s 未完成；`R15-EFFECT-RESULTS.json` 未生成）**
 

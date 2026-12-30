@@ -6,14 +6,14 @@
 
 ## 背景与范围
 
-R19-B.1（PR #71）修复了 file-first 候选把生命周期 `workingset_refault_file` 当近期风险的误用；R19-C（PR #72）合并了隔离效果实验协议与受保护运行入口，但正式高影响实验因当前日常宿主机不具备隔离环境而保持 **NOT RUN / BLOCKED**。按 Owner 指示继续推进下一步 R20 anon/ZRAM 阶段，不再等待/使用专用测试机。
+R19-B.1（PR #71）修复了 file-first 候选把生命周期 `workingset_refault_file` 当近期风险的误用；R19-C（PR #72）合并了效果实验协议与受保护运行入口，现按 Owner 指示改为在当前真实主机的用户委托 cgroup v2 范围内执行受控验证。
 
 R20 只在 Architecture A 边界内做本地、可逆的代码与确定性测试：
 
 - 普通用户、现有 per-scope cgroup v2 `memory.reclaim` 路径；
 - 不修改系统 Swap/ZRAM 配置，不执行 `swapoff`，不创建/删除 ZRAM，不写全局 `drop_caches`，不执行系统 PAGEOUT；
 - 不新增 root helper/daemon，不杀/冻结/注入进程，不发布或覆盖 `/usr/bin/memreduct-zamak`；
-- 不在日常宿主机执行真实匿名页回收/PAGEOUT 高影响实验；真实匿名页效果实验仍标记 **NOT RUN / BLOCKED**，不补造数据；
+- 真实匿名页/ZRAM 效果验证按真实主机受控入口与显式 opt-in 执行；不修改宿主 Swap/ZRAM 配置，不执行系统 PAGEOUT；未运行前不补造数据；
 - 不承诺或强制达到 8–9 GiB used 目标，不把 scope anon 变化或 ZRAM delta 宣称成整机净收益。
 
 ## 实现
@@ -93,10 +93,11 @@ OK
 
 最终 head 的全量 Python 测试、`zam check/test/build`、`git diff --check` 与远端 CI 结果记录在 PR 与 Issue #73；任何后续修改都会重新运行并绑定最终 commit SHA。
 
-## NOT RUN / BLOCKED 与剩余风险
+## 当前验证状态与剩余风险
 
-- **R20 真实匿名页/ZRAM 效果实验：NOT RUN / BLOCKED**。未在宿主机执行真实 `memory.reclaim`、PAGEOUT、swap 或 ZRAM 修改；没有 Control/Quick/Smart 或匿名页效果原始数据，不宣称任何净收益、延迟或压缩率结论。
-- **R19-C 正式隔离效果实验：NOT RUN / BLOCKED**（Issue #69 保持 OPEN）；需要一次性隔离 VM/专用测试机及 Owner 明确批准后才能执行。
+- **当前真实主机 anon/ZRAM 运行时预检**：`scripts/check-anon-preflight.sh` 只读输出 `anon_policy=opt_in anon_default=off cgroup_v2=yes swap_status=readable swap_devices=3 disk_swap=yes zram_devices=1 zram_healthy_devices=1 zram_unhealthy_devices=0 zram_unknown_devices=0 zram_swap_devices=1 anon_runtime_ready=yes install=not_run`；说明运行时路径可用，未修改 Swap/ZRAM，也未执行系统 PAGEOUT。
+- **R20 真实匿名页/ZRAM 效果测量**：待按真实主机受控入口（显式 `--allow-anon`、有界预算与全部安全门）执行并记录原始数据；在取得原始数据前不宣称任何净收益、延迟或压缩率结论，不补造数据。
+- **R19-C 效果实验**：按 `docs/R19-C-EFFECT-EXPERIMENT.md` 的当前真实主机受控模式执行（Issue #69）；预检与 dry-run 已通过，受控测量结果随后记录。
 - 匿名路径仍依赖内核/驱动对 `memory.stat`、`workingset_refault_anon`、`memory.pressure`、ZRAM 与 swap 的正确暴露；字段缺失或异常时 fail-closed 拒绝，但这会降低可回收机会。
-- 最近窗口阈值（10%/s）、active 惩罚（1/8）、local PSI 门（15/8）与批次 32 MiB 上限为保守默认值，尚未经过真实隔离环境效果验证；后续 R21 产品化/实验阶段需用受保护入口评估，不应用本阶段结果宣称效果。
+- 最近窗口阈值（10%/s）、active 惩罚（1/8）、local PSI 门（15/8）与批次 32 MiB 上限为保守默认值，尚未经过真实主机效果验证；后续需用受保护入口评估，不应用本阶段结果宣称效果。
 - 历史交接项已由 R22（Issue #79）收口：file 路径零实测减少不再报告 OK（要求 `accepted_bytes > 0` 且 scope 观测 > 0；`memory.current` 不可读按 `telemetry_missing` 失败关闭）、`no_progress` 纳入 early-stop 分类、R19-C `analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 使 block invalid。旧内核缺 `file_dirty`/`file_writeback`/`refault` 时仍 fail-closed 跳过文件候选（保守行为，非缺陷）。

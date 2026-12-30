@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""R19-C isolated effect experiment: protocol, preflight, analysis and guarded run.
+"""R19-C real-host effect experiment: protocol, preflight, analysis and guarded run.
 
 Protocol summary:
+  - runs on the current real machine inside the user's delegated cgroup v2
+    subtree, using a bounded synthetic workload scope and the product's
+    existing per-scope file reclaim path;
   - arms: control (no cleanup), quick (file-only product Quick), smart
     (file-only product Smart with R19-B.1 candidate scoring);
   - randomized balanced blocks, at least 10 blocks, each block runs every arm
@@ -17,9 +20,9 @@ Protocol summary:
     benefit or universal performance improvement.
 
 Safety: --plan, --preflight, --dry-run and --analyze are read-only and never
-start a workload, write a cgroup or touch swap/ZRAM.  --run refuses unless an
-isolated VM is detected, preflight is unblocked, --owner-approved and
---inside-isolated-vm are both passed, and explicit --out/--workroot are given.
+start a workload, write a cgroup or touch swap/ZRAM.  --run refuses unless
+preflight is unblocked, --owner-approved is passed, and explicit
+--out/--workroot/--commit are given.
 """
 import argparse
 import csv
@@ -42,7 +45,6 @@ MIB = 1024 * 1024
 GIB = 1024 * MIB
 sys.path.insert(0, str(SCRIPTS))
 import r12_anon_experiment as r12  # noqa: E402
-import r14_isolated_experiment as r14  # noqa: E402
 
 ARMS = ("control", "quick", "smart")
 POST_LABELS = ("t1", "30", "60", "300")
@@ -143,78 +145,142 @@ def merge_cfg(cfg=None):
     return out
 
 
-def detect_virt_vm():
-    """Read-only VM detection; returns e.g. 'kvm' or None."""
+def read_meminfo():
+    out = {}
     try:
-        r = subprocess.run(["systemd-detect-virt", "--vm"],
-                           capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
+        with open("/proc/meminfo", encoding="ascii") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].endswith(":"):
+                    try:
+                        out[parts[0][:-1]] = int(parts[1]) * 1024
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def read_psi():
+    out = {}
+    try:
+        with open("/proc/pressure/memory", encoding="ascii") as f:
+            for line in f:
+                parts = line.split()
+                if parts:
+                    for p in parts[1:]:
+                        if "=" in p:
+                            k, v = p.split("=", 1)
+                            try:
+                                out[f"{parts[0]}_{k}"] = float(v)
+                            except ValueError:
+                                pass
+    except OSError:
+        pass
+    return out
+
+
+def disk_free_bytes(path="/"):
+    try:
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize
+    except OSError:
         return None
-    value = r.stdout.strip()
-    if r.returncode != 0 or not value or value == "none":
-        return None
-    return value
 
 
 def cgroup_v2_available():
     return os.path.exists("/sys/fs/cgroup/cgroup.controllers")
 
 
+def delegated_memory_cgroup():
+    """Check the current user's delegated app.slice has memory available."""
+    uid = os.getuid()
+    candidates = [
+        pathlib.Path("/sys/fs/cgroup/user.slice") /
+        f"user-{uid}.slice" / f"user@{uid}.service" / "app.slice",
+        pathlib.Path("/sys/fs/cgroup/user.slice") /
+        f"user-{uid}.slice" / f"user@{uid}.service",
+    ]
+    for path in candidates:
+        controllers = path / "cgroup.controllers"
+        subtree = path / "cgroup.subtree_control"
+        try:
+            ctrl = controllers.read_text(encoding="ascii").split()
+            sub = subtree.read_text(encoding="ascii").split()
+        except OSError:
+            continue
+        if "memory" in ctrl and os.access(subtree, os.W_OK):
+            return {
+                "available": True,
+                "path": str(path),
+                "controllers": ctrl,
+                "subtree_control": sub,
+            }
+    return {"available": False, "path": None, "controllers": [],
+            "subtree_control": []}
+
+
 def preflight():
-    base = r14.preflight()
-    virt = detect_virt_vm()
-    mem = r14.read_meminfo()
-    disk = r14.disk_free_bytes("/")
-    psi = r14.read_psi()
+    mem = read_meminfo()
+    disk = disk_free_bytes("/")
+    psi = read_psi()
+    delegated = delegated_memory_cgroup()
     reasons = []
-    if not virt:
-        reasons.append("not_isolated_vm")
-        reasons.extend(base.get("reasons") or [])
-    else:
-        if not cgroup_v2_available():
-            reasons.append("no_cgroup_v2")
-        mem_total = mem.get("MemTotal")
-        mem_avail = mem.get("MemAvailable")
-        if mem_total is None or mem_total < 2 * GIB:
-            reasons.append("vm_mem_total_below_2gib")
-        if mem_avail is None or mem_avail < 1 * GIB:
-            reasons.append("vm_mem_available_below_1gib")
-        if disk is None or disk < 2 * GIB:
-            reasons.append("vm_disk_free_below_2gib")
-        if psi.get("some_avg10", 0.0) > 10.0:
-            reasons.append("vm_psi_high")
-        if not shutil.which("systemd-run"):
-            reasons.append("no_systemd_run")
-        if not shutil.which("systemctl"):
-            reasons.append("no_systemctl")
+    if not cgroup_v2_available():
+        reasons.append("no_cgroup_v2")
+    if not delegated["available"]:
+        reasons.append("no_delegated_memory_cgroup")
+    mem_total = mem.get("MemTotal")
+    mem_avail = mem.get("MemAvailable")
+    if mem_total is None or mem_total < 2 * GIB:
+        reasons.append("host_mem_total_below_2gib")
+    if mem_avail is None or mem_avail < 1 * GIB:
+        reasons.append("host_mem_available_below_1gib")
+    if disk is None or disk < 2 * GIB:
+        reasons.append("host_disk_free_below_2gib")
+    if psi.get("some_avg10", 0.0) > 10.0:
+        reasons.append("host_psi_high")
+    if not shutil.which("systemd-run"):
+        reasons.append("no_systemd_run")
+    if not shutil.which("systemctl"):
+        reasons.append("no_systemctl")
     return {
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "read_only": True,
         "blocked": bool(reasons),
         "reasons": reasons,
-        "host_preflight": base,
-        "isolation": {
-            "systemd_detect_virt_vm": virt,
-            "inside_isolated_vm": bool(virt),
-            "requirement": "isolated VM/one-shot image or explicitly "
-                           "approved dedicated test machine; namespaces "
-                           "sharing the host kernel are not sufficient",
+        "execution_environment": "real_host",
+        "host": {
+            "kernel_release": os.uname().release,
+            "mem_total_bytes": mem_total,
+            "mem_available_bytes": mem_avail,
+            "disk_free_bytes": disk,
+            "cpu_count": os.cpu_count(),
+            "psi": psi,
         },
         "local_capacity": {
-            "mem_total_bytes": mem.get("MemTotal"),
-            "mem_available_bytes": mem.get("MemAvailable"),
-            "disk_free_bytes": disk,
-            "psi_some_avg10": psi.get("some_avg10"),
             "cgroup_v2": cgroup_v2_available(),
+            "delegated_memory_cgroup": delegated,
+            "systemd_run": bool(shutil.which("systemd-run")),
+            "systemctl": bool(shutil.which("systemctl")),
         },
-        "note": "No VM was started, no workload was run, no cgroup or "
-                "swap/ZRAM setting was changed.",
+        "safety": {
+            "workload_scope": "user-delegated cgroup v2 app.slice",
+            "max_budget_mib": 128,
+            "no_anon": True,
+            "no_drop_caches": True,
+            "no_swap_zram_changes": True,
+            "stop_on_safety_gate": True,
+        },
+        "note": "Read-only preflight on the current real host; no workload "
+                "was run, no cgroup was written and no swap/ZRAM setting was "
+                "changed.",
     }
 
 
 def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
               cold_mib=256, hot_mib=16, anon_mib=64, budget_mib=128,
-              max_batches=8, age_s=5.0, cfg=None):
+              max_batches=8, age_s=5.0, cfg=None, pilot=False):
     if blocks < 1:
         raise ValueError("blocks must be >= 1")
     arms = list(arms)
@@ -231,7 +297,9 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
         rng.shuffle(perm)
         order.append(perm)
     return {
-        "protocol_version": "R19-C-v1",
+        "protocol_version": "R19-C-v1-pilot" if pilot else "R19-C-v1",
+        "execution_environment": "real_host",
+        "pilot": bool(pilot),
         "design": "randomized balanced blocks: every block contains each arm "
                   "exactly once; within-block order shuffled by recorded seed",
         "seed": seed,
@@ -262,8 +330,8 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "budget_mib": budget_mib,
             "max_batches": max_batches,
             "target_rule": "explicit --target-available = T0 MemAvailable + "
-                           "budget_bytes; capacity-appropriate on 2-8 GiB VMs "
-                           "and avoids Smart's 9 GiB used default; never "
+                           "budget_bytes; capacity-appropriate on the real "
+                           "host and avoids Smart's 9 GiB used default; never "
                            "increases budget or relaxes protection gates",
             "no_anon": True,
             "no_drop_caches": True,
@@ -285,7 +353,7 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "fail": "any safety gate violation or explicit protocol failure",
         },
         "safety_boundaries": [
-            "isolated VM/one-shot image or explicitly approved dedicated test machine",
+            "current real host inside the user's delegated cgroup v2 app.slice",
             "only existing bounded per-scope file reclaim path; no global drop_caches",
             "no swapoff, ZRAM creation/removal/resize, swappiness/priority/mem_limit changes",
             "no system PAGEOUT, no anon expansion, no kill/freeze/inject, no root helper/daemon",
@@ -293,8 +361,7 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "missing/invalid observations remain unknown; never fabricate data",
         ],
         "owner_approval_required": [
-            "allocating/using an isolated VM or dedicated test host",
-            "running any real reclaim effect experiment",
+            "running a real reclaim effect experiment on the current host",
         ],
         "claims": {
             "sustained_benefit": False,
@@ -627,8 +694,8 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
 
 
 def _host_probe(samples_path, window_start, window_end):
-    mem = r14.read_meminfo()
-    psi = r14.read_psi()
+    mem = read_meminfo()
+    psi = read_psi()
     vm = r12.read_vmstat()
     wl = _read_window_latency(samples_path, window_start, window_end)
     return {
@@ -795,7 +862,7 @@ def analyze(records, cfg=None, required_blocks=None):
                        "sustained_benefit_claimed": False,
                        "performance_improvement_claimed": False,
                        "note": "no records: NOT RUN, no benefit claim"},
-            "next_step": "run the protocol in an isolated VM with Owner approval",
+            "next_step": "run the protocol on the current real host with Owner approval",
         }
     blocks = {}
     duplicates = []
@@ -1054,10 +1121,10 @@ def analyze(records, cfg=None, required_blocks=None):
     elif verdict == "FAIL":
         next_step = "stop; investigate safety gate failure before any R20 work"
     elif verdict == "NOT_RUN":
-        next_step = "run in an isolated VM with Owner approval"
+        next_step = "run on the current real host with Owner approval"
     else:
         next_step = ("do not claim net benefit; complete missing blocks/windows "
-                     "or repeat in an isolated VM with sufficient signal")
+                     "or repeat on the current real host with sufficient signal")
     return {
         "n_records": len(records),
         "n_blocks": len(blocks),
@@ -1083,7 +1150,7 @@ def analyze(records, cfg=None, required_blocks=None):
             "performance_improvement_claimed": False,
             "note": "difference-in-differences descriptive result; PASS "
                     "means control-adjusted benefit with no safety gate "
-                    "violation in this isolated experiment, not a universal "
+                    "violation in this real-host experiment, not a universal "
                     "sustained or performance claim",
         },
         "next_step": next_step,
@@ -1624,18 +1691,20 @@ def write_outputs(out_dir, plan, records, analysis, meta):
 
 
 def run_experiment(args, cfg):
+    pilot = bool(getattr(args, "pilot", False))
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      cold_mib=args.cold_mib, hot_mib=args.hot_mib,
                      anon_mib=args.anon_mib, budget_mib=args.budget_mib,
                      max_batches=args.max_batches, age_s=args.age,
-                     cfg=cfg)
+                     cfg=cfg, pilot=pilot)
     meta = {
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "kernel_release": os.uname().release,
         "commit": args.commit,
         "image": args.image,
         "owner_approved": True,
-        "inside_isolated_vm": True,
+        "execution_environment": "real_host",
+        "pilot": pilot,
         "cli": args.cli,
         "preflight": preflight(),
         "workload_script": "scripts/r19c_workload.py",
@@ -1648,9 +1717,9 @@ def run_experiment(args, cfg):
             print(f"== block {block} arm {arm} ==", flush=True)
             rec = run_arm(block, arm, args, cfg, plan)
             records.append(rec)
-            analysis = analyze(records, cfg, required_blocks=args.blocks)
+            analysis = analyze(records, cfg, required_blocks=10)
             write_outputs(args.out, plan, records, analysis, meta)
-    analysis = analyze(records, cfg, required_blocks=args.blocks)
+    analysis = analyze(records, cfg, required_blocks=10)
     write_outputs(args.out, plan, records, analysis, meta)
     return analysis
 
@@ -1664,7 +1733,10 @@ def main(argv=None):
                     help="read a JSON records file or a result JSON object")
     ap.add_argument("--run", action="store_true")
     ap.add_argument("--owner-approved", action="store_true")
-    ap.add_argument("--inside-isolated-vm", action="store_true")
+    ap.add_argument("--pilot", action="store_true",
+                    help="allow fewer than 10 blocks for real-host pilot "
+                         "validation; analysis still requires 10 blocks and "
+                         "never claims benefit")
     ap.add_argument("--out", default=None)
     ap.add_argument("--workroot", default=None)
     ap.add_argument("--cli", default=str(ROOT / "build" / "memreduct-cli"))
@@ -1679,7 +1751,7 @@ def main(argv=None):
     ap.add_argument("--settle-s", type=float, default=300.0)
     ap.add_argument("--action-timeout", type=float, default=180.0)
     ap.add_argument("--commit", default=None)
-    ap.add_argument("--image", default=None)
+    ap.add_argument("--image", default="real-host")
     ap.add_argument("--keep-workdir", action="store_true")
     args = ap.parse_args(argv)
     if args.plan:
@@ -1687,7 +1759,7 @@ def main(argv=None):
             seed=args.seed, blocks=args.blocks, cold_mib=args.cold_mib,
             hot_mib=args.hot_mib, anon_mib=args.anon_mib,
             budget_mib=args.budget_mib, max_batches=args.max_batches,
-            age_s=args.age)}, indent=1))
+            age_s=args.age, pilot=args.pilot)}, indent=1))
         return 0
     if args.preflight:
         print(json.dumps(preflight(), indent=1))
@@ -1706,18 +1778,14 @@ def main(argv=None):
         return 0
     if args.run:
         if not args.owner_approved:
-            print("refusing to run: R19-C requires --owner-approved and an "
-                  "approved isolated environment", file=sys.stderr)
-            return 2
-        if not args.inside_isolated_vm:
-            print("refusing to run: R19-C requires --inside-isolated-vm and "
-                  "an actual isolated VM/dedicated test host", file=sys.stderr)
+            print("refusing to run: R19-C requires --owner-approved on the "
+                  "current real host", file=sys.stderr)
             return 2
         pf = preflight()
         if pf["blocked"]:
             print(json.dumps({
                 "refused": True,
-                "reason": "isolated_environment_blocked",
+                "reason": "real_host_preflight_blocked",
                 "preflight": pf,
                 "note": "no workload started; no cgroup or host setting changed",
             }, indent=1), file=sys.stderr)
@@ -1726,13 +1794,18 @@ def main(argv=None):
             print("refusing to run: --out and --workroot are required",
                   file=sys.stderr)
             return 2
-        if args.blocks < 10:
-            print("refusing to run: at least 10 paired blocks are required",
+        if args.blocks < 1:
+            print("refusing to run: at least 1 block is required",
                   file=sys.stderr)
             return 2
-        if not args.commit or not args.image:
-            print("refusing to run: --commit and --image are required for "
-                  "traceability", file=sys.stderr)
+        if args.blocks < 10 and not args.pilot:
+            print("refusing to run: at least 10 paired blocks are required "
+                  "unless --pilot is passed for real-host validation",
+                  file=sys.stderr)
+            return 2
+        if not args.commit:
+            print("refusing to run: --commit is required for traceability",
+                  file=sys.stderr)
             return 2
         run_experiment(args, merge_cfg())
         return 0
@@ -1743,12 +1816,13 @@ def main(argv=None):
         "plan": make_plan(seed=args.seed, blocks=args.blocks,
                           cold_mib=args.cold_mib, hot_mib=args.hot_mib,
                           anon_mib=args.anon_mib, budget_mib=args.budget_mib,
-                          max_batches=args.max_batches, age_s=args.age),
+                          max_batches=args.max_batches, age_s=args.age,
+                          pilot=args.pilot),
         "preflight": pf,
         "would_run": False,
         "note": "no workload started, no cgroup written, no swap/ZRAM change; "
-                "real execution requires isolated VM, --owner-approved, "
-                "--inside-isolated-vm, --out and --workroot",
+                "real execution on the current host requires --owner-approved, "
+                "--out, --workroot and --commit",
     }, indent=1))
     return 0
 

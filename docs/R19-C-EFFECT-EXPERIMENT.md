@@ -1,21 +1,21 @@
-# R19-C — 隔离环境中的回收效果、持续性与安全验证
+# R19-C — 当前真实主机上的受控回收效果、持续性与安全验证
 
-状态：**协议、分析脚本、workload 脚本与受保护运行入口已准备；正式实验 NOT RUN（当前日常宿主机不具备隔离环境，按 Issue #69 禁止在此执行高影响实验）。**
+状态：**协议、分析脚本、workload 脚本与受保护运行入口已实现；在当前真实主机上预检与 dry-run 已通过，真实受控测量按本协议执行并记录原始数据。** 不再要求隔离 VM 或专用测试机；R19-C 在当前用户委托的 cgroup v2 `app.slice` 内运行有界 workload scope，不修改系统 Swap/ZRAM，不执行全局 `drop_caches` 或系统 PAGEOUT。
 
-基线：R19-B.1（Issue #68，PR #71，head `7b77014da785befdd4b2663d9c4acac6c07857f1`）合并后的 `feat/r18-product-completeness`；正式运行元数据记录当时 commit SHA 与测试镜像标识，Issue #69 记录合并基线与预检结果。
+基线：R19-B.1（Issue #68，PR #71，head `7b77014da785befdd4b2663d9c4acac6c07857f1`）合并后的 `feat/r18-product-completeness`；运行元数据记录 commit SHA、真实主机 kernel release、cgroup 路径与测试标识，Issue #69 记录预检与实测结果。
 
-## 1. 实验环境要求
+## 1. 运行环境要求
 
-正式高影响实验**只能**在以下环境执行：
+R19-C 在当前真实主机上执行，要求：
 
-- 一次性隔离 VM / 可销毁测试镜像（`systemd-detect-virt --vm` 返回非 `none`，例如 `kvm`），或明确授权的专用测试机；
-- 具备独立内核与 swap/ZRAM 状态；`systemd-nspawn`/`unshare`/`bwrap` 等共享宿主内核的 namespace 不能作为隔离环境；
-- cgroup v2 delegated user subtree 可用，应用现有、有界、per-scope file reclaim 路径可运行；
-- 准备隔离 VM 的宿主机按 `scripts/r14_isolated_experiment.py --preflight` 检查：可用内存 ≥ 8 GiB、磁盘 ≥ 10 GiB、PSI 不处于高压状态、存在可用隔离运行时与镜像；
-- 在隔离 VM 内运行 R19-C `--preflight` 时检查 VM 本地条件：`systemd-detect-virt --vm` 非 `none`、cgroup v2 可用、VM MemTotal ≥ 2 GiB、MemAvailable ≥ 1 GiB、磁盘可用 ≥ 2 GiB、PSI some avg10 ≤ 10、`systemd-run`/`systemctl` 可用；
-- 预先记录 kernel release、cgroup v2 能力、最终 commit SHA、测试镜像标识、workload 版本与原始日志 SHA-256。
+- cgroup v2 可用，当前用户委托的 `user-<uid>.slice/user@<uid>.service/app.slice` 暴露 `memory` controller 且 `cgroup.subtree_control` 可写（由 `systemd-run --user --scope` 创建 workload scope）；
+- 当前真实主机 `MemTotal >= 2 GiB`、`MemAvailable >= 1 GiB`、磁盘可用 >= 2 GiB、PSI some avg10 <= 10；
+- `systemd-run` 与 `systemctl` 可用；
+- 预先记录 kernel release、cgroup v2 委托信息、最终 commit SHA、测试标识、workload 版本与原始日志 SHA-256。
 
-禁止：全局 `drop_caches`、`swapoff`、创建/删除/调整 ZRAM、修改 swappiness/priority/mem_limit、system PAGEOUT、扩大匿名页回收、kill/freeze/inject、root helper/daemon、覆盖已安装的 `/usr/bin/memreduct-zamak`。任何安全门触发必须停止；不得为 8–9 GiB used 目标扩大预算或绕过保护。
+`scripts/r19c_effect_experiment.py --preflight` 只读检查上述条件；`--dry-run` 只读输出计划和预检。`--run` 需要 `--owner-approved`、未阻塞的 preflight、显式 `--out`/`--workroot`/`--commit`；`--pilot` 可在真实主机上以少于 10 个 block 做受控验证，但分析仍要求 10 个 block，不会宣称收益。
+
+禁止：全局 `drop_caches`、`swapoff`、创建/删除/调整 ZRAM、修改 swappiness/priority/mem_limit、系统 PAGEOUT、扩大匿名页回收、kill/freeze/inject、root helper/daemon、覆盖已安装的 `/usr/bin/memreduct-zamak`。任何安全门触发必须停止；不得为 8–9 GiB used 目标扩大预算或绕过保护。
 
 ## 2. 预先定义的协议（`R19-C-v1`）
 
@@ -25,7 +25,7 @@
   1. `control`：不执行清理，只运行同一 workload 与观测计划；
   2. `quick`：`memreduct-cli --clean --mode quick --no-anon --scope <workload-scope> --target-available <t0_mem_available + budget_bytes> --max-request <budget> --max-batches <max-batches> --json`；
   3. `smart`：同 Quick 但 `--mode smart`（使用 R19-B.1 修正后的近期 refault 窗口评分、自适应批次与既有安全停止）。
-- **显式容量适配目标**：`--target-available` 固定为 T0 `MemAvailable + budget_bytes`，避免 Smart 在 2–8 GiB VM 上采用默认 9 GiB used 目标而在任何批次前 `target_met` 退出；不增加预算、不提高负载、不放宽任何保护或停止门。CLI 返回 `refused`/`no_action`/零批次/零 accepted 时标记为无效 trial，不计作已执行 treatment，不参与 Quick/Smart 与 Control 的效果比较。
+- **显式容量适配目标**：`--target-available` 固定为 T0 `MemAvailable + budget_bytes`，避免 Smart 采用默认 9 GiB used 目标而在任何批次前 `target_met` 退出；不增加预算、不提高负载、不放宽任何保护或停止门。CLI 返回 `refused`/`no_action`/零批次/零 accepted 时标记为无效 trial，不计作已执行 treatment，不参与 Quick/Smart 与 Control 的效果比较。
 - **配对设计**：至少 10 个 block；每个 block 三种模式各执行一次，block 内顺序由记录的随机种子洗牌（随机平衡区组设计），block 间顺序独立；所有模式使用相同 fixture 大小、内核、cgroup 限额与观测时长。
 - **fixture/workload**（`scripts/r19c_workload.py`）：
   - 冷 file-backed fixture（默认 256 MiB，mmap + `MADV_COLD`），供 file-first 路径观测与回收；
@@ -79,29 +79,34 @@ python3 scripts/r19c_effect_experiment.py --plan
 python3 scripts/r19c_effect_experiment.py --preflight
 python3 scripts/r19c_effect_experiment.py --dry-run
 
-# 仅隔离 VM/专用测试机，且获得 Owner 明确批准后：
+# 真实主机受控运行（Owner 批准后）：
 python3 scripts/r19c_effect_experiment.py --run \
-  --owner-approved --inside-isolated-vm \
+  --owner-approved \
   --out <result-dir> --workroot <scratch-dir> \
   --commit <full-sha> --image <test-image-id> --cli <memreduct-cli>
+
+# 真实主机小规模受控验证（<10 blocks；分析仍按 10 blocks 判定，不宣称收益）：
+python3 scripts/r19c_effect_experiment.py --run \
+  --owner-approved --pilot --blocks 1 \
+  --out <pilot-result-dir> --workroot <scratch-dir> \
+  --commit <full-sha> --cli <memreduct-cli>
 ```
 
-`--run` 在任何写入前拒绝：未传 `--owner-approved`、未传 `--inside-isolated-vm`、`systemd-detect-virt --vm` 未检测到 VM、或 `r14_isolated_experiment.preflight()` 仍为 blocked。当前日常宿主机上因此始终拒绝执行。
+`--run` 在任何写入前拒绝：未传 `--owner-approved`、preflight 仍为 blocked（缺少 cgroup v2 / memory 委托、内存或磁盘容量不足、PSI 过高、缺少 systemd 工具）、未传 `--out`/`--workroot`/`--commit`，或未传 `--pilot` 时 `--blocks < 10`。`--image` 可选，默认为 `real-host`。
 
 输出目录包含 `plan.json`、`records.json`、`analysis.json`、`samples.csv`、`manifest.sha256`（对上述四个核心文件逐文件 SHA-256）以及各 trial 的原始 `latency-block-<block>-<arm>.jsonl`；原始延迟文件的 SHA-256 写入 `records.json`，因此受 `manifest.sha256` 间接覆盖。
 
-## 5. 当前预检证据（日常宿主机，只读）
+## 5. 当前真实主机预检与 dry-run 证据
 
-- 时间：2026-12-29（本地）；基线：R19-B.1 PR #71 head `7b77014da785befdd4b2663d9c4acac6c07857f1`；
-- `r14_isolated_experiment.py --preflight`：`blocked=true`；
-- R19-C `--preflight` 原因：`not_isolated_vm`（`systemd-detect-virt --vm` 未检测到 VM），以及宿主预检的 `no_qemu_kvm`、`no_libvirt`、`no_accessible_container_runtime`、`no_other_vm_runtime`、`no_existing_vm_image`、`host_mem_available_below_8gib`；
-- 只读观测：`MemAvailable = 1,897,132,032 B`（低于 8 GiB 门槛）；PSI some avg10 = 0.11；
-- 无可用 cloud/dock 额外机器；namespaces 共享宿主内核与内存，不能作为隔离实验环境；
-- 因此 R19-C 正式实验：**NOT RUN / BLOCKED**；未生成 Control/Quick/Smart 原始 CSV/JSON，未宣称任何净收益或结论。
+- 时间：2026-12-30（本地）；真实主机 kernel `7.3.11-1-omarchy`；
+- `scripts/r19c_effect_experiment.py --preflight`：`blocked=false`、`reasons=[]`、`execution_environment=real_host`；
+- cgroup v2：`/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice` 暴露 `cpu memory pids`，`cgroup.subtree_control` 为 `cpu memory pids` 且可写；`systemd-run`/`systemctl` 可用；
+- 只读观测：`MemTotal = 16,575,193,088 B`（15.44 GiB）、`MemAvailable = 1,182,756,864 B`、磁盘可用 `119,166,631,936 B`、PSI some avg10 = 0.71；
+- `--dry-run`：`dry_run=true`、`would_run=false`、`plan.execution_environment=real_host`、未启动 workload、未写 cgroup、未修改 swap/ZRAM；
+- 真实主机受控测量结果（pilot / 完整 10-block）将记录在 Issue #69 与结果目录；未运行前不宣称任何净收益或结论。
 
 ## 6. 下一步
 
-1. 提供一次性隔离 VM 镜像或明确授权的专用测试机（满足第 1 节要求），在 Issue #69 记录环境标识与审批；
-2. 在隔离环境运行 `--preflight` → `--dry-run` → `--run --owner-approved --inside-isolated-vm`；
-3. 用 `--analyze` 产出完整对照表、置信区间、安全门与异常分析，并在 Issue #69 附原始 JSON/CSV 与 SHA-256 清单；
-4. 只有完整 PASS 且无安全门违规时，才作为 R20 评估依据；若 INCONCLUSIVE/FAIL，按 Issue #69 结论保持不进入 R20 高影响实验。
+1. 在当前真实主机执行 `--preflight` → `--dry-run` → 受控 `--run --owner-approved`（可先 `--pilot` 验证安全门与采集，再执行完整 10-block）；
+2. 用 `--analyze` 产出完整对照表、置信区间、安全门与异常分析，并在 Issue #69 附原始 JSON/CSV 与 SHA-256 清单；
+3. 只有完整 PASS 且无安全门违规时，才作为 R20 评估依据；若 INCONCLUSIVE/FAIL，按 Issue #69 结论调整或保持不进入 R20 高影响实验。

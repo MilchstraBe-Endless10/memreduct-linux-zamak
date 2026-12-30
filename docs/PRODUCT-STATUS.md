@@ -1,15 +1,15 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
-## 2026-12-30 R22 收口补充（Issue #79）
+## 2026-12-30 R22 收口与真实主机验证补充（Issue #79 / Issue #69）
 
 - R19-A/B/C 历史交接项已修复：零实测减少不再报 OK；`memory.current` 不可读按 `telemetry_missing`；`no_progress` 纳入 early-stop；R19-C `analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 使 block invalid。
-- R19-C 隔离预检仍 `blocked=true`（无隔离 VM/镜像、宿主可用内存低于 8 GiB），正式效果实验仍 **NOT RUN / BLOCKED**；R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
+- R19-C 已切换为当前真实主机受控模式：`--preflight` 通过（cgroup v2 用户委托 `app.slice` 暴露 `memory` controller、`systemd-run`/`systemctl` 可用、PSI 与内存/磁盘容量满足门限），`--dry-run` 通过；真实受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据，未运行前不宣称净收益。R22 发布准备见 `docs/R22-RELEASE-READINESS.md`，尚未决定版本号、tag、打包或发布。
 
 ## 2026-12-30 R21 产品化补充（Issue #77）
 
 - anon/ZRAM 路径改为显式 opt-in，默认关闭：Quick 与自动清理保持 file-only；CLI 需 `--allow-anon`（`--no-anon` 兼容）；GUI Smart/Deep 在确认页明确提示冷匿名页为 opt-in，点击 Execute 后才启用；保留全部 PSI/refault/Swap I/O/ZRAM/disk-swap/identity/取消安全门与冻结 ABI。
 - CLI 文本/JSON 增加 `anon_policy=opt_in`、`allow_anon` 与可读停止原因；`scripts/check-anon-preflight.sh` 只读报告 cgroup v2、Swap、ZRAM 健康/空间与 `anon_runtime_ready`，缺失/未知 fail-closed；production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`。
-- R19-C 正式隔离效果实验（Issue #69）与 R20 真实 anon/ZRAM 效果实验仍 **NOT RUN / BLOCKED**，不宣称净收益；production-release profile/gate 不变，未安装或覆盖系统文件。
+- R19-C 与 R20 真实效果测量按当前真实主机受控入口执行（Issue #69）；未取得原始数据前不宣称净收益；production-release profile/gate 不变，未安装或覆盖系统文件。
 
 - 更新：2026-12-18（R8-R7 实测完成）
 - 依据：R8-R5 真机安装/回滚/重装闭环（PR #48 CI 10/10）、R8-R6 能力
