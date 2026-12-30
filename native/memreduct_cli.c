@@ -331,6 +331,40 @@ static void mkdir_parents(const char *path)
     (void)mkdir(tmp, 0700);
 }
 
+static const char *stop_reason_text(const char *stop)
+{
+    if (stop == NULL) return "unknown";
+    if (strcmp(stop, "none") == 0) return "round finished within its budget";
+    if (strcmp(stop, "target_met") == 0) return "the round reached its target";
+    if (strcmp(stop, "refault") == 0) return "page refaults rose";
+    if (strcmp(stop, "refault_high") == 0)
+        return "recent anonymous page refaults exceeded the safety threshold";
+    if (strcmp(stop, "refault_unknown") == 0)
+        return "the recent anonymous refault counter was unreadable or reset";
+    if (strcmp(stop, "no_anon") == 0) return "no reclaimable anonymous pages";
+    if (strcmp(stop, "telemetry_missing") == 0)
+        return "required telemetry was unreadable";
+    if (strcmp(stop, "pressure_worse") == 0 ||
+        strcmp(stop, "pressure_baseline") == 0 ||
+        strcmp(stop, "pressure_peak") == 0 ||
+        strcmp(stop, "psi_rose") == 0)
+        return "memory pressure guard stopped the round";
+    if (strcmp(stop, "swap_io") == 0 || strcmp(stop, "swapping") == 0)
+        return "swap I/O guard stopped the round";
+    if (strcmp(stop, "disk_swap_active") == 0)
+        return "disk swap activity rose during the round";
+    if (strcmp(stop, "zram_unhealthy") == 0)
+        return "a ZRAM device became unhealthy";
+    if (strcmp(stop, "zram_full") == 0) return "the ZRAM pool has no room left";
+    if (strcmp(stop, "zram_ratio_low") == 0)
+        return "the ZRAM compression ratio is too low";
+    if (strcmp(stop, "cancelled") == 0) return "cancelled by the user";
+    if (strcmp(stop, "no_target") == 0) return "no eligible application scope";
+    if (strcmp(stop, "budget_spent") == 0) return "the round budget was spent";
+    if (strcmp(stop, "error") == 0) return "execution error";
+    return "other or unknown stop reason";
+}
+
 static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_config *cfg,
                          const char *mode_name)
 {
@@ -347,8 +381,12 @@ static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_con
     fprintf(f, "  \"format\": \"memreduct-cli-last-clean\",\n");
     fprintf(f, "  \"timestamp_unix\": %lld,\n", (long long)time(NULL));
     fprintf(f, "  \"mode\": \"%s\",\n", mode_name);
+    fprintf(f, "  \"anon_policy\": \"opt_in\",\n");
+    fprintf(f, "  \"allow_anon\": %d,\n",
+            cfg != NULL && cfg->allow_anon == 1 ? 1 : 0);
     fprintf(f, "  \"status\": %d,\n", r->status);
     fprintf(f, "  \"stop\": \"%s\",\n", r->stop);
+    fprintf(f, "  \"stop_reason\": \"%s\",\n", stop_reason_text(r->stop));
     fprintf(f, "  \"execution_outcome_name\": \"%s\",\n", mr_pc_execution_outcome_name(r));
     fprintf(f, "  \"execution_outcome_code\": %d,\n", r->execution_outcome);
     fprintf(f, "  \"deprecated_fields\": [\"anon_net_estimate_bytes\", \"total_net_estimate_bytes\", \"outcome_name\"],\n");
@@ -501,7 +539,8 @@ static void write_report(const struct mr_pc_result_v2 *r, const struct mr_pc_con
     (void)fclose(f);
 }
 
-static void print_result(const struct mr_pc_result_v2 *r, int json)
+static void print_result(const struct mr_pc_result_v2 *r, int json,
+                         int allow_anon)
 {
     if (json) {
         char zdev[32768];
@@ -516,6 +555,7 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
             snprintf(cand_json, sizeof cand_json, "null");
         printf("{\"schema\":2,\"format\":\"memreduct-cli-result\",\"status\":%d,\"stop\":\"%s\",\"target_met\":%d"
                ",\"execution_outcome_name\":\"%s\",\"execution_outcome_code\":%d"
+               ",\"stop_reason\":\"%s\",\"anon_policy\":\"opt_in\",\"allow_anon\":%d"
                ",\"deprecated_fields\":[\"anon_net_estimate_bytes\",\"total_net_estimate_bytes\",\"outcome_name\"]"
                ",\"requested_bytes\":%" PRIu64 ",\"accepted_bytes\":%" PRIu64
                ",\"observed_file_bytes\":%" PRIu64 ",\"observed_anon_bytes\":%" PRIu64
@@ -561,7 +601,8 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
                ",\"protected_unknown_scopes\":%" PRId64
                ",\"batches_rejected\":%" PRId64,
                r->status, r->stop, r->target_met, mr_pc_execution_outcome_name(r),
-               r->execution_outcome, r->requested_bytes, r->accepted_bytes,
+               r->execution_outcome, stop_reason_text(r->stop), allow_anon,
+               r->requested_bytes, r->accepted_bytes,
                r->observed_file_bytes, r->observed_anon_bytes, r->batches,
                r->scopes_scanned, r->scopes_used, r->mem_available_before,
                r->mem_available_after, r->mem_available_delta,
@@ -658,6 +699,8 @@ static void print_result(const struct mr_pc_result_v2 *r, int json)
     }
     printf("status: %d  stop: %s  execution outcome: %s  target_met: %s\n", r->status,
            r->stop, mr_pc_execution_outcome_name(r), r->target_met ? "yes" : "no");
+    printf("stop reason: %s\n", stop_reason_text(r->stop));
+    printf("anon policy: opt-in (enabled=%s)\n", allow_anon ? "yes" : "no");
     printf("target: %s  target bytes: ", mr_pc_target_kind_name(r->target_kind));
     print_mib((int64_t)r->target_bytes);
     printf("  before/after used: ");
@@ -759,7 +802,8 @@ static void usage(void)
         "Usage: memreduct-cli [--status] [--clean] [--report] [--json]\n"
         "       [--mode quick|smart|deep] [--target SIZE] [--target-used SIZE]\n"
         "       [--target-available SIZE] [--settle SECONDS]\n"
-        "       [--scope REL]... [--max-request SIZE] [--max-batches N] [--no-anon]\n"
+        "       [--scope REL]... [--max-request SIZE] [--max-batches N]\n"
+        "       [--allow-anon] [--no-anon]\n"
         "  --status   read-only machine, ZRAM and candidate scope status\n"
         "  --clean    run the unified product clean engine (default mode smart)\n"
         "  --report   print the last clean JSON report, or status if none\n"
@@ -768,7 +812,8 @@ static void usage(void)
         "  --target-available SIZE  target for MemAvailable (same as --target)\n"
         "  --max-request SIZE       override the dynamic per-round budget (0 = auto)\n"
         "  --max-batches N          override the per-round batch cap (0 = auto)\n"
-        "  --no-anon                disable anonymous-page reclaim for this round\n"
+        "  --allow-anon             explicitly opt in to bounded anonymous-page reclaim\n"
+        "  --no-anon                keep anonymous-page reclaim off (default)\n"
         "  --settle   synchronous observation window in seconds (30/60/300)\n"
         "  --scope    restrict the round to this relative scope path (repeatable)\n");
 }
@@ -782,6 +827,7 @@ int main(int argc, char **argv)
     uint64_t settle_ms = 0;
     uint64_t max_request = 0;
     uint32_t max_batches = 0;
+    int allow_anon = 0;
     int no_anon = 0;
     const char *scopes[64];
     int scope_count = 0;
@@ -816,6 +862,8 @@ int main(int argc, char **argv)
             uint64_t n = 0;
             if (parse_size(argv[++i], &n) != 0 || n > UINT32_MAX) { usage(); return 2; }
             max_batches = (uint32_t)n;
+        } else if (strcmp(a, "--allow-anon") == 0) {
+            allow_anon = 1;
         } else if (strcmp(a, "--no-anon") == 0) {
             no_anon = 1;
         } else if (strcmp(a, "--scope") == 0 && i + 1 < argc) {
@@ -827,6 +875,7 @@ int main(int argc, char **argv)
             usage(); return 2;
         }
     }
+    if (allow_anon && no_anon) { usage(); return 2; }
     if (!do_status && !do_clean && !do_report) do_status = 1;
     if (do_report) {
         const char *dir = state_dir();
@@ -855,7 +904,7 @@ int main(int argc, char **argv)
         cfg.settle_ms = settle_ms;
         cfg.max_request_bytes = max_request;
         cfg.max_batches = max_batches;
-        cfg.allow_anon = no_anon ? 0 : -1;
+        cfg.allow_anon = allow_anon ? 1 : 0;
         struct mr_pc_result_v2 res;
         int rc = scope_count > 0
             ? mr_pc_run_enrolled_v2(&cfg, scopes, scope_count, &res)
@@ -863,10 +912,10 @@ int main(int argc, char **argv)
         const char *mode_name = mode == MR_PC_QUICK ? "quick" :
                                 (mode == MR_PC_DEEP ? "deep" : "smart");
         if (rc == 0) write_report(&res, &cfg, mode_name);
-        if (json) print_result(&res, 1);
+        if (json) print_result(&res, 1, allow_anon);
         else {
             printf("\n--- clean result ---\n");
-            print_result(&res, 0);
+            print_result(&res, 0, allow_anon);
         }
         return rc == 0 ? 0 : 1;
     }

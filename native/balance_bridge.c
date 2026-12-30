@@ -1878,6 +1878,9 @@ static int product_begin_round(void)
     mr_pc_config_default(&cfg);
     cfg.mode = product_mode == 2 ? MR_PC_DEEP :
                (product_mode == 3 ? MR_PC_QUICK : MR_PC_SMART);
+    /* The GUI confirmation page is the explicit opt-in for cold anon; quick
+     * and automatic rounds stay file-only. */
+    cfg.allow_anon = (cfg.mode == MR_PC_SMART || cfg.mode == MR_PC_DEEP) ? 1 : 0;
     cfg.target_kind = product_target_kind;
     cfg.target_bytes = (uint64_t)(product_target_bytes > 0 ? product_target_bytes : 0);
     cfg.settle_ms = 0;

@@ -283,7 +283,9 @@ static void fill_config(struct mr_pc_config *cfg)
     cfg->max_request_bytes = 64ull * 1024 * 1024;
     cfg->max_batches = 1;
     cfg->settle_ms = 0;
-    cfg->allow_anon = 1;
+    const char *allow_anon = getenv("R20_ALLOW_ANON");
+    cfg->allow_anon = allow_anon != NULL
+                          ? (int)strtoll(allow_anon, NULL, 10) : 1;
     cfg->target_kind = MR_PC_TARGET_USED;
     cfg->target_bytes = 9ull * 1024 * 1024 * 1024;
 }
@@ -635,7 +637,7 @@ class R20ProductAnonFixtureTest(unittest.TestCase):
         env.pop("MEMREDUCT_PROTECT_APPS", None)
         return env
 
-    def run_fixture(self, scopes, mutate=None):
+    def run_fixture(self, scopes, mutate=None, allow_anon=None):
         env = self.make_session(scopes)
         if mutate:
             env.update({
@@ -646,6 +648,8 @@ class R20ProductAnonFixtureTest(unittest.TestCase):
                 env["R20_MUTATE_DELTA"] = str(mutate["delta"])
             if "value" in mutate:
                 env["R20_MUTATE_VALUE"] = str(mutate["value"])
+        if allow_anon is not None:
+            env["R20_ALLOW_ANON"] = str(allow_anon)
         ran = subprocess.run([str(self.bin)], env=env, capture_output=True,
                              text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr)
@@ -805,6 +809,25 @@ class R20ProductAnonFixtureTest(unittest.TestCase):
         self.assertEqual(c["phase"], "anon", c)
         self.assertEqual(c["reason"], "no_anon", c)
         self.assertEqual(c["eligible"], 0, c)
+
+    def test_anon_requires_explicit_opt_in(self):
+        scope = "app-anon-optin.App-1.scope"
+        default = self.run_fixture({scope: {}}, allow_anon=-1)
+        self.assertEqual(default["next"], "0", default)
+        self.assertEqual(default["batches"], "0", default)
+        self.assertIn(default["stop"], ("budget_spent", "no_target"), default)
+        self.assertEqual(default["execution_outcome_name"], "no_request",
+                         default)
+        candidates = json.loads(default["candidate_json"])
+        self.assertFalse(any(c["phase"] == "anon" for c in candidates),
+                         candidates)
+        enabled = self.run_fixture({scope: {}}, allow_anon=1)
+        self.assertEqual(enabled["next"], "1", enabled)
+        self.assertEqual(enabled["action_kind"], "2", enabled)
+        c = next(x for x in json.loads(enabled["candidate_json"])
+                 if x["scope"] == scope)
+        self.assertEqual(c["phase"], "anon", c)
+        self.assertEqual(c["reason"], "ok", c)
 
 
 if __name__ == "__main__":

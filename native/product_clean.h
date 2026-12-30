@@ -79,7 +79,7 @@ struct mr_pc_config {
     uint64_t max_request_bytes; /* 0 = mode default */
     uint32_t max_batches;     /* 0 = mode default */
     uint64_t settle_ms;       /* synchronous observation window */
-    int allow_anon;           /* -1 = mode default */
+    int allow_anon;           /* -1 = opt-in default off; 1 = explicit opt-in */
     int include_self;         /* 0 = never reclaim the caller's own cgroup */
     /* R18 appended fields.  target_kind = NONE with target_bytes > 0 keeps
      * the R17 MemAvailable meaning; target_kind = NONE with target_bytes = 0

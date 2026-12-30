@@ -1,5 +1,14 @@
 # 中期记忆 / Roadmap State
 
+## 2026-12-30 R21：anon/ZRAM 产品化收尾（Issue #77，基线 PR #76 merge `8ce5cf5`）
+
+- 默认策略改为显式 opt-in：`mr_pc_begin()` 对 `allow_anon < 0` 解析为 0，Quick 始终强制 0；CLI 默认关闭、新增 `--allow-anon`（与 `--no-anon` 互斥，冲突 exit 2）；GUI Smart/Deep 确认页明确 opt-in 文案，由 `product_begin_round()` 在确认路径显式启用，Quick/自动保持 file-only。
+- 审计/停止语义：CLI 报告/JSON/文本增加 `anon_policy=opt_in`、`allow_anon` 与可读 `stop_reason`（覆盖 `refault_high`/`refault_unknown`/`no_anon`/`telemetry_missing` 等）；未知遥测继续 -1/失败关闭，冻结 ABI 不变。
+- 只读预检：新增 `scripts/check-anon-preflight.sh`（fake root 可测，检查 cgroup v2、Swap、ZRAM 健康/空间并输出 `anon_runtime_ready`，缺失/未知 fail-closed，不写系统）；`scripts/install-arch.sh` production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`，不改变安装 gate/不执行安装。
+- 文档/测试：新增 `docs/R21-PRODUCTIZATION.md`、`docs/release-notes/UNRELEASED.{en,zh-CN}.md` 草案（未发布），更新 `docs/PRODUCT-STATUS.md`、`docs/R20-ANON-ZRAM.md` 注记；新增 `tests/test_r21_productization.py` 并扩展 R20 产品 fixture 默认 opt-in 测试与 R11 安装预检断言。
+- 验证：R21 13 OK、R20 26 OK、R11 11 OK、policy bridge 13 OK、R19/R13/R12/R19b/发布打包/publication hygiene 全 OK；`test_smart_clean_ui` 47 OK；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `99b4f3ec00fa65740ab8a368f1efe7386294b6fe49aaa4e39d34e076df4b7533`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head 全量测试与 CI 结果见 PR/Issue #77。
+- 仍未验证：R19-C（Issue #69）与 R20 真实 anon/ZRAM 效果实验 NOT RUN/BLOCKED；不宣称净收益，不操作宿主机 Swap/ZRAM/PAGEOUT/drop_caches，不修改 PR #63。
+
 ## 2026-12-30 R20：anon/ZRAM fail-closed 路径与收尾（PR #74 已合并；Issue #75 收尾）
 
 - R20（Issue #73）已合并到 `feat/r18-product-completeness`：PR #74，head `28aaeaa90ab620068a8cf6a3c176c9afcb5d761a`，merge commit `c668e9bcb41ed3ab17be2f97bcfa1954400d9190`；Issue #73 已评论并关闭。实现包含近期 `workingset_refault_anon` 250ms 窗口、unknown/重置 fail-closed、ZRAM/磁盘 Swap/PSI/Swap I/O 守卫、候选与结果审计字段，以及 R20 文档/测试。

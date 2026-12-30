@@ -2565,8 +2565,7 @@ int mr_pc_begin(const struct mr_pc_config *cfg)
     pc.max_request = (int64_t)pc.cfg.max_request_bytes;
     pc.max_batches = pc.cfg.max_batches;
     pc.allow_anon = pc.cfg.allow_anon;
-    if (pc.allow_anon < 0)
-        pc.allow_anon = pc.cfg.mode == MR_PC_QUICK ? 0 : 1;
+    if (pc.allow_anon < 0) pc.allow_anon = 0;
     if (pc.cfg.mode == MR_PC_QUICK) pc.allow_anon = 0;
     pc.res.mode = pc.cfg.mode;
     pc.res.target_kind = pc.target_kind;

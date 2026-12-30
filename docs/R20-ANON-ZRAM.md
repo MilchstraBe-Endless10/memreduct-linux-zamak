@@ -2,6 +2,8 @@
 
 基线：`feat/r18-product-completeness` @ `effeb9d2dc93b9a552c13c6ef2d1170c4899307e`（R19-C PR #72 合并后）；Issue #73。
 
+> R21（Issue #77）更新：`allow_anon` 默认改为关闭，需显式 opt-in（CLI `--allow-anon` / GUI Smart/Deep 确认页）；R20 阈值与 fail-closed 行为描述保留为基线记录，见 `docs/R21-PRODUCTIZATION.md`。
+
 ## 背景与范围
 
 R19-B.1（PR #71）修复了 file-first 候选把生命周期 `workingset_refault_file` 当近期风险的误用；R19-C（PR #72）合并了隔离效果实验协议与受保护运行入口，但正式高影响实验因当前日常宿主机不具备隔离环境而保持 **NOT RUN / BLOCKED**。按 Owner 指示继续推进下一步 R20 anon/ZRAM 阶段，不再等待/使用专用测试机。
