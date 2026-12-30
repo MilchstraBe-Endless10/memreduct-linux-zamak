@@ -4,7 +4,7 @@
 
 - R20（Issue #73）已合并到 `feat/r18-product-completeness`：PR #74，head `28aaeaa90ab620068a8cf6a3c176c9afcb5d761a`，merge commit `c668e9bcb41ed3ab17be2f97bcfa1954400d9190`；Issue #73 已评论并关闭。实现包含近期 `workingset_refault_anon` 250ms 窗口、unknown/重置 fail-closed、ZRAM/磁盘 Swap/PSI/Swap I/O 守卫、候选与结果审计字段，以及 R20 文档/测试。
 - R20 合并前验证：定向 86 tests OK；全量 1559 tests OK（skipped=6、expected failures=1、589.609s）；publication hygiene 3 OK；`verify_project.py` PASS；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `a1a444a8dc0a8b473873187d5e73a6bc52759be025baa4cdc4f0cf3073c5562c`）；`git diff --check` OK；远端 CI 6 success/1 skipped/0 failure。
-- R20 收尾 Issue #75（分支 `fix/issue-75-r20-handoff`）：把 `refault_high`/`refault_unknown` 纳入结果归因拒绝分类，产品 finished-result 对 `refault_high` 归类 `refused`、对 `refault_unknown` 归类 `telemetry_missing`，并在 CLI/GUI 中英文停止原因中显式覆盖；合法空 anon scope（`inactive_anon=active_anon=anon_bytes=0`）归类 `no_anon` 而非 `telemetry_missing`；补齐纯评分、产品 fixture、归因和 UI 回归测试。定向验证 139 tests OK，`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed），`zam check/test/build` OK，`verify_project.py` PASS，publication hygiene 3 OK。
+- R20 收尾 Issue #75（分支 `fix/issue-75-r20-handoff`，PR #76）：把 `refault_high`/`refault_unknown` 纳入结果归因拒绝分类，产品 finished-result 对 `refault_high` 归类 `refused`、对 `refault_unknown` 归类 `telemetry_missing`，并在 CLI/GUI 中英文停止原因中显式覆盖；合法空 anon scope（`inactive_anon=active_anon=anon_bytes=0`）归类 `no_anon` 而非 `telemetry_missing`；补齐纯评分、产品 fixture、归因和 UI 回归测试。定向验证 139 tests OK，`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed），`zam check/test/build` OK，`verify_project.py` PASS，publication hygiene 3 OK。
 - 仍未验证：R19-C 正式隔离效果实验（Issue #69）与 R20 真实 anon/ZRAM 效果实验仍 NOT RUN/BLOCKED；不宣称净收益，不操作宿主机 Swap/ZRAM、PAGEOUT 或 `/proc/sys/vm/drop_caches`。
 
 ## 2026-12-29 R19-C：隔离效果实验协议与预检（正式实验 NOT RUN）
