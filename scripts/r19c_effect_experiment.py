@@ -762,7 +762,7 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
                     reasons.append(f"{name}_rate={rate}>{limit}")
     if (include_host_io and real_host and s_mono is not None and
             p_mono is not None and s_mono > p_mono):
-        elapsed = s_mono - p_mono
+        elapsed = max(s_mono - p_mono, 1.0)
         scope = snap.get("scope") or {}
         prev_scope = prev.get("scope") or {}
         for key, limit, name in (

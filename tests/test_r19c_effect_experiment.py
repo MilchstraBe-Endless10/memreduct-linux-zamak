@@ -657,6 +657,30 @@ class R19CAnalysisTest(unittest.TestCase):
                             for r in reasons), reasons)
         self.assertTrue(any(r.startswith("scope_refault_anon_rate")
                             for r in reasons), reasons)
+        short_base = {
+            "monotonic": 0.0,
+            "scope": {"workingset_refault_file": 0,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        short_probe = {
+            "monotonic": 0.36,
+            "scope": {"workingset_refault_file": 45,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        self.assertEqual(r19c._runtime_gate(
+            short_probe, short_base, short_base, cfg), [])
+        big_probe = {
+            "monotonic": 0.36,
+            "scope": {"workingset_refault_file": 1000,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        big_reasons = r19c._runtime_gate(
+            big_probe, short_base, short_base, cfg)
+        self.assertTrue(any(r.startswith("scope_refault_file_rate")
+                            for r in big_reasons), big_reasons)
 
     def test_runtime_gate_detects_refault_swap_latency_and_errors(self):
         cfg = r19c.merge_cfg()
