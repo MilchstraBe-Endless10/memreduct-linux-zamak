@@ -589,4 +589,6 @@
 
 - 按 Owner 指示改为当前真实主机受控模式：`scripts/r19c_effect_experiment.py` 只读检查本地 meminfo/PSI/磁盘与用户委托 cgroup v2 `app.slice`，`preflight()` 输出 `execution_environment=real_host`；`--run` 需 `--owner-approved`、未阻塞 preflight、`--out`/`--workroot`/`--commit`；`--pilot` 支持真实主机小规模验证且分析仍按 10 blocks 判定、不宣称收益。
 - 当前真实主机预检通过：cgroup v2 可用、`app.slice` 暴露 `cpu memory pids` 且可写、`systemd-run`/`systemctl` 可用、MemTotal 15.44 GiB、MemAvailable 约 1.18 GB、磁盘约 119 GB、PSI some avg10=0.71；`--dry-run` 通过，未启动 workload、未写 cgroup、未修改 Swap/ZRAM。
+- 修复真实主机 staging：workload fixture 改到非 tmpfs 临时目录（安全 `--workroot` 或 `/var/tmp/r19c-arm-*`），避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem、CLI 报 `no_cold_pages`；真实 pilot 中 quick 成功 `accepted_bytes=32237568`、2 batches，并命中 workload scope 候选。
+- 保留 treatment 原始 host refault/swap 实时安全门与 PSI/MemAvailable/窗口 P95/错误门；真实主机 pilot 中 host-wide 后台活动会触发该门并停止 arm，这是安全门按设计工作，不放宽门禁。
 - 文档/记忆清理：更新 `docs/R19-C-EFFECT-EXPERIMENT.md`、`docs/R20-ANON-ZRAM.md`、`docs/R21-PRODUCTIZATION.md`、`docs/PRODUCT-STATUS.md`、`docs/R22-RELEASE-READINESS.md`、未发布中英文 release notes 与 active memory；真实主机受控测量随后记录在 Issue #69 与结果目录。

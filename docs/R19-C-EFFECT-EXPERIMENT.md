@@ -32,7 +32,7 @@ R19-C 在当前真实主机上执行，要求：
   - 热点小文件（默认 16 MiB），供请求延迟探针随机读取，记录 P50/P95/P99 与错误数；
   - 常驻匿名缓冲（默认 64 MiB）保持不被 R19-C 回收（Quick/Smart 显式 `--no-anon`）；
   - 所有文件仅写入 `--workdir`，不触碰 cgroup/swap/ZRAM；输出 ready/progress/final JSON 与内容 SHA-256 校验；
-  - **中性 staging**：实验 harness 把 workload 脚本复制到不含受保护进程 token 的非 tmpfs 临时目录（优先安全的 `--workroot`，否则 `/var/tmp/r19c-arm-*`）的 `probe.py`，使用路径不含受保护进程 token 的 Python 解释器，并在启动前检查 argv 不含受保护 token；避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem 而无法进入 file LRU；不修改或放宽生产 `protected-process` 规则；
+  - **中性 staging**：实验 harness 把 workload 脚本复制到不含受保护进程 token 的非 tmpfs 临时目录（优先安全的 `--workroot`，否则 `/var/tmp/r19c-arm-*`）的 `probe.py`；preflight 校验实际 staging 文件系统可用空间 >= 2 GiB，启动前按 fixture 大小加 512 MiB reserve 校验并在不足时回退到其它合格路径；使用路径不含受保护进程 token 的 Python 解释器，并在启动前检查 argv 不含受保护 token；避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem 而无法进入 file LRU；不修改或放宽生产 `protected-process` 规则；
   - **窗口化延迟原始记录**：workload 通过 `--samples-file` 写入逐请求 JSONL（`t` 单调时间戳、`ms`、`ok`），snapshot 按观测窗口过滤并检查新鲜度（`last_monotonic` 必须覆盖窗口末端，否则窗口不完整）；不再使用整个生命周期的 progress 分位数作为窗口延迟。原始 JSONL 复制到结果目录 `latency-block-<block>-<arm>.jsonl`，其 SHA-256 记录在 `records.json` 的 trial 记录中。
 - **时间点**：
   - T0：action 前稳定基线；
@@ -51,8 +51,8 @@ R19-C 在当前真实主机上执行，要求：
   - 对照校正后的 pswpin/pswpout ≤ 2000 pages/s；
   - 对照校正后的 workload P95 延迟增量 ≤ max(5 ms, 10% 对照 P95)；
   - workload 错误增量 ≤ 0；Host MemAvailable 低于 512 MiB 时停止；
-  - 任一安全门触发即停止该 arm、记录 `safety_stop` 并标记 `FAIL`；T1 立即检查，等待 +30/+60/+300 期间每 0.5s 实时采样并执行运行时门（PSI、MemAvailable、窗口 P95/错误；产品 CLI 自身仍保留 scope refault/Swap I/O/PSI 等内部安全门）；违规保留在记录中，即使后续恢复也不能洗掉；
-  - 当前真实主机上的 host-wide refault/swap 速率包含桌面后台活动，不能直接归因于实验；因此协议在实时门中记录但不以原始 host-wide refault/swap 绝对限值中止 arm，而在事后 `analyze` 中按 Control 校正后的差值与阈值判定；`control` arm 自身的 refault/swap 速率在事后 `analyze` 中按配置限值检查，超限时该 block 标记 invalid（`control_host_io_violation`）并从收益统计排除，但仍独立评估 treatment 自身可检查的安全限值（如绝对 PSI/延迟/错误），保留违规并进入整体 FAIL，不得把不稳定对照当作干净基线；PSI、MemAvailable、窗口 P95/错误对三个 arm 仍实时生效；
+  - 任一安全门触发即停止该 arm、记录 `safety_stop` 并标记 `FAIL`；T1 立即检查，等待 +30/+60/+300 期间每 0.5s 实时采样并执行运行时门（PSI、MemAvailable、窗口 P95/错误；treatment arm 额外实时执行原始 host refault file/anon 与 swap I/O 限值作为保守停止门）；违规保留在记录中，即使后续恢复也不能洗掉；
+  - 协议中的 host refault/swap 限值是 control-corrected：`control` arm 的实时探针不应用原始 host refault/swap 绝对限值（避免空闲对照窗被宿主机其他进程的 refault 误判 FAIL）；treatment arm 在事后 `analyze` 中按 Control 校正后的差值与阈值判定，`control` arm 自身的 refault/swap 速率也在事后 `analyze` 中按配置限值检查，超限时该 block 标记 invalid（`control_host_io_violation`）并从收益统计排除，但仍独立评估 treatment 自身可检查的安全限值（如绝对 PSI/延迟/错误），保留违规并进入整体 FAIL，不得把不稳定对照当作干净基线；PSI、MemAvailable、窗口 P95/错误对三个 arm 仍实时生效；
   - 所有三个 arm（包括 `control`）的 `safety_stop` 都进入全局安全失败集合并强制整体 `FAIL`；CLI 结构化结果中的安全停止/错误（如 `refault`、`pressure_worse`、`swap_io`、`psi_rose`、`zram_unhealthy`、`disk_swap_active`、`error`、`cancelled`、`telemetry_missing`、`no_progress`、`zram_cost`、EAGAIN 不可验证等）同样记录为 fatal `safety_stop` 并强制 `FAIL`；`refused`/`no_action`/零 accepted 标记为无效 trial，不当作成功执行；即使 CLI 在 begin 锁忙等拒绝场景返回 rc=1 且带结构化 `status=3`/`stop=busy` JSON，也按 refused 处理而不是 fatal `safety_stop`；
   - 不完整/缺失观测为 `INCONCLUSIVE`。
 
@@ -85,14 +85,14 @@ python3 scripts/r19c_effect_experiment.py --run \
   --out <result-dir> --workroot <scratch-dir> \
   --commit <full-sha> --image <test-image-id> --cli <memreduct-cli>
 
-# 真实主机小规模受控验证（<10 blocks；分析仍按 10 blocks 判定，不宣称收益）：
+# 真实主机小规模受控验证（必须 <10 blocks；分析仍按 10 blocks 判定且 pilot=true，不宣称收益）：
 python3 scripts/r19c_effect_experiment.py --run \
   --owner-approved --pilot --blocks 1 \
   --out <pilot-result-dir> --workroot <scratch-dir> \
   --commit <full-sha> --cli <memreduct-cli>
 ```
 
-`--run` 在任何写入前拒绝：未传 `--owner-approved`、preflight 仍为 blocked（缺少 cgroup v2 / memory 委托、内存或磁盘容量不足、PSI 过高、缺少 systemd 工具）、未传 `--out`/`--workroot`/`--commit`，或未传 `--pilot` 时 `--blocks < 10`。`--image` 可选，默认为 `real-host`。
+`--run` 在任何写入前拒绝：未传 `--owner-approved`、preflight 仍为 blocked（缺少 cgroup v2 / memory 委托、内存或磁盘容量不足、staging 文件系统容量不足、PSI 过高、缺少 systemd 工具）、未传 `--out`/`--workroot`/`--commit`、未传 `--pilot` 时 `--blocks < 10`，或传 `--pilot` 时 `--blocks >= 10`。`--image` 可选，默认为 `real-host`。`--analyze` 读取 `records.json` 中的 `meta.pilot`，pilot 分析不会产生 `net_benefit_claimed=true`。
 
 输出目录包含 `plan.json`、`records.json`、`analysis.json`、`samples.csv`、`manifest.sha256`（对上述四个核心文件逐文件 SHA-256）以及各 trial 的原始 `latency-block-<block>-<arm>.jsonl`；原始延迟文件的 SHA-256 写入 `records.json`，因此受 `manifest.sha256` 间接覆盖。
 
@@ -103,7 +103,7 @@ python3 scripts/r19c_effect_experiment.py --run \
 - cgroup v2：`/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice` 暴露 `cpu memory pids`，`cgroup.subtree_control` 为 `cpu memory pids` 且可写；`systemd-run`/`systemctl` 可用；
 - 只读观测：`MemTotal = 16,575,193,088 B`（15.44 GiB）、`MemAvailable = 1,182,756,864 B`、磁盘可用 `119,166,631,936 B`、PSI some avg10 = 0.71；
 - `--dry-run`：`dry_run=true`、`would_run=false`、`plan.execution_environment=real_host`、未启动 workload、未写 cgroup、未修改 swap/ZRAM；
-- 真实主机受控测量结果（pilot / 完整 10-block）将记录在 Issue #69 与结果目录；未运行前不宣称任何净收益或结论。
+- 真实主机受控 pilot（2026-12-30，commit `0c8b5e5`，fixture 64/8/16/32 MiB，1 block）：Quick 真实执行 `accepted_bytes=32237568`、2 batches，candidate_audit 命中 workload scope（`reason=ok`）；随后 host-wide refault/swap 实时安全门触发（`refault_file_rate`、`refault_anon_rate`、`pswpin_rate` 超限），Quick 在 T1 停止，Control 在 during_30 因 PSI 门停止，pilot 判定 `FAIL` 且 `net_benefit_claimed=false`。该结果证明真实执行与安全门生效，不宣称净收益；完整 10-block 仍需在满足安全门的窗口执行并记录。
 
 ## 6. 下一步
 

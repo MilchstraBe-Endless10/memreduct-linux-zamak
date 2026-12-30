@@ -220,11 +220,12 @@ def delegated_memory_cgroup():
             "subtree_control": []}
 
 
-def preflight():
+def preflight(workroot=None):
     mem = read_meminfo()
     disk = disk_free_bytes("/")
     psi = read_psi()
     delegated = delegated_memory_cgroup()
+    staging = _select_staging_base(workroot, 2 * GIB)
     reasons = []
     if not cgroup_v2_available():
         reasons.append("no_cgroup_v2")
@@ -238,6 +239,11 @@ def preflight():
         reasons.append("host_mem_available_below_1gib")
     if disk is None or disk < 2 * GIB:
         reasons.append("host_disk_free_below_2gib")
+    if not staging["base"]:
+        if staging["reason"] == "host_staging_disk_free_below_min":
+            reasons.append("host_staging_disk_free_below_2gib")
+        else:
+            reasons.append("no_neutral_non_tmpfs_staging_path")
     if psi.get("some_avg10", 0.0) > 10.0:
         reasons.append("host_psi_high")
     if not shutil.which("systemd-run"):
@@ -261,6 +267,7 @@ def preflight():
         "local_capacity": {
             "cgroup_v2": cgroup_v2_available(),
             "delegated_memory_cgroup": delegated,
+            "staging": staging,
             "systemd_run": bool(shutil.which("systemd-run")),
             "systemctl": bool(shutil.which("systemctl")),
         },
@@ -529,25 +536,65 @@ def _filesystem_type(path):
         return None
 
 
-def _neutral_workload_root(workroot=None):
-    candidates = []
+def _staging_candidates(workroot=None):
+    out = []
     if workroot:
-        candidates.append(workroot)
-    candidates.extend(("/var/tmp", "/tmp"))
-    for base in candidates:
+        out.append(workroot)
+    out.extend(("/var/tmp", "/tmp"))
+    seen = set()
+    for base in out:
+        if base in seen:
+            continue
+        seen.add(base)
+        yield base
+
+
+def _select_staging_base(workroot=None, min_free_bytes=2 * GIB):
+    low_free = False
+    saw_candidate = False
+    for base in _staging_candidates(workroot):
         if not os.path.isdir(base) or not os.access(base, os.W_OK):
             continue
         if _has_protected_token(base):
             continue
-        if _filesystem_type(base) == "tmpfs":
+        fs_type = _filesystem_type(base)
+        if fs_type == "tmpfs":
             continue
-        path = tempfile.mkdtemp(prefix="r19c-arm-", dir=base)
-        if not _has_protected_token(path):
-            return path
+        saw_candidate = True
+        free = disk_free_bytes(base)
+        if free is None or free < min_free_bytes:
+            low_free = True
+            continue
+        return {
+            "base": base,
+            "filesystem": fs_type,
+            "free_bytes": free,
+            "min_free_bytes": min_free_bytes,
+            "reason": None,
+        }
+    reason = ("host_staging_disk_free_below_min" if low_free
+              else "no_neutral_non_tmpfs_staging_path")
+    return {
+        "base": None,
+        "filesystem": None,
+        "free_bytes": None,
+        "min_free_bytes": min_free_bytes,
+        "reason": reason,
+    }
+
+
+def _neutral_workload_root(workroot=None, min_free_bytes=2 * GIB):
+    selected = _select_staging_base(workroot, min_free_bytes)
+    if not selected["base"]:
+        raise RuntimeError(
+            f"no neutral non-tmpfs workload staging path with "
+            f"{min_free_bytes} free bytes: {selected['reason']}; provide a "
+            f"file-backed --workroot with capacity or make /var/tmp writable")
+    path = tempfile.mkdtemp(prefix="r19c-arm-", dir=selected["base"])
+    if _has_protected_token(path):
         shutil.rmtree(path, ignore_errors=True)
-    raise RuntimeError(
-        "no neutral non-tmpfs workload staging path available; provide a "
-        "file-backed --workroot or make /var/tmp writable")
+        raise RuntimeError("workload staging path contains a protected token")
+    return path
 
 
 def _workload_python():
@@ -864,10 +911,11 @@ def evaluate_control_host_io(ctrl, cfg):
     return violations
 
 
-def analyze(records, cfg=None, required_blocks=None):
+def analyze(records, cfg=None, required_blocks=None, pilot=False):
     cfg = merge_cfg(cfg)
     if required_blocks is not None:
         cfg["required_blocks"] = int(required_blocks)
+    pilot = bool(pilot)
     records = list(records or [])
     if not records:
         return {
@@ -1143,6 +1191,9 @@ def analyze(records, cfg=None, required_blocks=None):
             reasons.append("partial_arm_support")
         else:
             reasons.append("benefit_not_distinguishable_from_drift")
+    if pilot and verdict == "PASS":
+        verdict = "INCONCLUSIVE"
+        reasons.append("pilot_only_no_benefit_claim")
     if verdict == "PASS":
         next_step = ("proceed to R20 evaluation with caveats; report the "
                      "per-timepoint CIs and do not claim sustained benefit "
@@ -1161,6 +1212,7 @@ def analyze(records, cfg=None, required_blocks=None):
         "complete_blocks": complete_blocks,
         "complete": complete,
         "verdict": verdict,
+        "pilot": pilot,
         "reasons": reasons,
         "labels": labels,
         "metrics": list(METRICS),
@@ -1174,13 +1226,14 @@ def analyze(records, cfg=None, required_blocks=None):
         "action_summary": action_summaries,
         "analysis_config": cfg,
         "claims": {
-            "net_benefit_claimed": verdict == "PASS",
+            "net_benefit_claimed": (verdict == "PASS" and not pilot),
             "sustained_benefit_claimed": False,
             "performance_improvement_claimed": False,
             "note": "difference-in-differences descriptive result; PASS "
                     "means control-adjusted benefit with no safety gate "
                     "violation in this real-host experiment, not a universal "
-                    "sustained or performance claim",
+                    "sustained or performance claim; pilot runs never claim "
+                    "net benefit",
         },
         "next_step": next_step,
     }
@@ -1346,7 +1399,11 @@ def _wait_file(path, timeout_s, proc=None):
 
 
 def start_workload(block, arm, args, plan):
-    workdir = _neutral_workload_root(getattr(args, "workroot", None))
+    fixture = plan["fixture"]
+    min_free = ((fixture["cold_mib"] + fixture["hot_mib"]) * MIB +
+                512 * MIB)
+    workdir = _neutral_workload_root(
+        getattr(args, "workroot", None), min_free)
     script = os.path.join(workdir, "probe.py")
     shutil.copyfile(str(ROOT / "scripts" / "r19c_workload.py"), script)
     unit = f"app-r19c-exp-{int(time.time())}-{block}-{arm}"
@@ -1354,7 +1411,6 @@ def start_workload(block, arm, args, plan):
     progress = os.path.join(workdir, "progress.json")
     out = os.path.join(workdir, "workload.json")
     samples = os.path.join(workdir, "latency.jsonl")
-    fixture = plan["fixture"]
     python = _workload_python()
     payload = [
         python, script,
@@ -1578,11 +1634,11 @@ def run_arm(block, arm, args, cfg, plan):
                       action_start, t1_end, 1,
                       samples_path=fx["samples_path"])
         record["samples"]["t1"] = t1
-        include_host_io = False
+        live_host_io = arm != "control"
         if not record["safety_stop"]:
             gate = (_safety_gate(t1, t0, cfg) +
                     _runtime_gate(t1, t0, t0, cfg,
-                                  include_host_io=include_host_io))
+                                  include_host_io=live_host_io))
             if gate:
                 record["safety_stop"] = {
                     "source": "host", "at": "t1", "reasons": gate,
@@ -1606,7 +1662,7 @@ def run_arm(block, arm, args, cfg, plan):
                     probe = _host_probe(fx["samples_path"], probe_mono, now)
                     gate = (_safety_gate(probe, t0, cfg) +
                             _runtime_gate(probe, t0, probe_snap, cfg,
-                                          include_host_io=include_host_io))
+                                          include_host_io=live_host_io))
                     if gate:
                         record["safety_stop"] = {
                             "source": "host",
@@ -1631,7 +1687,7 @@ def run_arm(block, arm, args, cfg, plan):
                 record["samples"][label] = snap
                 gate = (_safety_gate(snap, t0, cfg) +
                         _runtime_gate(snap, t0, prev_snap, cfg,
-                                      include_host_io=include_host_io))
+                                      include_host_io=live_host_io))
                 if gate:
                     record["safety_stop"] = {
                         "source": "host", "at": label, "reasons": gate,
@@ -1735,7 +1791,7 @@ def run_experiment(args, cfg):
         "execution_environment": "real_host",
         "pilot": pilot,
         "cli": args.cli,
-        "preflight": preflight(),
+        "preflight": preflight(args.workroot),
         "workload_script": "scripts/r19c_workload.py",
         "workload_version": "R19-C-v1",
     }
@@ -1746,9 +1802,10 @@ def run_experiment(args, cfg):
             print(f"== block {block} arm {arm} ==", flush=True)
             rec = run_arm(block, arm, args, cfg, plan)
             records.append(rec)
-            analysis = analyze(records, cfg, required_blocks=10)
+            analysis = analyze(records, cfg, required_blocks=10,
+                               pilot=pilot)
             write_outputs(args.out, plan, records, analysis, meta)
-    analysis = analyze(records, cfg, required_blocks=10)
+    analysis = analyze(records, cfg, required_blocks=10, pilot=pilot)
     write_outputs(args.out, plan, records, analysis, meta)
     return analysis
 
@@ -1791,7 +1848,7 @@ def main(argv=None):
             age_s=args.age, pilot=args.pilot)}, indent=1))
         return 0
     if args.preflight:
-        print(json.dumps(preflight(), indent=1))
+        print(json.dumps(preflight(args.workroot), indent=1))
         return 0
     if args.analyze:
         data = _read_json(args.analyze)
@@ -1803,14 +1860,16 @@ def main(argv=None):
             print("analyze input must contain records list", file=sys.stderr)
             return 2
         cfg = data.get("analysis_config") if isinstance(data, dict) else None
-        print(json.dumps(analyze(records, cfg), indent=1))
+        pilot = bool((data.get("meta") or {}).get("pilot")
+                     if isinstance(data, dict) else False)
+        print(json.dumps(analyze(records, cfg, pilot=pilot), indent=1))
         return 0
     if args.run:
         if not args.owner_approved:
             print("refusing to run: R19-C requires --owner-approved on the "
                   "current real host", file=sys.stderr)
             return 2
-        pf = preflight()
+        pf = preflight(args.workroot)
         if pf["blocked"]:
             print(json.dumps({
                 "refused": True,
@@ -1832,13 +1891,18 @@ def main(argv=None):
                   "unless --pilot is passed for real-host validation",
                   file=sys.stderr)
             return 2
+        if args.pilot and args.blocks >= 10:
+            print("refusing to run: --pilot requires fewer than 10 blocks; "
+                  "omit --pilot for the full 10-block protocol",
+                  file=sys.stderr)
+            return 2
         if not args.commit:
             print("refusing to run: --commit is required for traceability",
                   file=sys.stderr)
             return 2
         run_experiment(args, merge_cfg())
         return 0
-    pf = preflight()
+    pf = preflight(args.workroot)
     print(json.dumps({
         "dry_run": True,
         "read_only": True,
