@@ -4786,6 +4786,10 @@ fn result_stop_box_text(s: &MainWindow) -> string:
         return label(s.zh, "Disk swap activity rose during cleanup; further reclaim was stopped.", "清理期间磁盘 Swap 活动升高，已停止进一步回收。")
     if n == "refault":
         return label(s.zh, "Page refaults rose; further reclaim was stopped.", "检测到页面回读增加，已停止进一步回收。")
+    if n == "refault_high":
+        return label(s.zh, "Recent anonymous page refaults exceeded the safety threshold; further reclaim was stopped.", "最近匿名页回读超过安全阈值，已停止进一步回收。")
+    if n == "refault_unknown":
+        return label(s.zh, "The recent anonymous refault counter was unreadable or reset; further reclaim was stopped.", "最近匿名页回读计数不可读或发生重置，已停止进一步回收。")
     if n == "budget_spent":
         return label(s.zh, "The round budget was spent; further reclaim was stopped.", "本轮预算已用完，已停止进一步回收。")
     if n == "cancelled":

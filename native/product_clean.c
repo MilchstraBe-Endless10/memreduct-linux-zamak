@@ -2379,6 +2379,8 @@ static int pc_finish_v2(struct mr_pc_result_v2 *out)
     int stop_early = strcmp(pc.res.stop, "pressure_worse") == 0 ||
                      strcmp(pc.res.stop, "pressure_baseline") == 0 ||
                      strcmp(pc.res.stop, "refault") == 0 ||
+                     strcmp(pc.res.stop, "refault_high") == 0 ||
+                     strcmp(pc.res.stop, "refault_unknown") == 0 ||
                      strcmp(pc.res.stop, "swap_io") == 0 ||
                      strcmp(pc.res.stop, "disk_swap_active") == 0 ||
                      strcmp(pc.res.stop, "zram_unhealthy") == 0 ||
@@ -2392,6 +2394,8 @@ static int pc_finish_v2(struct mr_pc_result_v2 *out)
     facts.cancelled = pc.cancelled;
     facts.error = stop_error;
     facts.telemetry_missing = strcmp(pc.res.stop, "telemetry_missing") == 0;
+    if (strcmp(pc.res.stop, "refault_unknown") == 0)
+        facts.telemetry_missing = 1;
     facts.refused = pc.res.batches == 0 && !facts.cancelled && !facts.error &&
                     !facts.telemetry_missing &&
                     mr_ra_stop_is_refusal(pc.res.stop);
@@ -2414,7 +2418,8 @@ static int pc_finish_v2(struct mr_pc_result_v2 *out)
     else if (pc.res.target_met)
         pc.res.outcome = MR_PC_OUTCOME_TARGET_MET;
     else if (pc.res.batches == 0)
-        pc.res.outcome = strcmp(pc.res.stop, "telemetry_missing") == 0
+        pc.res.outcome = (strcmp(pc.res.stop, "telemetry_missing") == 0 ||
+                          strcmp(pc.res.stop, "refault_unknown") == 0)
                              ? MR_PC_OUTCOME_TELEMETRY_MISSING
                              : MR_PC_OUTCOME_REFUSED;
     else if (measured > 0)
