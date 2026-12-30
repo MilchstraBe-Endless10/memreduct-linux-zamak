@@ -208,10 +208,42 @@ class R19CPlanAndPreflightTest(unittest.TestCase):
         self.assertTrue(pf["blocked"])
         for reason in ("no_cgroup_v2", "no_delegated_memory_cgroup",
                        "host_mem_total_below_2gib",
-                       "host_mem_available_below_1gib",
-                       "host_disk_free_below_2gib", "host_psi_high",
+                       "host_disk_free_below_2gib",
+                       "host_staging_disk_free_below_2gib",
                        "no_systemd_run", "no_systemctl"):
             self.assertIn(reason, pf["reasons"])
+        self.assertNotIn("host_mem_available_below_1gib", pf["reasons"])
+        self.assertNotIn("host_psi_high", pf["reasons"])
+        self.assertIn("host_mem_available_below_1gib", pf["warnings"])
+        self.assertIn("host_psi_high", pf["warnings"])
+        self.assertEqual(
+            pf["host_background_policy"],
+            "recorded_and_control_adjusted_not_a_blocking_gate")
+
+    def test_preflight_records_host_pressure_without_blocking(self):
+        mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": 512 * MIB}
+        with mock.patch.object(r19c, "read_meminfo", return_value=mem), \
+                mock.patch.object(r19c, "disk_free_bytes",
+                                  return_value=20 * 1024 * MIB), \
+                mock.patch.object(r19c, "read_psi",
+                                  return_value={"some_avg10": 25.0}), \
+                mock.patch.object(r19c, "cgroup_v2_available",
+                                  return_value=True), \
+                mock.patch.object(r19c, "delegated_memory_cgroup",
+                                  return_value={"available": True}), \
+                mock.patch.object(r19c, "_select_staging_base",
+                                  return_value={"base": "/var/tmp",
+                                                "filesystem": "btrfs",
+                                                "free_bytes": 20 * 1024 * MIB,
+                                                "min_free_bytes": 2 * 1024 * MIB,
+                                                "reason": None}), \
+                mock.patch.object(r19c.shutil, "which",
+                                  return_value="/usr/bin/tool"):
+            pf = r19c.preflight()
+        self.assertFalse(pf["blocked"], pf["reasons"])
+        self.assertEqual(pf["reasons"], [])
+        self.assertIn("host_psi_high", pf["warnings"])
+        self.assertIn("host_mem_available_below_1gib", pf["warnings"])
 
     def test_preflight_blocks_when_staging_has_no_space(self):
         mem = {"MemTotal": 8 * 1024 * MIB, "MemAvailable": 6 * 1024 * MIB}
@@ -560,6 +592,71 @@ class R19CAnalysisTest(unittest.TestCase):
             "requested_bytes": 100, "accepted_bytes": 0})
         self.assertTrue(zero_acc["no_action"])
         self.assertFalse(zero_acc["fatal"])
+
+    def test_real_host_analysis_ignores_host_background_and_keeps_workload_gates(self):
+        records = make_records()
+        for rec in records:
+            for label in ("t1", "30", "60", "300"):
+                sample = rec["samples"].get(label)
+                if not sample:
+                    continue
+                sample["host"]["psi_some_avg10"] = 25.0
+                sample["host"]["psi_full_avg10"] = 12.0
+                sample["host"]["refault_file"] = 100000
+                sample["host"]["refault_anon"] = 100000
+                sample["host"]["pswpin"] = 30000
+                sample["host"]["pswpout"] = 30000
+        out = r19c.analyze(records, {"real_host": True})
+        self.assertEqual(out["verdict"], "PASS", out["reasons"])
+        self.assertTrue(out["real_host"])
+        self.assertEqual(out["host_background_policy"],
+                         "recorded_and_control_adjusted_not_a_blocking_gate")
+        self.assertTrue(out["claims"]["net_benefit_claimed"])
+        bad = make_records(quick_p95=20.0)
+        out = r19c.analyze(bad, {"real_host": True})
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertTrue(any("workload_p95" in v
+                            for v in out["arm_verdicts"]["quick"]["safety_violations"]))
+
+    def test_real_host_safety_gate_skips_psi_but_keeps_mem_available_floor(self):
+        cfg = r19c.merge_cfg({"real_host": True})
+        base = sample(0.0, mem_available=1024 * MIB, psi_some=25.0,
+                      psi_full=12.0)
+        probe = sample(10.0, mem_available=1024 * MIB, psi_some=25.0,
+                       psi_full=12.0)
+        self.assertEqual(r19c._safety_gate(probe, base, cfg), [])
+        low = sample(10.0, mem_available=100 * MIB, psi_some=25.0,
+                     psi_full=12.0)
+        reasons = r19c._safety_gate(low, base, cfg)
+        self.assertTrue(any("mem_available" in r for r in reasons), reasons)
+
+    def test_runtime_gate_real_host_skips_host_io_and_checks_scope_refault(self):
+        cfg = r19c.merge_cfg({"real_host": True})
+        base = {
+            "monotonic": 0.0,
+            "host": {"refault_file": 0, "refault_anon": 0,
+                     "pswpin": 0, "pswpout": 0},
+            "scope": {"workingset_refault_file": 0,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        probe = {
+            "monotonic": 10.0,
+            "host": {"refault_file": 1000, "refault_anon": 1000,
+                     "pswpin": 30000, "pswpout": 30000},
+            "scope": {"workingset_refault_file": 1000,
+                      "workingset_refault_anon": 1000},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        reasons = r19c._runtime_gate(probe, base, base, cfg)
+        self.assertFalse(any(r.startswith("refault_file_rate")
+                             for r in reasons), reasons)
+        self.assertFalse(any(r.startswith("pswpin_rate")
+                             for r in reasons), reasons)
+        self.assertTrue(any(r.startswith("scope_refault_file_rate")
+                            for r in reasons), reasons)
+        self.assertTrue(any(r.startswith("scope_refault_anon_rate")
+                            for r in reasons), reasons)
 
     def test_runtime_gate_detects_refault_swap_latency_and_errors(self):
         cfg = r19c.merge_cfg()

@@ -100,4 +100,4 @@ OK
 - **R19-C 效果实验**：按 `docs/R19-C-EFFECT-EXPERIMENT.md` 的当前真实主机受控模式执行（Issue #69）；预检与 dry-run 已通过，受控测量结果随后记录。
 - 匿名路径仍依赖内核/驱动对 `memory.stat`、`workingset_refault_anon`、`memory.pressure`、ZRAM 与 swap 的正确暴露；字段缺失或异常时 fail-closed 拒绝，但这会降低可回收机会。
 - 最近窗口阈值（10%/s）、active 惩罚（1/8）、local PSI 门（15/8）与批次 32 MiB 上限为保守默认值，尚未经过真实主机效果验证；后续需用受保护入口评估，不应用本阶段结果宣称效果。
-- 历史交接项已由 R22（Issue #79）收口：file 路径零实测减少不再报告 OK（要求 `accepted_bytes > 0` 且 scope 观测 > 0；`memory.current` 不可读按 `telemetry_missing` 失败关闭）、`no_progress` 纳入 early-stop 分类、R19-C `analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 使 block invalid。旧内核缺 `file_dirty`/`file_writeback`/`refault` 时仍 fail-closed 跳过文件候选（保守行为，非缺陷）。
+- 历史交接项已由 R22（Issue #79）收口：file 路径零实测减少不再报告 OK（要求 `accepted_bytes > 0` 且 scope 观测 > 0；`memory.current` 不可读按 `telemetry_missing` 失败关闭）、`no_progress` 纳入 early-stop 分类；R19-C 后续真实主机模式不再因宿主全局 PSI/refault/swap 或 Control 宿主 I/O 超限停止/判 invalid，宿主背景压力只记录并作为 Control 校正后的描述性指标。旧内核缺 `file_dirty`/`file_writeback`/`refault` 时仍 fail-closed 跳过文件候选（保守行为，非缺陷）。

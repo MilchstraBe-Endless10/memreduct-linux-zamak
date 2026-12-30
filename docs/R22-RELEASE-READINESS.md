@@ -5,7 +5,7 @@
 
 ## 1. R19-C / R20 真实效果验证现状
 
-- 2026-12-30 当前真实主机只读预检 `blocked=false`、`reasons=[]`、`execution_environment=real_host`：cgroup v2 可用，用户委托 `app.slice` 暴露 `cpu memory pids` 且 `memory` 可委托；`systemd-run`/`systemctl` 可用；`MemTotal` 15.44 GiB、`MemAvailable` 约 1.18 GB、磁盘可用约 119 GB、PSI some avg10 = 0.71，均满足真实主机门限。
+- 2026-12-30 当前真实主机只读预检 `blocked=false`、`reasons=[]`、`execution_environment=real_host`：cgroup v2 可用，用户委托 `app.slice` 暴露 `cpu memory pids` 且 `memory` 可委托；`systemd-run`/`systemctl` 可用；`MemTotal` 15.44 GiB、`MemAvailable` 约 1.18 GB、磁盘可用约 119 GB、PSI some avg10 = 0.71；宿主 MemAvailable/PSI 偏高只记入 `warnings`，不再阻断预检或运行。
 - R19-C `--dry-run` 已通过（`would_run=false`，未启动 workload、未写 cgroup、未修改 swap/ZRAM）；R20 只读 `scripts/check-anon-preflight.sh` 输出 `anon_runtime_ready=yes`、`zram_healthy_devices=1`、`disk_swap=yes`，未修改宿主 Swap/ZRAM。
 - **R19-C 与 R20 真实主机受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据**；在取得原始数据前不宣称净收益、压缩节省或延迟改善。发布前如需真实效果结论，应先完成该受控验证并在 Issue #69 记录原始 JSON/CSV 与 SHA-256。
 
@@ -61,5 +61,5 @@
 
 - R19-A：零实测减少不再报 `OK`；`memory.current` 不可读按 `telemetry_missing` 失败关闭。
 - R19-B：`no_progress` 纳入 early-stop 分类，两 scope 零进展 fixture 报告 `PARTIAL`。
-- R19-C：`analyze` 对 Control 自身 host refault/swap 超限标记 `control_host_io_violation` 并使 block invalid。
+- R19-C：真实主机模式不再因宿主全局 PSI/refault/swap 或 Control 宿主 I/O 超限停止/判 block invalid；宿主背景压力只记录并作为 Control 校正后的描述性指标，运行时保留 scope-local refault、workload P95/错误与 MemAvailable 硬下限门。
 - 文档：统一 `docs/PRODUCT-STATUS.md` 旧 R8 能力表与 R18-R21 用户委托 cgroup 路径口径；更新未发布中英文 release notes 与 memory 交接；新增本文档。

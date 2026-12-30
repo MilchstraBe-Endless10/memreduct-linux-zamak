@@ -15,9 +15,12 @@ Protocol summary:
   - primary analysis: control-adjusted difference-in-differences for host
     MemAvailable at T1/30/60/300, with mean/median/stdev/95% CI and retained
     invalid/anomalous blocks;
-  - safety: PSI, refault delta, swap I/O and workload latency/errors must stay
-    within the predefined gates; a single experiment never claims sustained
-    benefit or universal performance improvement.
+  - safety: in real-host mode host-wide PSI, refault and swap I/O are
+    recorded and evaluated as control-adjusted descriptive outcomes instead
+    of runtime aborts; scope-local refault, workload latency/errors and the
+    host MemAvailable hard floor remain real-time safety gates; a single
+    experiment never claims sustained benefit or universal performance
+    improvement.
 
 Safety: --plan, --preflight, --dry-run and --analyze are read-only and never
 start a workload, write a cgroup or touch swap/ZRAM.  --run refuses unless
@@ -227,6 +230,7 @@ def preflight(workroot=None):
     delegated = delegated_memory_cgroup()
     staging = _select_staging_base(workroot, 2 * GIB)
     reasons = []
+    warnings = []
     if not cgroup_v2_available():
         reasons.append("no_cgroup_v2")
     if not delegated["available"]:
@@ -236,7 +240,7 @@ def preflight(workroot=None):
     if mem_total is None or mem_total < 2 * GIB:
         reasons.append("host_mem_total_below_2gib")
     if mem_avail is None or mem_avail < 1 * GIB:
-        reasons.append("host_mem_available_below_1gib")
+        warnings.append("host_mem_available_below_1gib")
     if disk is None or disk < 2 * GIB:
         reasons.append("host_disk_free_below_2gib")
     if not staging["base"]:
@@ -245,7 +249,7 @@ def preflight(workroot=None):
         else:
             reasons.append("no_neutral_non_tmpfs_staging_path")
     if psi.get("some_avg10", 0.0) > 10.0:
-        reasons.append("host_psi_high")
+        warnings.append("host_psi_high")
     if not shutil.which("systemd-run"):
         reasons.append("no_systemd_run")
     if not shutil.which("systemctl"):
@@ -255,7 +259,9 @@ def preflight(workroot=None):
         "read_only": True,
         "blocked": bool(reasons),
         "reasons": reasons,
+        "warnings": warnings,
         "execution_environment": "real_host",
+        "host_background_policy": "recorded_and_control_adjusted_not_a_blocking_gate",
         "host": {
             "kernel_release": os.uname().release,
             "mem_total_bytes": mem_total,
@@ -278,6 +284,7 @@ def preflight(workroot=None):
             "no_drop_caches": True,
             "no_swap_zram_changes": True,
             "stop_on_safety_gate": True,
+            "host_background_policy": "recorded_and_control_adjusted_not_a_blocking_gate",
         },
         "note": "Read-only preflight on the current real host; no workload "
                 "was run, no cgroup was written and no swap/ZRAM setting was "
@@ -345,6 +352,7 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "no_swap_zram_changes": True,
         },
         "analysis_config": merge_cfg(cfg),
+        "host_background_policy": "recorded_and_control_adjusted_not_a_blocking_gate",
         "primary_metric": "mem_available_delta",
         "timepoint_rule": "T0 before action; T1 after action; +30/+60/+300 "
                           "seconds after T1; all windows record monotonic "
@@ -354,7 +362,7 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "benefit": "control-adjusted MemAvailable mean >= "
                        "min_mem_available_benefit_bytes and 95% CI low > 0 "
                        "at T1; 30/60/300 reported separately",
-            "safety": "no PSI/refault/Swap I/O/latency/error gate violation",
+            "safety": "real-host: no scope-local refault, workload latency/error or host MemAvailable hard-floor gate violation; host-wide PSI/refault/swap recorded and control-adjusted",
             "inconclusive": "incomplete blocks/windows/observations or "
                             "benefit cannot be distinguished from natural drift",
             "fail": "any safety gate violation or explicit protocol failure",
@@ -732,10 +740,11 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
     reasons = []
     host = snap.get("host") or {}
     prev_host = prev.get("host") or {}
+    real_host = bool(cfg.get("real_host"))
     s_mono = _num(snap, "monotonic")
     p_mono = _num(prev, "monotonic")
-    if (include_host_io and s_mono is not None and p_mono is not None and
-            s_mono > p_mono):
+    if (include_host_io and not real_host and s_mono is not None and
+            p_mono is not None and s_mono > p_mono):
         elapsed = s_mono - p_mono
         for key, limit, name in (
             ("refault_file", cfg["max_refault_file_pages_per_s"],
@@ -747,6 +756,23 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
         ):
             pv = _num(prev_host, key)
             cv = _num(host, key)
+            if pv is not None and cv is not None and cv >= pv:
+                rate = (cv - pv) / elapsed
+                if rate > limit:
+                    reasons.append(f"{name}_rate={rate}>{limit}")
+    if (include_host_io and real_host and s_mono is not None and
+            p_mono is not None and s_mono > p_mono):
+        elapsed = s_mono - p_mono
+        scope = snap.get("scope") or {}
+        prev_scope = prev.get("scope") or {}
+        for key, limit, name in (
+            ("workingset_refault_file",
+             cfg["max_refault_file_pages_per_s"], "scope_refault_file"),
+            ("workingset_refault_anon",
+             cfg["max_refault_anon_pages_per_s"], "scope_refault_anon"),
+        ):
+            pv = _num(prev_scope, key)
+            cv = _num(scope, key)
             if pv is not None and cv is not None and cv >= pv:
                 rate = (cv - pv) / elapsed
                 if rate > limit:
@@ -770,11 +796,30 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
     return reasons
 
 
-def _host_probe(samples_path, window_start, window_end):
+def _read_scope_memory_stat(cg):
+    out = {}
+    if not cg:
+        return out
+    try:
+        with open(os.path.join(cg, "memory.stat"), encoding="ascii") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2:
+                    try:
+                        out[parts[0]] = int(parts[1])
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
+
+
+def _host_probe(samples_path, window_start, window_end, cg=None):
     mem = read_meminfo()
     psi = read_psi()
     vm = r12.read_vmstat()
     wl = _read_window_latency(samples_path, window_start, window_end)
+    scope = _read_scope_memory_stat(cg)
     return {
         "monotonic": time.monotonic(),
         "host": {
@@ -785,6 +830,10 @@ def _host_probe(samples_path, window_start, window_end):
             "pswpout": vm.get("pswpout"),
             "refault_file": vm.get("workingset_refault_file"),
             "refault_anon": vm.get("workingset_refault_anon"),
+        },
+        "scope": {
+            "workingset_refault_file": scope.get("workingset_refault_file"),
+            "workingset_refault_anon": scope.get("workingset_refault_anon"),
         },
         "workload": wl,
     }
@@ -848,32 +897,33 @@ def evaluate_safety(entry, rec, ctrl, cfg):
             continue
         host = sample.get("host") or {}
         c_host = c_sample.get("host") or {}
-        psi_some = _num(host, "psi_some_avg10")
-        psi_full = _num(host, "psi_full_avg10")
-        if psi_some is None or psi_full is None:
-            missing.append(f"{label}:psi")
-        else:
-            if psi_some > cfg["max_psi_some_avg10"]:
-                violations.append(f"{label}:psi_some_avg10={psi_some}")
-            if psi_full > cfg["max_psi_full_avg10"]:
-                violations.append(f"{label}:psi_full_avg10={psi_full}")
-        for metric, limit, name in (
-            ("psi_some_avg10_delta", cfg["max_psi_some_avg10_increase"],
-             "psi_some_increase"),
-            ("psi_full_avg10_delta", cfg["max_psi_full_avg10_increase"],
-             "psi_full_increase"),
-            ("refault_file_pages_per_s",
-             cfg["max_refault_file_pages_per_s"], "refault_file"),
-            ("refault_anon_pages_per_s",
-             cfg["max_refault_anon_pages_per_s"], "refault_anon"),
-            ("pswpin_pages_per_s", cfg["max_swap_pages_per_s"], "pswpin"),
-            ("pswpout_pages_per_s", cfg["max_swap_pages_per_s"], "pswpout"),
-        ):
-            adj = entry["adjusted"].get(label, {}).get(metric)
-            if adj is None:
-                missing.append(f"{label}:{metric}")
-            elif adj > limit:
-                violations.append(f"{label}:{name}={adj}>{limit}")
+        if not cfg.get("real_host"):
+            psi_some = _num(host, "psi_some_avg10")
+            psi_full = _num(host, "psi_full_avg10")
+            if psi_some is None or psi_full is None:
+                missing.append(f"{label}:psi")
+            else:
+                if psi_some > cfg["max_psi_some_avg10"]:
+                    violations.append(f"{label}:psi_some_avg10={psi_some}")
+                if psi_full > cfg["max_psi_full_avg10"]:
+                    violations.append(f"{label}:psi_full_avg10={psi_full}")
+            for metric, limit, name in (
+                ("psi_some_avg10_delta", cfg["max_psi_some_avg10_increase"],
+                 "psi_some_increase"),
+                ("psi_full_avg10_delta", cfg["max_psi_full_avg10_increase"],
+                 "psi_full_increase"),
+                ("refault_file_pages_per_s",
+                 cfg["max_refault_file_pages_per_s"], "refault_file"),
+                ("refault_anon_pages_per_s",
+                 cfg["max_refault_anon_pages_per_s"], "refault_anon"),
+                ("pswpin_pages_per_s", cfg["max_swap_pages_per_s"], "pswpin"),
+                ("pswpout_pages_per_s", cfg["max_swap_pages_per_s"], "pswpout"),
+            ):
+                adj = entry["adjusted"].get(label, {}).get(metric)
+                if adj is None:
+                    missing.append(f"{label}:{metric}")
+                elif adj > limit:
+                    violations.append(f"{label}:{name}={adj}>{limit}")
         p95_adj = entry["adjusted"].get(label, {}).get("workload_p95_ms_delta")
         c_wl = c_sample.get("workload") or {}
         c_p95 = _num(c_wl, "p95_ms")
@@ -896,6 +946,8 @@ def evaluate_safety(entry, rec, ctrl, cfg):
 
 
 def evaluate_control_host_io(ctrl, cfg):
+    if cfg.get("real_host"):
+        return []
     violations = []
     for label in POST_LABELS:
         for metric, limit, name in (
@@ -1214,6 +1266,10 @@ def analyze(records, cfg=None, required_blocks=None, pilot=False):
         "complete": complete,
         "verdict": verdict,
         "pilot": pilot,
+        "real_host": bool(cfg.get("real_host")),
+        "host_background_policy": (
+            "recorded_and_control_adjusted_not_a_blocking_gate"
+            if cfg.get("real_host") else "absolute_host_gates"),
         "reasons": reasons,
         "labels": labels,
         "metrics": list(METRICS),
@@ -1488,21 +1544,22 @@ def _safety_gate(snap, baseline, cfg):
     host = snap.get("host") or {}
     base = baseline.get("host") or {}
     reasons = []
-    psi_some = _num(host, "psi_some_avg10")
-    psi_full = _num(host, "psi_full_avg10")
-    b_some = _num(base, "psi_some_avg10")
-    b_full = _num(base, "psi_full_avg10")
-    if psi_some is None or psi_full is None:
-        reasons.append("missing_psi")
-    else:
-        if psi_some > cfg["max_psi_some_avg10"]:
-            reasons.append(f"psi_some_avg10={psi_some}")
-        if psi_full > cfg["max_psi_full_avg10"]:
-            reasons.append(f"psi_full_avg10={psi_full}")
-        if b_some is not None and psi_some > b_some + cfg["max_psi_some_avg10_increase"]:
-            reasons.append(f"psi_some_increase={psi_some - b_some}")
-        if b_full is not None and psi_full > b_full + cfg["max_psi_full_avg10_increase"]:
-            reasons.append(f"psi_full_increase={psi_full - b_full}")
+    if not cfg.get("real_host"):
+        psi_some = _num(host, "psi_some_avg10")
+        psi_full = _num(host, "psi_full_avg10")
+        b_some = _num(base, "psi_some_avg10")
+        b_full = _num(base, "psi_full_avg10")
+        if psi_some is None or psi_full is None:
+            reasons.append("missing_psi")
+        else:
+            if psi_some > cfg["max_psi_some_avg10"]:
+                reasons.append(f"psi_some_avg10={psi_some}")
+            if psi_full > cfg["max_psi_full_avg10"]:
+                reasons.append(f"psi_full_avg10={psi_full}")
+            if b_some is not None and psi_some > b_some + cfg["max_psi_some_avg10_increase"]:
+                reasons.append(f"psi_some_increase={psi_some - b_some}")
+            if b_full is not None and psi_full > b_full + cfg["max_psi_full_avg10_increase"]:
+                reasons.append(f"psi_full_increase={psi_full - b_full}")
     mem_avail = _num(host, "mem_available")
     if mem_avail is None:
         reasons.append("missing_mem_available")
@@ -1660,7 +1717,8 @@ def run_arm(block, arm, args, cfg, plan):
                 while time.monotonic() < target:
                     time.sleep(min(poll_s, max(0.05, target - time.monotonic())))
                     now = time.monotonic()
-                    probe = _host_probe(fx["samples_path"], probe_mono, now)
+                    probe = _host_probe(fx["samples_path"], probe_mono, now,
+                                        cg=fx["cgroup"])
                     gate = (_safety_gate(probe, t0, cfg) +
                             _runtime_gate(probe, t0, probe_snap, cfg,
                                           include_host_io=live_host_io))
@@ -1778,6 +1836,8 @@ def write_outputs(out_dir, plan, records, analysis, meta):
 
 def run_experiment(args, cfg):
     pilot = bool(getattr(args, "pilot", False))
+    cfg = merge_cfg(cfg)
+    cfg["real_host"] = True
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      cold_mib=args.cold_mib, hot_mib=args.hot_mib,
                      anon_mib=args.anon_mib, budget_mib=args.budget_mib,
@@ -1846,7 +1906,8 @@ def main(argv=None):
             seed=args.seed, blocks=args.blocks, cold_mib=args.cold_mib,
             hot_mib=args.hot_mib, anon_mib=args.anon_mib,
             budget_mib=args.budget_mib, max_batches=args.max_batches,
-            age_s=args.age, pilot=args.pilot)}, indent=1))
+            age_s=args.age, cfg={"real_host": True},
+            pilot=args.pilot)}, indent=1))
         return 0
     if args.preflight:
         print(json.dumps(preflight(args.workroot), indent=1))
@@ -1861,9 +1922,12 @@ def main(argv=None):
             print("analyze input must contain records list", file=sys.stderr)
             return 2
         cfg = data.get("analysis_config") if isinstance(data, dict) else None
-        pilot = bool((data.get("meta") or {}).get("pilot")
-                     if isinstance(data, dict) else False)
-        print(json.dumps(analyze(records, cfg, pilot=pilot), indent=1))
+        cfg = dict(cfg) if isinstance(cfg, dict) else {}
+        meta = (data.get("meta") or {}) if isinstance(data, dict) else {}
+        if meta.get("execution_environment") == "real_host":
+            cfg["real_host"] = True
+        pilot = bool(meta.get("pilot"))
+        print(json.dumps(analyze(records, cfg or None, pilot=pilot), indent=1))
         return 0
     if args.run:
         if not args.owner_approved:
@@ -1911,7 +1975,7 @@ def main(argv=None):
                           cold_mib=args.cold_mib, hot_mib=args.hot_mib,
                           anon_mib=args.anon_mib, budget_mib=args.budget_mib,
                           max_batches=args.max_batches, age_s=args.age,
-                          pilot=args.pilot),
+                          cfg={"real_host": True}, pilot=args.pilot),
         "preflight": pf,
         "would_run": False,
         "note": "no workload started, no cgroup written, no swap/ZRAM change; "
