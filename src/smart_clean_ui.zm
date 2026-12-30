@@ -500,6 +500,8 @@ pub fn record_complete(r: &RunRecord) -> bool:
 # the round exactly as the folded no_cold_pages was.
 pub fn stopped_early_name(name: &string) -> bool:
     if name == "refault": return true
+    if name == "refault_high": return true
+    if name == "refault_unknown": return true
     if name == "pressure_worse": return true
     if name == "pressure_peak": return true
     if name == "pressure_baseline": return true
@@ -529,6 +531,8 @@ pub fn stop_reason_text(name: &string, zh: bool) -> string:
     if name == "none": return label(zh, "Round finished within its budget.", "本轮在预算内完成。")
     if name == "target_met": return label(zh, "The round reached its target.", "本轮已达成目标。")
     if name == "refault": return label(zh, "Stopped early: pages started coming back too fast (refault cost).", "提前停止：缺页回读过快（refault 代价）。")
+    if name == "refault_high": return label(zh, "Stopped early: recent anonymous page refaults exceeded the safety threshold.", "提前停止：最近匿名页回读超过安全阈值。")
+    if name == "refault_unknown": return label(zh, "Stopped early: the recent anonymous refault counter was unreadable or reset.", "提前停止：最近匿名页回读计数不可读或发生重置。")
     if name == "pressure_worse": return label(zh, "Stopped early: system pressure rose while running.", "提前停止：运行中系统压力上升。")
     if name == "pressure_peak": return label(zh, "Stopped early: a pressure spike was measured.", "提前停止：测得压力尖峰。")
     if name == "pressure_baseline": return label(zh, "Did not run: machine pressure was already at the ceiling.", "未执行：机器压力已在上限。")
@@ -1167,7 +1171,8 @@ fn test_stop_reason_mapping_covers_the_executor_names():
                  "budget_spent", "no_target", "pressure_baseline",
                  "pressure_peak", "swapping", "no_gain", "invalid",
                  "measurement_unavailable", "eagain_ask_unmet",
-                 "eagain_partial_reclaimed", "eagain_unverifiable"]
+                 "eagain_partial_reclaimed", "eagain_unverifiable",
+                 "refault_high", "refault_unknown"]
     for name in names:
         let zh = stop_reason_text(&name, true)
         let en = stop_reason_text(&name, false)
@@ -1198,9 +1203,13 @@ fn test_stopped_early_set_is_exact():
     let d = "budget_spent"
     let e = "none"
     let f = "target_met"
+    let g = "refault_high"
+    let h = "refault_unknown"
     assert stopped_early_name(&a)
     assert stopped_early_name(&b)
     assert stopped_early_name(&c)
+    assert stopped_early_name(&g)
+    assert stopped_early_name(&h)
     assert not stopped_early_name(&d)
     assert not stopped_early_name(&e)
     assert not stopped_early_name(&f)

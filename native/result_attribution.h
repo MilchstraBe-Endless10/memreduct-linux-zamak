@@ -107,6 +107,8 @@ static inline int mr_ra_stop_is_refusal(const char *stop)
            strcmp(stop, "zram_unreadable") == 0 ||
            strcmp(stop, "zram_no_limit") == 0 ||
            strcmp(stop, "psi_high") == 0 ||
+           strcmp(stop, "refault_high") == 0 ||
+           strcmp(stop, "refault_unknown") == 0 ||
            strcmp(stop, "swapping") == 0 ||
            strcmp(stop, "backend_unknown") == 0 ||
            strcmp(stop, "disk_swap_active") == 0 ||

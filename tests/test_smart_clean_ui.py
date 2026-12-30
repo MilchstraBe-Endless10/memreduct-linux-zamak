@@ -49,6 +49,9 @@ R8_EXECUTOR_STOP_NAMES = [
     "eagain_partial_reclaimed", "eagain_unverifiable",
 ]
 
+# R20 appended product engine stop names for recent anonymous refault guards.
+R20_EXECUTOR_STOP_NAMES = ["refault_high", "refault_unknown"]
+
 
 def _zam_testSuite(filter_name: str) -> tuple[int, str]:
     # R8-R1: the default cache, exactly like CI. An ISOLATED mkdtemp cache
@@ -122,9 +125,20 @@ class TestStopReasonMapping(unittest.TestCase):
 
     def test_mapping_covers_every_executor_stop_name(self):
         source = SMART_ZM.read_text()
-        for name in EXECUTOR_STOP_NAMES + R8_EXECUTOR_STOP_NAMES:
+        for name in EXECUTOR_STOP_NAMES + R8_EXECUTOR_STOP_NAMES + R20_EXECUTOR_STOP_NAMES:
             self.assertIn(f'if name == "{name}"', source,
                           f"stop_reason_text misses the executor stop '{name}'")
+
+    def test_r20_refault_stops_have_chinese_and_english_text(self):
+        block = SMART_ZM.read_text().split("pub fn stop_reason_text")[1].split(
+            "pub fn execution_outcome_text")[0]
+        for phrase in (
+            "Stopped early: recent anonymous page refaults exceeded the safety threshold.",
+            "提前停止：最近匿名页回读超过安全阈值。",
+            "Stopped early: the recent anonymous refault counter was unreadable or reset.",
+            "提前停止：最近匿名页回读计数不可读或发生重置。",
+        ):
+            self.assertIn(phrase, block)
 
     def test_unknown_stop_name_has_an_explicit_fallback(self):
         # R8: a stop name the UI does not know yet must render as
@@ -141,7 +155,8 @@ class TestStopReasonMapping(unittest.TestCase):
     def test_early_stop_set_is_subset_of_executor_names(self):
         source = SMART_ZM.read_text()
         block = source.split("pub fn stopped_early_name")[1].split("pub fn stop_reason_text")[0]
-        for name in ["refault", "pressure_worse", "pressure_peak",
+        for name in ["refault", "refault_high", "refault_unknown",
+                     "pressure_worse", "pressure_peak",
                      "pressure_baseline", "telemetry_missing", "cancelled",
                      "swapping", "no_gain"]:
             self.assertIn(f'"{name}"', block)
@@ -616,6 +631,19 @@ class TestR19ResultAttributionUi(unittest.TestCase):
         details = self.main.split("fn draw_result_details(")[1].split("fn smart_draw_result_panel(")[0]
         self.assertIn("execution_outcome_text", details)
         self.assertIn("Execution facts", details)
+
+    def test_main_result_stop_box_covers_r20_refault_stops(self):
+        block = self.main.split("fn result_stop_box_text(")[1].split(
+            "fn result_headline_label(")[0]
+        for name in R20_EXECUTOR_STOP_NAMES:
+            self.assertIn(f'if n == "{name}"', block)
+        for phrase in (
+            "Recent anonymous page refaults exceeded the safety threshold; further reclaim was stopped.",
+            "最近匿名页回读超过安全阈值，已停止进一步回收。",
+            "The recent anonymous refault counter was unreadable or reset; further reclaim was stopped.",
+            "最近匿名页回读计数不可读或发生重置，已停止进一步回收。",
+        ):
+            self.assertIn(phrase, block)
 
     def test_no_net_gain_wording_in_result_ui(self):
         for banned in ("net estimate", "净收益", "净释放", "partial_gain", "net_observed",

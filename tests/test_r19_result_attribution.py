@@ -395,6 +395,8 @@ int main(void)
     printf("stop_refusal_no_target=%d\n", mr_ra_stop_is_refusal("no_target"));
     printf("stop_refusal_budget_spent=%d\n", mr_ra_stop_is_refusal("budget_spent"));
     printf("stop_refusal_target_met=%d\n", mr_ra_stop_is_refusal("target_met"));
+    printf("stop_refusal_refault_high=%d\n", mr_ra_stop_is_refusal("refault_high"));
+    printf("stop_refusal_refault_unknown=%d\n", mr_ra_stop_is_refusal("refault_unknown"));
     printf("stop_error_write=%d\n", mr_ra_stop_is_error("write_error"));
     printf("stop_error_short=%d\n", mr_ra_stop_is_error("short_write"));
     printf("stop_error_identity=%d\n", mr_ra_stop_is_error("identity_changed"));
@@ -665,12 +667,16 @@ class R19ResultAttributionTest(unittest.TestCase):
         self.assertIn("facts.refused = pc.res.batches == 0", PRODUCT_C)
         self.assertIn("mr_ra_stop_is_refusal(pc.res.stop)", PRODUCT_C)
         self.assertIn("mr_ra_stop_is_error(pc.res.stop)", PRODUCT_C)
+        self.assertIn('strcmp(stop, "refault_high") == 0', RESULT_H)
+        self.assertIn('strcmp(stop, "refault_unknown") == 0', RESULT_H)
         self.assertEqual(v["stop_refusal_busy"], "1")
         self.assertEqual(v["stop_refusal_not_delegated"], "1")
         self.assertEqual(v["stop_refusal_wrong_owner"], "1")
         self.assertEqual(v["stop_refusal_no_target"], "0")
         self.assertEqual(v["stop_refusal_budget_spent"], "0")
         self.assertEqual(v["stop_refusal_target_met"], "0")
+        self.assertEqual(v["stop_refusal_refault_high"], "1")
+        self.assertEqual(v["stop_refusal_refault_unknown"], "1")
         self.assertEqual(v["stop_error_write"], "1")
         self.assertEqual(v["stop_error_short"], "1")
         self.assertEqual(v["stop_error_identity"], "1")

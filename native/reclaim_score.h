@@ -339,13 +339,14 @@ static inline int mr_rs_anon_scope_score(const struct mr_rs_anon_config *cfg,
     out->reason = MR_RS_ANON_TELEMETRY_MISSING;
     if (in == NULL) return 0;
     if (in->inactive_anon < 0 || in->active_anon < 0 ||
-        in->anon_bytes <= 0) return 0;
+        in->anon_bytes < 0) return 0;
     if (in->refault_delta_pages < 0 || in->refault_window_ms <= 0 ||
         in->page_size <= 0) {
         out->reason = MR_RS_ANON_REFAULT_UNKNOWN;
         return 0;
     }
-    if (in->inactive_anon < cfg->min_inactive_anon_bytes) {
+    if (in->inactive_anon < cfg->min_inactive_anon_bytes ||
+        in->anon_bytes == 0) {
         out->reason = MR_RS_ANON_NO_ANON;
         return 0;
     }

@@ -70,6 +70,10 @@ int main(int argc, char **argv)
         in.inactive_anon = 8LL * MR_RS_MIB;
     } else if (strcmp(mode, "no_anon_zero") == 0) {
         in.inactive_anon = 0;
+    } else if (strcmp(mode, "empty_anon") == 0) {
+        in.inactive_anon = 0;
+        in.active_anon = 0;
+        in.anon_bytes = 0;
     } else if (strcmp(mode, "active_dominated") == 0) {
         in.inactive_anon = 64LL * MR_RS_MIB;
         in.active_anon = 1024LL * MR_RS_MIB;
@@ -94,7 +98,7 @@ int main(int argc, char **argv)
     } else if (strcmp(mode, "telemetry_missing_active") == 0) {
         in.active_anon = -1;
     } else if (strcmp(mode, "telemetry_missing_anon") == 0) {
-        in.anon_bytes = 0;
+        in.anon_bytes = -1;
     } else if (strcmp(mode, "local_psi_high") == 0) {
         in.local_psi = 1500;
     } else if (strcmp(mode, "local_psi_penalty") == 0) {
@@ -331,6 +335,10 @@ int main(int argc, char **argv)
     int frc = mr_pc_finish_v2(&r);
     printf("finish=%d\nstatus=%d\nstop=%s\nbatches=%llu\n",
            frc, (int)r.status, r.stop, (unsigned long long)r.batches);
+    printf("outcome=%d\noutcome_name=%s\nexecution_outcome=%d\n"
+           "execution_outcome_name=%s\n",
+           (int)r.outcome, r.outcome_name, (int)r.execution_outcome,
+           r.execution_outcome_name);
     return 0;
 }
 '''
@@ -440,6 +448,12 @@ class R20AnonScoringTest(unittest.TestCase):
             c = self.case(mode)
             self.assertEqual(c["eligible"], "0", mode)
             self.assertEqual(c["reason"], "telemetry_missing", mode)
+
+    def test_empty_anon_scope_is_no_anon_not_telemetry_missing(self):
+        c = self.case("empty_anon")
+        self.assertEqual(c["eligible"], "0")
+        self.assertEqual(c["reason"], "no_anon")
+        self.assertEqual(c["score"], "0")
 
     def test_local_psi_high_rejected_and_medium_penalized(self):
         high = self.case("local_psi_high")
@@ -680,6 +694,9 @@ class R20ProductAnonFixtureTest(unittest.TestCase):
         self.assertEqual(v["action_kind"], "0", v)
         self.assertEqual(v["batches"], "0", v)
         self.assertEqual(v["stop"], "refault_high", v)
+        self.assertEqual(v["status"], "3", v)
+        self.assertEqual(v["outcome_name"], "refused", v)
+        self.assertEqual(v["execution_outcome_name"], "refused", v)
         c = next(x for x in json.loads(v["candidate_json"])
                  if x["scope"] == scope)
         self.assertEqual(c["phase"], "anon")
@@ -698,6 +715,10 @@ class R20ProductAnonFixtureTest(unittest.TestCase):
             self.assertEqual(v["next"], "0", (kind, v))
             self.assertEqual(v["batches"], "0", (kind, v))
             self.assertEqual(v["stop"], "refault_unknown", (kind, v))
+            self.assertEqual(v["status"], "3", (kind, v))
+            self.assertEqual(v["outcome_name"], "telemetry_missing", (kind, v))
+            self.assertEqual(v["execution_outcome_name"], "telemetry_missing",
+                             (kind, v))
             c = next(x for x in json.loads(v["candidate_json"])
                      if x["scope"] == scope)
             self.assertEqual(c["phase"], "anon", kind)
@@ -766,6 +787,24 @@ class R20ProductAnonFixtureTest(unittest.TestCase):
                  if x["scope"] == scope)
         self.assertEqual(c["reason"], "no_anon")
         self.assertEqual(c["eligible"], 0)
+
+    def test_empty_anon_scope_with_file_pages_is_no_anon(self):
+        scope = "app-empty-anon.App-1.scope"
+        v = self.run_fixture({
+            scope: {"anon": 0, "inactive_anon": 0, "active_anon": 0,
+                    "file": 64 * MIB, "inactive_file": 64 * MIB,
+                    "file_dirty": 64 * MIB},
+        })
+        self.assertEqual(v["next"], "0", v)
+        self.assertEqual(v["batches"], "0", v)
+        self.assertEqual(v["stop"], "no_target", v)
+        self.assertNotIn(v["stop"], ("telemetry_missing", "refault_unknown"), v)
+        self.assertEqual(v["execution_outcome_name"], "no_request", v)
+        candidates = json.loads(v["candidate_json"])
+        c = next(x for x in candidates if x["scope"] == scope)
+        self.assertEqual(c["phase"], "anon", c)
+        self.assertEqual(c["reason"], "no_anon", c)
+        self.assertEqual(c["eligible"], 0, c)
 
 
 if __name__ == "__main__":
