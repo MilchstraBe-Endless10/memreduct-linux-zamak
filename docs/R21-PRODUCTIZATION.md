@@ -17,10 +17,10 @@ R21 在 **Architecture A：普通用户 GUI + 现有内核能力** 边界内，�
 ### 1. 默认策略与显式 opt-in
 
 - `native/product_clean.c`：`mr_pc_begin()` 将 `allow_anon < 0`（未指定）解析为 `0`；`MR_PC_QUICK` 始终强制 `0`。只有显式 `allow_anon = 1` 且模式不是 Quick 才会评估匿名候选。
-- `native/balance_bridge.c`：`product_begin_round()` 对 GUI Smart/Deep 确认路径显式设置 `cfg.allow_anon = 1`，Quick/自动路径为 `0`；GUI 确认页文案明确标注 “opt-in cold anon after Execute / 点击执行即启用”。
+- `native/balance_bridge.c`：`product_begin_round()` 对 GUI Smart/Deep 确认路径显式设置 `cfg.allow_anon = 1`，Quick/自动路径为 `0`；Deep 菜单/F10 两步确认路径（`mr_deep_worker()`）同样携带该显式同意；GUI 确认页文案明确标注 “opt-in cold anon after Execute / 点击执行即启用”。
 - `native/memreduct_cli.c`：
-  - 新增 `--allow-anon`（显式启用有界匿名页回收）；默认关闭；保留 `--no-anon` 兼容；同时给出两者返回用法错误（exit 2）。
-  - 报告/JSON/文本增加 `anon_policy: "opt_in"`、`allow_anon` 与可读 `stop_reason`；文本结果增加 `anon policy: opt-in (enabled=...)` 与 `stop reason: ...`。
+  - 新增 `--allow-anon`（显式启用有界匿名页回收）；默认关闭；保留 `--no-anon` 兼容；同时给出两者返回用法错误（exit 2）；Quick 模式始终归一化为关闭。
+  - 报告/JSON/文本增加 `anon_policy: "opt_in"`、有效的 `allow_anon` 与可读 `stop_reason`；文本结果增加 `anon policy: opt-in (enabled=...)` 与 `stop reason: ...`。
 - `src/main.zm`：Smart 菜单与确认页文案更新为 opt-in cold anon；Quick 保持 file-only。
 
 ### 2. 审计、停止原因与 unknown 语义
@@ -31,8 +31,8 @@ R21 在 **Architecture A：普通用户 GUI + 现有内核能力** 边界内，�
 
 ### 3. 只读 anon/ZRAM 安装前预检
 
-- 新增 `scripts/check-anon-preflight.sh`：只读检查 `/sys/fs/cgroup/cgroup.controllers`、`/proc/swaps`、`/sys/block/zram*` 的 `disksize`/`mm_stat`/`io_stat`，输出 `anon_policy=opt_in`、`anon_default=off`、`cgroup_v2`、`swap_*`、`disk_swap`、`zram_*`、`anon_runtime_ready` 与 `install=not_run`。
-- 任何缺失/不可读字段输出 `unknown` 且保持 `anon_runtime_ready` 失败关闭；不写 sysfs/procfs/swap/cgroup。
+- 新增 `scripts/check-anon-preflight.sh`：只读检查 `/sys/fs/cgroup/cgroup.controllers`、`/proc/swaps`、`/sys/block/zram*` 的 `disksize`/`mm_stat`/`io_stat`，按原生 `mr_zram_pool_room()` 语义校验 5 个 mm_stat 字段、4 个 io_stat 字段、压缩比阈值、256 MiB 物理 reserve 与至少 16 MiB 可用匿名页空间，输出 `anon_policy=opt_in`、`anon_default=off`、`cgroup_v2`、`swap_*`、`disk_swap`、`zram_*`、`zram_room_*`、`anon_runtime_ready` 与 `install=not_run`。
+- 任何缺失/畸形/不可读字段输出 `unknown` 且保持 `anon_runtime_ready` 失败关闭；ZRAM 满/无可用空间输出 `no`；不写 sysfs/procfs/swap/cgroup。
 - `scripts/install-arch.sh` 的 `--production-release` preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`，只报告运行时就绪状态，不修改安装 gate 默认值，不执行安装。
 
 ### 4. 测试与文档

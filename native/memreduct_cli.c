@@ -876,6 +876,7 @@ int main(int argc, char **argv)
         }
     }
     if (allow_anon && no_anon) { usage(); return 2; }
+    int effective_allow_anon = allow_anon && mode != MR_PC_QUICK ? 1 : 0;
     if (!do_status && !do_clean && !do_report) do_status = 1;
     if (do_report) {
         const char *dir = state_dir();
@@ -904,7 +905,7 @@ int main(int argc, char **argv)
         cfg.settle_ms = settle_ms;
         cfg.max_request_bytes = max_request;
         cfg.max_batches = max_batches;
-        cfg.allow_anon = allow_anon ? 1 : 0;
+        cfg.allow_anon = effective_allow_anon;
         struct mr_pc_result_v2 res;
         int rc = scope_count > 0
             ? mr_pc_run_enrolled_v2(&cfg, scopes, scope_count, &res)
@@ -912,10 +913,10 @@ int main(int argc, char **argv)
         const char *mode_name = mode == MR_PC_QUICK ? "quick" :
                                 (mode == MR_PC_DEEP ? "deep" : "smart");
         if (rc == 0) write_report(&res, &cfg, mode_name);
-        if (json) print_result(&res, 1, allow_anon);
+        if (json) print_result(&res, 1, effective_allow_anon);
         else {
             printf("\n--- clean result ---\n");
-            print_result(&res, 0, allow_anon);
+            print_result(&res, 0, effective_allow_anon);
         }
         return rc == 0 ? 0 : 1;
     }

@@ -6,7 +6,8 @@
 - 审计/停止语义：CLI 报告/JSON/文本增加 `anon_policy=opt_in`、`allow_anon` 与可读 `stop_reason`（覆盖 `refault_high`/`refault_unknown`/`no_anon`/`telemetry_missing` 等）；未知遥测继续 -1/失败关闭，冻结 ABI 不变。
 - 只读预检：新增 `scripts/check-anon-preflight.sh`（fake root 可测，检查 cgroup v2、Swap、ZRAM 健康/空间并输出 `anon_runtime_ready`，缺失/未知 fail-closed，不写系统）；`scripts/install-arch.sh` production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`，不改变安装 gate/不执行安装。
 - 文档/测试：新增 `docs/R21-PRODUCTIZATION.md`、`docs/release-notes/UNRELEASED.{en,zh-CN}.md` 草案（未发布），更新 `docs/PRODUCT-STATUS.md`、`docs/R20-ANON-ZRAM.md` 注记；新增 `tests/test_r21_productization.py` 并扩展 R20 产品 fixture 默认 opt-in 测试与 R11 安装预检断言。
-- 验证：R21 13 OK、R20 26 OK、R11 11 OK、policy bridge 13 OK、R19/R13/R12/R19b/发布打包/publication hygiene 全 OK；`test_smart_clean_ui` 47 OK；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `99b4f3ec00fa65740ab8a368f1efe7386294b6fe49aaa4e39d34e076df4b7533`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head 全量测试与 CI 结果见 PR/Issue #77。
+- Review Round 1 修复：Deep 菜单/F10 两步确认 worker 显式 opt-in；CLI 有效策略归一化（Quick 强制关闭）；preflight 校验 mm_stat/io_stat 字段、压缩比、256 MiB reserve 与至少 16 MiB 可用空间，畸形/满池 fail-closed。
+- 验证：R21 15 OK、R20 26 OK、R11 11 OK、policy bridge 13 OK、R19/R13/R12/R19b/发布打包/publication hygiene 全 OK；`test_smart_clean_ui` 47 OK；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `99b4f3ec00fa65740ab8a368f1efe7386294b6fe49aaa4e39d34e076df4b7533`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head 全量测试与 CI 结果见 PR/Issue #77。
 - 仍未验证：R19-C（Issue #69）与 R20 真实 anon/ZRAM 效果实验 NOT RUN/BLOCKED；不宣称净收益，不操作宿主机 Swap/ZRAM/PAGEOUT/drop_caches，不修改 PR #63。
 
 ## 2026-12-30 R20：anon/ZRAM fail-closed 路径与收尾（PR #74 已合并；Issue #75 收尾）

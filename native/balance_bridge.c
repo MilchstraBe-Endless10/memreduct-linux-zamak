@@ -1270,6 +1270,9 @@ static void *mr_deep_worker(void *arg)
         struct mr_pc_config cfg;
         mr_pc_config_default(&cfg);
         cfg.mode = MR_PC_DEEP;
+        /* Deep's two-step F10 acknowledgement is the explicit opt-in for cold
+         * anonymous reclaim; the engine default stays off. */
+        cfg.allow_anon = 1;
         cfg.target_kind = product_target_kind;
         cfg.target_bytes = (uint64_t)(product_target_bytes > 0 ? product_target_bytes : 0);
         cfg.settle_ms = 0;

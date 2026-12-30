@@ -84,7 +84,8 @@ class AnonPreflightScriptTest(unittest.TestCase):
         self.assertEqual(v["zram_unknown_devices"], "0")
         self.assertEqual(v["zram_swap_devices"], "1")
         self.assertEqual(v["zram_room_logical_bytes"], str(512 * 1024 * 1024))
-        self.assertEqual(v["zram_room_physical_bytes"], str(384 * 1024 * 1024))
+        self.assertEqual(v["zram_room_anon_bytes"], str(512 * 1024 * 1024))
+        self.assertEqual(v["zram_room_physical_bytes"], str(128 * 1024 * 1024))
         self.assertEqual(v["anon_runtime_ready"], "yes")
         self.assertEqual(v["install"], "not_run")
 
@@ -97,6 +98,31 @@ class AnonPreflightScriptTest(unittest.TestCase):
         self.assertEqual(v["zram_healthy_devices"], "0")
         self.assertEqual(v["zram_unhealthy_devices"], "1")
         self.assertEqual(v["anon_runtime_ready"], "no")
+
+    def test_malformed_mm_stat_is_unknown_and_fails_closed(self):
+        (self.root / "sys/block/zram0/mm_stat").write_text("1 2\n")
+        ran, v = self.run_preflight()
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(v["zram_healthy_devices"], "0")
+        self.assertEqual(v["zram_unknown_devices"], "1")
+        self.assertEqual(v["anon_runtime_ready"], "unknown")
+
+    def test_full_zram_pool_is_not_ready(self):
+        cases = (
+            # Finite memory limit fully consumed.
+            dict(disksize=1024 * 1024 * 1024, orig=0, compr=0,
+                 used=512 * 1024 * 1024, limit=512 * 1024 * 1024),
+            # Unlimited device with no logical room left.
+            dict(disksize=1024 * 1024 * 1024, orig=1024 * 1024 * 1024,
+                 compr=128 * 1024 * 1024, used=128 * 1024 * 1024, limit=0),
+        )
+        for values in cases:
+            self.write_zram("zram0", failed_reads=0, failed_writes=0,
+                            **values)
+            ran, v = self.run_preflight()
+            self.assertNotEqual(ran.returncode, 0, values)
+            self.assertEqual(v["zram_room_anon_bytes"], "0", values)
+            self.assertEqual(v["anon_runtime_ready"], "no", values)
 
     def test_missing_telemetry_stays_unknown_and_fails_closed(self):
         empty = self.tmp / "empty-root"
@@ -186,7 +212,8 @@ class CliOptInTest(unittest.TestCase):
             "stop_reason_text",
             "recent anonymous page refaults exceeded the safety threshold",
             "the recent anonymous refault counter was unreadable or reset",
-            'cfg.allow_anon = allow_anon ? 1 : 0;',
+            "int effective_allow_anon = allow_anon && mode != MR_PC_QUICK ? 1 : 0;",
+            "cfg.allow_anon = effective_allow_anon;",
             '\\"anon_policy\\":\\"opt_in\\"',
             '\\"allow_anon\\":%d',
             '\\"stop_reason\\":\\"',
@@ -209,6 +236,11 @@ class ProductPolicyContractTest(unittest.TestCase):
             "cfg.allow_anon = (cfg.mode == MR_PC_SMART || cfg.mode == MR_PC_DEEP) ? 1 : 0;",
             BRIDGE_C)
         self.assertIn("GUI confirmation page is the explicit opt-in", BRIDGE_C)
+        deep = BRIDGE_C.split("static void *mr_deep_worker")[1].split(
+            "int64_t mr_bal_bridge_deep_start")[0]
+        self.assertIn("Deep's two-step F10 acknowledgement is the explicit opt-in",
+                      deep)
+        self.assertIn("cfg.allow_anon = 1;", deep)
         for phrase in (
             "file pages + opt-in cold anon after Execute.",
             "文件页 + 冷匿名页（点击执行即启用）。",
