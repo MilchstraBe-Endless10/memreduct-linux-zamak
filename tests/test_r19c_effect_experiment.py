@@ -836,7 +836,16 @@ class R19CAnalysisTest(unittest.TestCase):
                 shutil.rmtree(staged, ignore_errors=True)
 
     def test_neutral_staging_retries_protected_random_suffix(self):
-        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+        tmp = None
+        for _ in range(20):
+            cand = tempfile.mkdtemp(prefix="r19c-safe-", dir="/var/tmp")
+            if not r19c._has_protected_token(cand):
+                tmp = cand
+                break
+            import shutil
+            shutil.rmtree(cand, ignore_errors=True)
+        self.assertIsNotNone(tmp)
+        try:
             bad = os.path.join(tmp, "r19c-arm-mrl12345")
             good = os.path.join(tmp, "r19c-arm-safe123")
             os.makedirs(bad)
@@ -851,6 +860,9 @@ class R19CAnalysisTest(unittest.TestCase):
                 got = r19c._neutral_workload_root(tmp, min_free_bytes=1)
             self.assertEqual(got, good)
             self.assertFalse(os.path.exists(bad))
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_analyze_cli_reads_file(self):
         with tempfile.TemporaryDirectory() as tmp:
