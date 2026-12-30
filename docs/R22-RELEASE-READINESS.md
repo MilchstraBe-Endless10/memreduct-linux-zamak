@@ -6,8 +6,8 @@
 ## 1. R19-C / R20 真实效果验证现状
 
 - 2026-12-30 当前真实主机只读预检 `blocked=false`、`reasons=[]`、`execution_environment=real_host`：cgroup v2 可用，用户委托 `app.slice` 暴露 `cpu memory pids` 且 `memory` 可委托；`systemd-run`/`systemctl` 可用；`MemTotal` 15.44 GiB、`MemAvailable` 约 1.18 GB、磁盘可用约 119 GB、PSI some avg10 = 0.71；宿主 MemAvailable/PSI 偏高只记入 `warnings`，不再阻断预检或运行。
-- R19-C `--dry-run` 已通过（`would_run=false`，未启动 workload、未写 cgroup、未修改 swap/ZRAM）；R20 只读 `scripts/check-anon-preflight.sh` 输出 `anon_runtime_ready=yes`、`zram_healthy_devices=1`、`disk_swap=yes`，未修改宿主 Swap/ZRAM。
-- **R19-C 与 R20 真实主机受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据**；在取得原始数据前不宣称净收益、压缩节省或延迟改善。发布前如需真实效果结论，应先完成该受控验证并在 Issue #69 记录原始 JSON/CSV 与 SHA-256。
+- R19-C `--dry-run` 已通过（`would_run=false`，未启动 workload、未写 cgroup、未修改 swap/ZRAM）；R20 只读 `scripts/check-anon-preflight.sh` 输出 `anon_runtime_ready=yes`、`zram_healthy_devices=1`、`disk_swap=yes`，未修改宿主 Swap/ZRAM；随后 R20 opt-in anon 路径在自有有界 `app-r19c-r20-live.scope` 上真实执行 1 批 12,446,720 B（`stop=budget_spent`、`scope_refault_anon_pages=0`），单批不构成净收益结论。
+- **R19-C 与 R20 真实主机受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 执行并记录原始数据**：R19-C 完整窗口 pilot C（1 block）已完整跑完三 arm 所有窗口且无安全停止，但按协议为 `INCONCLUSIVE`；R20 opt-in anon 路径已真实执行 1 批 12.4 MiB；两者均不宣称净收益、压缩节省或延迟改善。发布前如需完整协议结论，仍需执行 R19-C 10-block 并在 Issue #69 记录原始 JSON/CSV 与 SHA-256。
 
 ## 2. PR 堆叠盘点（2026-12-30）
 
