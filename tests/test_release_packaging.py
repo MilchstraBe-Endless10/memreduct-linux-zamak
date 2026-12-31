@@ -16,7 +16,7 @@ PACKAGE_SCRIPT = ROOT / "scripts" / "package-release.sh"
 PKGBUILD_RELEASE = ROOT / "packaging" / "PKGBUILD.release"
 INSTALL_DOC = ROOT / "packaging" / "RELEASE-INSTALL.md"
 RELEASE_READY = ROOT / "docs" / "RELEASE-READY.md"
-VERSION = "0.3.0-beta.1"
+VERSION = "0.4.0-beta.1"
 TARBALL = f"memreduct-zamak-{VERSION}-x86_64.tar.gz"
 
 
@@ -47,7 +47,7 @@ class ReleasePackagingTest(unittest.TestCase):
 
     def test_pkgbuild_release_pins_the_tarball_and_installs_the_release_targets(self):
         text = PKGBUILD_RELEASE.read_text(encoding="utf-8")
-        self.assertIn("pkgver=0.3.0beta1", text)
+        self.assertIn("pkgver=0.4.0beta1", text)
         self.assertIn(TARBALL, text)
         self.assertRegex(text, r"sha256sums=\('[0-9a-f]{64}'\)")
         self.assertIn("!strip", text,

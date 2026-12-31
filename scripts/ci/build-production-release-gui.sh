@@ -24,7 +24,7 @@
 #     release binary itself.
 set -Eeuo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-artifact_dir="${ARTIFACT_DIR:-$root/artifacts/r11/production-release}"
+artifact_dir="${ARTIFACT_DIR:-$root/artifacts/release/production-release}"
 mkdir -p "$artifact_dir"
 cd "$root"
 
