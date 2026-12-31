@@ -69,3 +69,9 @@ R11 之后的 Draft 堆叠链按顺序转 Ready、改 base 为 `main` 并用 mer
 - Architecture B（特权 helper 级 cgroup 回收 / 系统级 ZRAM 或 Swap 配置）仍未实现，不在本发布宣称范围。
 - PAGEOUT（M1）、scope-slab、global slab、应用协作回收未启用；与 Windows Mem Reduct 3.5.2 并非功能完全对等，整页像素级对照仍 NOT PASS。
 - Issue #44 的真实 Polkit 认证/系统安装链路仍未执行（需系统安装授权）；历史 Issue #1/#3/#8/#10/#11/#12/#13 的逐项核对保留为后续 triage。
+
+## 7. 发布后 R19-C 修订（2027-01-01）
+
+- v0.4.0-beta.1 发布后，R19-C workload 增加 `--mlock-hot`（锁定合成热点 fixture）并使用 `--age 0` 保留冷 fixture；安全门未放宽。
+- 完整 10-block（commit `fce76e596de97dff2f11293e7381ad735970f603`，9064 s）verdict `INCONCLUSIVE`、`complete_blocks=10/10`、无安全违规、无 invalid block；Quick T1 校正均值 +40,939,929.6 B（95% CI -34,069,196.56 至 +115,949,055.76），Smart +62,330,470.4 B（95% CI -66,722,812.11 至 +191,383,752.91），两者 CI 均跨 0；不宣称净收益。
+- 原始输出：`~/.capy/work/r19c-mlock-full-out`（manifest：plan.json `11e33421…`、records.json `22de90b6…`、analysis.json `a79800e7…`、samples.csv `49a7aac2…`）。该修订仅影响实验 harness/文档，不改变 v0.4.0-beta.1 已发布的生产二进制与 tarball。
