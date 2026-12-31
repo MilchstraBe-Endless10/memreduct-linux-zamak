@@ -1,5 +1,11 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 R19-C 热页 mlock 修订与完整 10/10 结果（Issue #69）
+
+- R19-C workload 新增 `--mlock-hot`（harness 默认启用）：锁定 16 MiB 合成热点 fixture，避免 MGLRU 下 hot file 仍计入 inactive_file 后被 scope `memory.reclaim` 回收而产生虚假 scope-local refault；`hot_mlock_requested/applied` 写入 ready/records，请求 mlock 失败时 workload fail-closed 退出；scope-local refault 64 pages/s、512 MiB 硬下限、workload P95/错误等安全门均未放宽。测试覆盖 `--mlock-hot` 路径。
+- 完整 10-block（commit `fce76e596de97dff2f11293e7381ad735970f603`；fixture 256/16/64 MiB、budget 128 MiB、max_batches 8、`--age 0`、`--mlock-hot`；9064 s）结果：verdict `INCONCLUSIVE`、`complete=true`、`complete_blocks=10/10`、`reasons=['benefit_not_distinguishable_from_drift']`、`safety_fail=false`、`net_benefit_claimed=false`；无 invalid block、无 global safety stop、全部 arm `hot_mlock_applied=true`。Quick 10/10 有效（T1 校正均值 +40,939,929.6 B，95% CI -34,069,196.56 至 +115,949,055.76 B）；Smart 10/10 有效（T1 校正均值 +62,330,470.4 B，95% CI -66,722,812.11 至 +191,383,752.91 B）；两者 CI 均跨 0，不满足 PASS 收益判定。PR #85 的 `target_met` 重试在 block 1 Smart 生效（重试接受 75,634,688 B）。原始输出 `~/.capy/work/r19c-mlock-full-out`；manifest：plan.json `11e33421…`、records.json `22de90b6…`、analysis.json `a79800e7…`、samples.csv `49a7aac2…`。
+- 结论：修复了合成热页 refault 与无效 block，首次取得完整 10/10 且无安全违规的真实主机结果；但效果与宿主漂移无法区分，仍不宣称净收益。
+
 ## 2026-12-31 v0.4.0-beta.1 发布与 R19-C 重跑（Issue #79 / Issue #69）
 
 - PR 堆叠 #56–#63 已按顺序合并到 `main`（#56 `df963c9`、#57 `5d81fdd`、#58 `140ef8a`、#59 `3120114`、#60 `9e12a7c`、#61 `8804cce`、#62 `245ef54`、#63 `7cc2f5d`）；PR #85 先合并到 `feat/r18-product-completeness`（`a4f346e`）再随 #63 进入 `main`。合并时各 PR 的 Capy Review 因 credits 不足未完成、无 findings；CI 全绿。
