@@ -14,7 +14,7 @@
 
 ## 不宣称 / 当前边界
 
-- R19-C 与 R20 当前真实主机受控测量（Issue #69）以原始数据记录：R19-C 真实主机完整窗口 pilot 完成 Control/Quick/Smart 全部窗口，Quick/Smart 各真实执行 4 批约 132/134 MB 且无安全停止，但作为 1-block pilot 仍为 `INCONCLUSIVE`；R20 opt-in anon 路径已在自有有界测试 scope 上真实执行 1 批 12.4 MiB（原始 JSON 位于本机 `~/.capy/work/r20-real-2/cli.json`）；两者均不构成净收益结论；本草案不宣称净收益、压缩节省或延迟改善。
+- R19-C 与 R20 当前真实主机受控测量（Issue #69）以原始数据记录：R19-C 完整 10-block（8918s）verdict `FAIL`、`complete_blocks=8/10`（Smart 10/10 有效但 T1 CI 下界 < 0；Quick block 9 scope-local refault `284.31>64`、block 6 CLI `target_met` 零动作，宿主 MemAvailable 瞬时 +559 MB）；R20 opt-in anon 多批验证执行 3 批 33,718,784 B（`scope_refault_anon_pages=0`，原始 JSON 位于本机 `~/.capy/work/r20-real-multi-1/cli.json`）；两者均不构成净收益结论；本草案不宣称净收益、压缩节省或延迟改善。
 - 本草案未执行宿主机 Swap/ZRAM 修改、PAGEOUT、全局 `drop_caches` 或系统文件安装。
 - 与 Windows Mem Reduct 3.5.2 并非功能完全对等；PAGEOUT（M1）仍关闭，整页像素级对照仍 NOT PASS。
 
