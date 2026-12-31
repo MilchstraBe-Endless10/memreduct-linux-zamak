@@ -108,6 +108,7 @@ DEFAULT_CFG = {
     "max_psi_full_avg10_increase": 1.0,
     "max_refault_file_pages_per_s": 64.0,
     "max_refault_anon_pages_per_s": 64.0,
+    "scope_refault_min_window_s": 5.0,
     "max_swap_pages_per_s": 2000.0,
     "max_workload_p95_increase_ms": 5.0,
     "max_workload_p95_increase_fraction": 0.10,
@@ -742,7 +743,8 @@ def classify_cli_result(rc, parsed):
     return out
 
 
-def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
+def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True,
+                  scope_baseline=None):
     reasons = []
     host = snap.get("host") or {}
     prev_host = prev.get("host") or {}
@@ -768,9 +770,13 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
                     reasons.append(f"{name}_rate={rate}>{limit}")
     if (include_host_io and real_host and s_mono is not None and
             p_mono is not None and s_mono > p_mono):
-        elapsed = max(s_mono - p_mono, 1.0)
         scope = snap.get("scope") or {}
         prev_scope = prev.get("scope") or {}
+        base_snap = scope_baseline if isinstance(scope_baseline, dict) else prev
+        base_scope = base_snap.get("scope") or {}
+        base_mono = _num(base_snap, "monotonic")
+        elapsed = (s_mono - base_mono) if base_mono is not None else None
+        min_window = float(cfg.get("scope_refault_min_window_s", 5.0))
         missing_scope = []
         for key, limit, name in (
             ("workingset_refault_file",
@@ -778,14 +784,16 @@ def _runtime_gate(snap, baseline, prev, cfg, include_host_io=True):
             ("workingset_refault_anon",
              cfg["max_refault_anon_pages_per_s"], "scope_refault_anon"),
         ):
+            bv = _num(base_scope, key)
             pv = _num(prev_scope, key)
             cv = _num(scope, key)
-            if pv is None or cv is None:
+            if bv is None or pv is None or cv is None:
                 missing_scope.append(name)
-            elif cv < pv:
-                reasons.append(f"{name}_reset={cv}<{pv}")
-            else:
-                rate = (cv - pv) / elapsed
+            elif cv < pv or cv < bv:
+                reasons.append(
+                    f"{name}_reset={cv}<{min(pv, bv)}")
+            elif elapsed is not None and elapsed >= min_window:
+                rate = (cv - bv) / elapsed
                 if rate > limit:
                     reasons.append(f"{name}_rate={rate}>{limit}")
         if missing_scope:
@@ -1753,7 +1761,8 @@ def run_arm(block, arm, args, cfg, plan):
         if not record["safety_stop"]:
             gate = (_safety_gate(t1, t0, cfg) +
                     _runtime_gate(t1, t0, t0, cfg,
-                                  include_host_io=live_host_io))
+                                  include_host_io=live_host_io,
+                                  scope_baseline=t1))
             if gate:
                 record["safety_stop"] = {
                     "source": "host", "at": "t1", "reasons": gate,
@@ -1778,7 +1787,8 @@ def run_arm(block, arm, args, cfg, plan):
                                         cg=fx["cgroup"])
                     gate = (_safety_gate(probe, t0, cfg) +
                             _runtime_gate(probe, t0, probe_snap, cfg,
-                                          include_host_io=live_host_io))
+                                          include_host_io=live_host_io,
+                                          scope_baseline=t1))
                     if gate:
                         record["safety_stop"] = {
                             "source": "host",
@@ -1804,7 +1814,8 @@ def run_arm(block, arm, args, cfg, plan):
                 record["samples"][label] = snap
                 gate = (_safety_gate(snap, t0, cfg) +
                         _runtime_gate(snap, t0, prev_snap, cfg,
-                                      include_host_io=live_host_io))
+                                      include_host_io=live_host_io,
+                                      scope_baseline=t1))
                 if gate:
                     record["safety_stop"] = {
                         "source": "host", "at": label, "reasons": gate,
