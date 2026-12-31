@@ -48,6 +48,22 @@ pub struct Data:
     zram_used: i64
     # /proc/swaps rows of type partition/file, Used summed (bytes).
     swap_disk_used: i64
+    # R11: detailed ZRAM / swap fields moved here from the main window.
+    # mm_stat columns: orig_data_size, compr_data_size, mem_used_total,
+    # mem_limit, mem_used_max (bytes; -1 when the file is absent/malformed).
+    zram_orig: i64
+    zram_compr: i64
+    zram_mem_limit: i64
+    zram_mem_used_max: i64
+    # /sys/block/zram0/disksize (bytes) and comp_algorithm ("[zstd]" -> "zstd").
+    zram_disksize: i64
+    zram_algorithm: string
+    # /proc/swaps zram rows: size / used summed (bytes).
+    zram_swap_total: i64
+    zram_swap_used: i64
+    # /proc/meminfo SwapTotal / SwapFree (bytes).
+    swap_total: i64
+    swap_free: i64
     # 1 when /proc/meminfo itself was readable; the panel needs this to
     # decide whether it can show anything at all.
     ok: bool
@@ -57,7 +73,11 @@ pub fn empty() -> Data:
          active_file: -1, inactive_file: -1,
          slab_reclaimable: -1, slab_unreclaimable: -1, pagetables: -1,
          pgrefault: -1, psi_some_centi: -1, psi_full_centi: -1,
-         zram_used: -1, swap_disk_used: -1, ok: false)
+         zram_used: -1, swap_disk_used: -1,
+         zram_orig: -1, zram_compr: -1, zram_mem_limit: -1,
+         zram_mem_used_max: -1, zram_disksize: -1, zram_algorithm: "",
+         zram_swap_total: -1, zram_swap_used: -1,
+         swap_total: -1, swap_free: -1, ok: false)
 
 fn optional_kib(text: &string, key: &string) -> i64:
     # /proc/meminfo field in bytes; -1 when absent or malformed. Missing is
@@ -129,11 +149,18 @@ fn psi_centi(text: &string, row: &string) -> i64:
             return whole * 100 + digits
     -1
 
+fn mm_stat_field(text: &string, index: i64) -> i64:
+    # zram mm_stat column (0 orig_data_size, 1 compr_data_size,
+    # 2 mem_used_total, 3 mem_limit, 4 mem_used_max), bytes; -1 when absent.
+    let fields = text.words()
+    if index < 0 or len(fields) <= index: return -1
+    let value = string.parse_i64(fields[index]) catch e: return -1
+    if value < 0: return -1
+    value
+
 fn mm_stat_used(text: &string) -> i64:
     # zram mm_stat column 3 (mem_used_total), bytes; -1 when absent.
-    let fields = text.words()
-    if len(fields) < 3: return -1
-    string.parse_i64(fields[2]) catch e: return -1
+    mm_stat_field(text, 2)
 
 fn swaps_disk_used(text: &string) -> i64:
     # /proc/swaps: header line, then "path type size used priority".
@@ -154,8 +181,45 @@ fn swaps_disk_used(text: &string) -> i64:
         if used > 0: total = total + used * 1024
     total
 
+fn swaps_zram_sum(text: &string, column: i64) -> i64:
+    # /proc/swaps zram rows summed: column 2 = size, column 3 = used (KiB).
+    # -1 when no zram row exists (the device is not swapped to).
+    let mut total = -1
+    let mut first = true
+    for line in text.lines():
+        if first:
+            first = false
+            continue
+        let fields = line.words()
+        if len(fields) < 5: continue
+        if fields[1] != "partition" and fields[1] != "file": continue
+        if not fields[0].starts_with("/dev/zram"): continue
+        let value = string.parse_i64(fields[column]) catch e: continue
+        if value < 0: continue
+        if total < 0: total = 0
+        total = total + value * 1024
+    total
+
+fn parse_algorithm(text: &string) -> string:
+    # comp_algorithm lists the candidates with the active one in brackets:
+    # "lzo lzo-rle [zstd] zstd-fast" -> "zstd". No marker -> "" (unknown).
+    let open_at = text.find("[")
+    if open_at < 0: return ""
+    let rest = text.slice(open_at + 1, len(text))
+    let close_at = rest.find("]")
+    if close_at <= 0: return ""
+    rest.slice(0, close_at)
+
+fn parse_disksize(text: &string) -> i64:
+    let trimmed = text.trim()
+    if trimmed == "": return -1
+    let value = string.parse_i64(trimmed) catch e: return -1
+    if value < 0: return -1
+    value
+
 pub fn parse(meminfo: &string, vmstat: &string, pressure: &string,
-             mm_stat: &string, swaps: &string) -> Data:
+             mm_stat: &string, swaps: &string,
+             comp_algorithm: &string, disksize: &string) -> Data:
     let mut data = empty()
     data.total = optional_kib(meminfo, "MemTotal")
     data.available = optional_kib(meminfo, "MemAvailable")
@@ -171,6 +235,16 @@ pub fn parse(meminfo: &string, vmstat: &string, pressure: &string,
     data.psi_full_centi = psi_centi(pressure, "full")
     data.zram_used = mm_stat_used(mm_stat)
     data.swap_disk_used = swaps_disk_used(swaps)
+    data.zram_orig = mm_stat_field(mm_stat, 0)
+    data.zram_compr = mm_stat_field(mm_stat, 1)
+    data.zram_mem_limit = mm_stat_field(mm_stat, 3)
+    data.zram_mem_used_max = mm_stat_field(mm_stat, 4)
+    data.zram_algorithm = parse_algorithm(comp_algorithm)
+    data.zram_disksize = parse_disksize(disksize)
+    data.zram_swap_total = swaps_zram_sum(swaps, 2)
+    data.zram_swap_used = swaps_zram_sum(swaps, 3)
+    data.swap_total = optional_kib(meminfo, "SwapTotal")
+    data.swap_free = optional_kib(meminfo, "SwapFree")
     data.ok = data.total > 0 and data.available >= 0
     data
 
@@ -183,7 +257,9 @@ pub fn sample() -> Data!string:
     let pressure = fs.read("/proc/pressure/memory") catch e: ""
     let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
     let swaps = fs.read("/proc/swaps") catch e: ""
-    parse(&meminfo, &vmstat, &pressure, &mm_stat, &swaps)
+    let comp_algorithm = fs.read("/sys/block/zram0/comp_algorithm") catch e: ""
+    let disksize = fs.read("/sys/block/zram0/disksize") catch e: ""
+    parse(&meminfo, &vmstat, &pressure, &mm_stat, &swaps, &comp_algorithm, &disksize)
 
 # ---- panel rows -----------------------------------------------------------
 #
@@ -244,6 +320,72 @@ pub fn mib(bytes: i64) -> i64:
     if bytes < 0: return -1
     bytes // (1024 * 1024)
 
+# ---- R11 detail lines (moved from the main window) -------------------------
+# The main window keeps one ZRAM summary line; the full ZRAM and swap detail
+# lives here on the read-only composition page, formatted from the same
+# snapshot the rows above show.
+
+fn detail_label(zh: bool, en: string, cn: string) -> string:
+    if zh: return cn
+    en
+
+pub fn zram_ratio_text(orig: i64, compr: i64) -> string:
+    if orig <= 0 or compr < 0: return "-"
+    let hundredths = (compr * 100 + orig // 2) // orig
+    let whole = hundredths // 100
+    let frac = hundredths % 100
+    if frac < 10: return f"{whole}.0{frac}"
+    f"{whole}.{frac}"
+
+pub fn zram_detail_line(data: &Data, zh: bool) -> string:
+    if data.zram_used < 0 and data.zram_disksize < 0 and data.zram_algorithm == "":
+        return detail_label(zh, "ZRAM: not measured", "ZRAM：未测得")
+    let algo = if data.zram_algorithm == "":
+        detail_label(zh, "algorithm unknown", "算法未知")
+    else:
+        data.zram_algorithm
+    let disk = if data.zram_disksize < 0: "-" else: f"{mib(data.zram_disksize)} MiB"
+    let orig = if data.zram_orig < 0: "-" else: f"{mib(data.zram_orig)} MiB"
+    let compr = if data.zram_compr < 0: "-" else: f"{mib(data.zram_compr)} MiB"
+    let ratio = zram_ratio_text(data.zram_orig, data.zram_compr)
+    detail_label(zh,
+        f"ZRAM zram0: {algo} · disk {disk} · {orig} -> {compr} ({ratio}x)",
+        f"ZRAM zram0：{algo} · 磁盘 {disk} · {orig} -> {compr}（{ratio}x）")
+
+pub fn zram_memory_detail_line(data: &Data, zh: bool) -> string:
+    if data.zram_used < 0:
+        return detail_label(zh, "ZRAM memory: not measured", "ZRAM 内存：未测得")
+    let used = f"{mib(data.zram_used)} MiB"
+    let peak = if data.zram_mem_used_max < 0:
+        detail_label(zh, "peak unavailable", "峰值不可用")
+    else:
+        detail_label(zh, f"peak {mib(data.zram_mem_used_max)} MiB", f"峰值 {mib(data.zram_mem_used_max)} MiB")
+    let limit = if data.zram_mem_limit < 0:
+        detail_label(zh, "limit unavailable", "上限不可用")
+    elif data.zram_mem_limit == 0:
+        detail_label(zh, "no limit", "无上限")
+    else:
+        detail_label(zh, f"limit {mib(data.zram_mem_limit)} MiB", f"上限 {mib(data.zram_mem_limit)} MiB")
+    detail_label(zh,
+        f"ZRAM memory: {used} used · {peak} · {limit}",
+        f"ZRAM 内存：已用 {used} · {peak} · {limit}")
+
+pub fn swap_detail_line(data: &Data, zh: bool) -> string:
+    if data.swap_total < 0:
+        return detail_label(zh, "Swap: not measured", "交换：未测得")
+    let total = f"{mib(data.swap_total)} MiB"
+    let free = if data.swap_free < 0: "-" else: f"{mib(data.swap_free)} MiB"
+    let used = if data.swap_free < 0: "-" else: f"{mib(data.swap_total - data.swap_free)} MiB"
+    let zram_swap = if data.zram_swap_total < 0 or data.zram_swap_used < 0:
+        detail_label(zh, "zram swap -", "zram 交换 -")
+    else:
+        detail_label(zh,
+            f"zram swap {mib(data.zram_swap_used)} / {mib(data.zram_swap_total)} MiB",
+            f"zram 交换 {mib(data.zram_swap_used)} / {mib(data.zram_swap_total)} MiB")
+    detail_label(zh,
+        f"Swap: {used} used of {total} · free {free} · {zram_swap}",
+        f"交换：已用 {used} / {total} · 空闲 {free} · {zram_swap}")
+
 # ---- tests (zam test .) ---------------------------------------------------
 
 fn test_parse_meminfo_fields() -> !string:
@@ -257,7 +399,7 @@ fn test_parse_meminfo_fields() -> !string:
     let line8 = "SUnreclaim:     131072 kB\n"
     let line9 = "PageTables:      65536 kB\n"
     let meminfo = line1 + line2 + line3 + line4 + line5 + line6 + line7 + line8 + line9
-    let data = parse(&meminfo, "", "", "", "")
+    let data = parse(&meminfo, "", "", "", "", "", "")
     assert data.ok
     assert data.total == 16384000 * 1024
     assert data.available == 8192000 * 1024
@@ -272,13 +414,13 @@ fn test_parse_meminfo_fields() -> !string:
     assert data.swap_disk_used == 0
 
 fn test_missing_optional_fields_are_minus_one() -> !string:
-    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "")
+    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "", "", "")
     assert data.ok
     assert data.anon == -1
     assert data.active_file == -1
 
 fn test_bad_unit_is_not_measured() -> !string:
-    let data = parse("MemTotal: 16 MB\nMemAvailable: 8 kB\n", "", "", "", "")
+    let data = parse("MemTotal: 16 MB\nMemAvailable: 8 kB\n", "", "", "", "", "", "")
     assert not data.ok
     assert data.total == -1
 
@@ -302,8 +444,77 @@ fn test_mm_stat_and_swaps() -> !string:
     let swaps = header + zram_row + file_row
     assert swaps_disk_used(&swaps) == 10240 * 1024
 
+fn test_zram_detail_fields_parse() -> !string:
+    let mm_stat = "  98304  61440  48664  65536  50000  0  0\n"
+    let header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+    let zram_row = "/dev/zram0                       partition\t8388608\t\t48664\t\t  100\n"
+    let file_row = "/swapfile                        file\t\t2097152\t\t10240\t\t  -2\n"
+    let swaps = header + zram_row + file_row
+    let meminfo = "MemTotal: 1024 kB\nMemAvailable: 512 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n"
+    let data = parse(&meminfo, "", "", &mm_stat, &swaps, "lzo lzo-rle [zstd] zstd-fast\n", "4294967296\n")
+    assert data.zram_orig == 98304
+    assert data.zram_compr == 61440
+    assert data.zram_used == 48664
+    assert data.zram_mem_limit == 65536
+    assert data.zram_mem_used_max == 50000
+    assert data.zram_algorithm == "zstd"
+    assert data.zram_disksize == 4294967296
+    assert data.zram_swap_total == 8388608 * 1024
+    assert data.zram_swap_used == 48664 * 1024
+    assert data.swap_total == 2097152 * 1024
+    assert data.swap_free == 1048576 * 1024
+
+fn test_zram_detail_fields_degrade_to_unknown() -> !string:
+    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "", "", "")
+    assert data.zram_orig == -1
+    assert data.zram_compr == -1
+    assert data.zram_mem_limit == -1
+    assert data.zram_mem_used_max == -1
+    assert data.zram_algorithm == ""
+    assert data.zram_disksize == -1
+    assert data.zram_swap_total == -1
+    assert data.zram_swap_used == -1
+    assert data.swap_total == -1
+    assert data.swap_free == -1
+    assert parse_algorithm("lzo [lz4] zstd") == "lz4"
+    assert parse_algorithm("no marker here") == ""
+    assert parse_disksize("not-a-number") == -1
+    assert mm_stat_field("1 2 3", 5) == -1
+
+fn test_detail_lines_show_measured_values() -> !string:
+    let mm_stat = "  4210171904  1145487852  1170468864  0  6698958848  0  0\n"
+    let header = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+    let zram_row = "/dev/zram0                       partition\t1581000\t\t425500\t\t  100\n"
+    let swaps = header + zram_row
+    let meminfo = "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nSwapTotal: 1581000 kB\nSwapFree: 1155500 kB\n"
+    let data = parse(&meminfo, "", "", &mm_stat, &swaps, "lzo [zstd]\n", "16577986560\n")
+    let zram = zram_detail_line(&data, false)
+    assert zram.contains("zstd")
+    assert zram.contains("disk 15810 MiB")
+    assert zram.contains("4015 MiB -> 1092 MiB")
+    assert zram.contains("(0.27x)")
+    let mem = zram_memory_detail_line(&data, false)
+    assert mem.contains("1116 MiB used")
+    assert mem.contains("peak 6388 MiB")
+    assert mem.contains("no limit")
+    let swap = swap_detail_line(&data, false)
+    assert swap.contains("415 MiB used of 1543 MiB")
+    assert swap.contains("free 1128 MiB")
+    assert swap.contains("zram swap 415 / 1543 MiB")
+    let cn = zram_detail_line(&data, true)
+    assert cn.contains("磁盘 15810 MiB")
+    assert cn.contains("（0.27x）")
+
+fn test_detail_lines_degrade_to_unknown() -> !string:
+    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "", "", "")
+    assert zram_detail_line(&data, false).contains("not measured")
+    assert zram_memory_detail_line(&data, false).contains("not measured")
+    assert swap_detail_line(&data, false).contains("not measured")
+    assert zram_ratio_text(0, 0) == "-"
+    assert zram_ratio_text(1000, 250) == "0.25"
+
 fn test_rows_are_stable_and_classified() -> !string:
-    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "")
+    let data = parse("MemTotal: 1024 kB\nMemAvailable: 512 kB\n", "", "", "", "", "", "")
     assert row_count() == 10
     assert row(&data, 0).key == "mem_available"
     assert row(&data, 1).klass == class_safe()

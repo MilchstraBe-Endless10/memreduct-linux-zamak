@@ -494,6 +494,13 @@ struct MainWindow:
     clean_state: i64
     clean_confirm_focus: i64
     clean_before_available: i64
+    # R11: M0 result panel. The request status, the target (page cache) change
+    # and the whole-machine observed change are three separate readings; the
+    # observed delta is never labelled as a software-freed amount.
+    clean_before_cached: i64
+    clean_after_available: i64
+    clean_after_cached: i64
+    clean_result_view: i64
     # Balanced clean (Issue #12). The plan is built before the menu is drawn so
     # the entry row can say whether there is anything worth doing, and the
     # result is kept separately so a second redraw cannot re-describe the run.
@@ -707,8 +714,6 @@ struct MainWindow:
     zram_device_count: i64
     zram_other_swaps: i64
     zram_line1: string
-    zram_line2: string
-    zram_line3: string
     zram_logged: bool
 
 fn label(zh: bool, en: string, cn: string) -> string:
@@ -2338,6 +2343,9 @@ fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
     if s.pulse_view == 1:
         if ui_geometry.pulse_close_rect(&ui_geometry.pulse_panel_rect(s.width, s.height)).contains(x, y): return 930.0
         return 0.0
+    if s.clean_result_view == 1:
+        if ui_geometry.pulse_close_rect(&ui_geometry.pulse_panel_rect(s.width, s.height)).contains(x, y): return 931.0
+        return 0.0
     if s.bal_view == 1: return bal_hit(s, x, y)
     if s.xproc_view != 0: return xproc_hit(s, x, y)
     if s.clean_state == 1:
@@ -2509,8 +2517,8 @@ fn draw_clean_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, disabled: &ui.
     # session; the helper writes /proc/sys/vm/drop_caches and clears every
     # user on the machine. Naming the blast radius is the difference between a
     # choice and a surprise.
-    let names_en = ["Trim this app's memory (no privilege)", "Clean page cache — ENTIRE MACHINE, all users (needs authorization)", "Modified page list", "Standby list", "Standby list (without priority)", "Modified file cache", "Registry cache (Windows)", "Combine memory lists (Windows)", "Select user app to reclaim (experimental)", "Balanced clean — enrolled apps, file pages only"]
-    let names_zh = ["释放本程序内存（无需授权）", "清理页缓存 — 全机、所有用户（需系统授权）", "已修改页列表", "备用列表", "无优先级备用列表", "已修改文件缓存", "注册表缓存（Windows）", "合并内存列表（Windows）", "选择用户应用回收（实验）", "均衡清理 — 仅已纳入应用、仅文件页"]
+    let names_en = ["Trim this app's memory (no privilege)", "Manual: clean page cache — ENTIRE MACHINE, all users (needs authorization)", "Modified page list", "Standby list", "Standby list (without priority)", "Modified file cache", "Registry cache (Windows)", "Combine memory lists (Windows)", "Select user app to reclaim (experimental)", "Default: balanced clean — enrolled apps, file pages only"]
+    let names_zh = ["释放本程序内存（无需授权）", "手动：清理页缓存 — 全机、所有用户（需系统授权）", "已修改页列表", "备用列表", "无优先级备用列表", "已修改文件缓存", "注册表缓存（Windows）", "合并内存列表（Windows）", "选择用户应用回收（实验）", "默认：均衡清理 — 仅已纳入应用、仅文件页"]
     # Capability class per row, from docs/CAPABILITY-AUDIT.md Table 1. Three
     # words, three honest answers:
     #   0 equivalent  — the Linux action gives the user the same experience
@@ -2547,7 +2555,7 @@ fn draw_clean_confirmation(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, second
     # explanation over two short lines instead of one long one that the panel
     # edge would clip mid-word.
     let backend_mode = if s.clean_simulation: "simulation" else: "production"
-    let title_text = if s.clean_simulation: label(s.zh, "Test-only simulated clean", "仅测试模拟清理") else: label(s.zh, "Clean page cache", "清理页缓存")
+    let title_text = if s.clean_simulation: label(s.zh, "Test-only simulated clean", "仅测试模拟清理") else: label(s.zh, "Clean page cache", "清理页缓存") + label(s.zh, " — entire machine", " — 全机")
     # The production warning must carry the risks the kernel documents and must
     # never promise an amount: dropping caches costs later re-reads, may not
     # touch dirty objects, and does not guarantee any free memory. The simulated
@@ -2812,9 +2820,9 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
     # Windows reads a system_cache field here; Linux has no whole-system working
     # set figure. An em dash in every cell reads as a broken panel, so the group
     # states why it is empty instead of looking like a loading failure.
-    let ws_note_usage = label(s.zh, "Not available on Linux", "Linux 无此指标")
-    let ws_note_available = label(s.zh, "Not available on Linux", "Linux 无此指标")
-    let ws_note_total = label(s.zh, "Not available on Linux", "Linux 无此指标")
+    let ws_note_usage = label(s.zh, "Windows-only metric", "Windows 专有指标")
+    let ws_note_available = label(s.zh, "Windows-only metric", "Windows 专有指标")
+    let ws_note_total = label(s.zh, "Windows-only metric", "Windows 专有指标")
     draw_stats_group(s, p, 2, label(s.zh, "System working set", "系统工作集"), ws_note_usage, ws_note_available, ws_note_total, &fg, &secondary, &group_title, &group_rule, &selected)
     for index in 0..2:
         let x = ui_geometry.main_column_rule_x_px(index)
@@ -2877,6 +2885,8 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_smart_panel(s, p, &fg, &secondary, &disabled, &border, &surface, &hot)
     if s.pulse_view == 1:
         draw_pulse_panel(s, p, &fg, &secondary, &border, &surface, &hot)
+    if s.clean_result_view == 1:
+        draw_clean_result_panel(s, p, &fg, &secondary, &border, &surface, &hot)
 
 # Whatever the status line says, it is one line tall. Trimming at a measured
 # width keeps the sentence readable instead of painting across the border; the
@@ -2905,14 +2915,10 @@ fn draw_zram_rows(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.
     # Long reasons are clipped to the strip the row owns rather than allowed to
     # run into the window border or the column rules.
     let max_w = ui_geometry.zram_text_right_x(s.width) - x
+    # R11: the main window keeps one summary line; the ZRAM memory detail, the
+    # swap detail and the read-only note live on the composition page.
     let fitted1 = fit_zram_line(s.zram_line1, max_w)
     if fitted1 != "": p.text(x, ui_geometry.zram_line_y_px(0, s.height), fitted1, &fg, size=7.0)
-    let fitted2 = fit_zram_line(s.zram_line2, max_w)
-    if fitted2 != "": p.text(x, ui_geometry.zram_line_y_px(1, s.height), fitted2, &fg, size=7.0)
-    # Dimmer than the readings above it: the contract is a standing statement,
-    # not a measurement, and it must survive in every state including healthy.
-    let fitted3 = fit_zram_line(s.zram_line3, max_w)
-    if fitted3 != "": p.text(x, ui_geometry.zram_line_y_px(2, s.height), fitted3, secondary, size=7.0)
 
 # Whatever an unreadable path or errno string says, the row is one line tall.
 # Trimming at a measured width keeps the reason readable instead of letting it
@@ -2928,6 +2934,47 @@ fn fit_zram_line(text: string, max_width: f64) -> string:
         out = candidate
     out + "..."
 
+
+# R11: the M0 page-cache clean result panel. Three readings stay three:
+#   1. the request status (what the kernel/helper answered),
+#   2. the target change (page cache, Cached: before -> after),
+#   3. the whole-machine observed change (MemAvailable: before -> after).
+# The observed delta is an observation, never a software-freed amount.
+fn clean_delta_text(zh: bool, before_kib: i64, after_kib: i64) -> string:
+    if before_kib < 0 or after_kib < 0:
+        return label(zh, "not measured", "未测量")
+    let delta = after_kib - before_kib
+    let sign = if delta >= 0: "+" else: "-"
+    let mag = if delta >= 0: delta else: -delta
+    label(zh,
+        f"before {bal_mib_short(before_kib * 1024)} -> after {bal_mib_short(after_kib * 1024)} (delta {sign}{bal_mib_short(mag * 1024)})",
+        f"之前 {bal_mib_short(before_kib * 1024)} -> 之后 {bal_mib_short(after_kib * 1024)}（变化 {sign}{bal_mib_short(mag * 1024)}）")
+
+fn draw_clean_result_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    let panel = ui_geometry.pulse_panel_rect(s.width, s.height)
+    p.fill_rect(&panel, surface)
+    draw_outline(p, &panel, border)
+    let title = label(s.zh, "Page-cache clean — result", "页缓存清理 — 结果")
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 0), smart_fit(s, title, &panel), fg, size=8.0)
+    let request = label(s.zh, "Request: ", "请求：") + clean_result_status_for(false, s.zh, s.clean_state)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 1), smart_fit(s, request, &panel), fg, size=8.0)
+    let target_head = label(s.zh, "Target change — page cache (Cached):", "目标变化 — 页缓存（Cached）：")
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 3), smart_fit(s, target_head, &panel), fg, size=8.0)
+    let target_line = clean_delta_text(s.zh, s.clean_before_cached, s.clean_after_cached)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 4), smart_fit(s, target_line, &panel), secondary, size=7.0)
+    let observed_head = label(s.zh, "Whole-machine observed — MemAvailable:", "整机观测 — MemAvailable：")
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 6), smart_fit(s, observed_head, &panel), fg, size=8.0)
+    let observed_line = clean_delta_text(s.zh, s.clean_before_available, s.clean_after_available)
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 7), smart_fit(s, observed_line, &panel), secondary, size=7.0)
+    let observed_note = label(s.zh, "Observed change is not a software-freed amount; other programs allocate meanwhile.",
+        "观测变化不是软件释放量；同一时间其他程序也在分配内存。")
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 9), smart_fit(s, observed_note, &panel), secondary, size=7.0)
+    let cached_note = label(s.zh, "A Cached drop is page-cache reclaim, not net physical memory freed.",
+        "Cached 下降是页缓存回收，不是整机净物理内存释放。")
+    p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 10), smart_fit(s, cached_note, &panel), secondary, size=7.0)
+    xproc_button(p, ui_geometry.pulse_close_rect(&panel), label(s.zh, "Close", "关闭"), false, true, fg, fg, border, surface, hot)
+    if s.test_mode:
+        mr_runtime_emit(f"CI_CLEAN_RESULT_PANEL open=true request_state={s.clean_state} request={clean_result_name(s.clean_state)} cached_before_kib={s.clean_before_cached} cached_after_kib={s.clean_after_cached} available_before_kib={s.clean_before_available} available_after_kib={s.clean_after_available} causal_attribution=none")
 
 # The honest result panel. Everything it shows was measured once, at the
 # instant in pulse_taken_at; nothing here re-reads the machine. Rules 1-6 from
@@ -3520,7 +3567,7 @@ fn draw_smart_panel(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &u
     let panel = ui_geometry.pulse_panel_rect(s.width, s.height)
     p.fill_rect(&panel, surface)
     draw_outline(p, &panel, border)
-    let title = label(s.zh, "Smart clean", "智能清理") + " — " + smart_phase_title(s, s.smart_phase)
+    let title = label(s.zh, "Balanced clean (default)", "均衡清理（默认）") + " — " + smart_phase_title(s, s.smart_phase)
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(&panel, 0), smart_fit(s, title, &panel), fg, size=8.0)
     if s.smart_phase == smart_clean_ui.PHASE_ANALYZING:
         let mut what = label(s.zh, "Sampling /proc and your own cgroups (read-only)...", "正在采样 /proc 与你自己的 cgroup（只读）...")
@@ -3974,11 +4021,6 @@ fn suppress_ci_resample(test_mode: bool, failure_latched: bool) -> bool:
 # here branches on anything except "what did the kernel report".
 fn refresh_zram(s: &mut MainWindow):
     let report_ok = mr_zram_gui_refresh()
-    # The read-only contract is set before any branch, so no path -- report
-    # failure, no device, unused device, unreadable device or healthy device --
-    # can render the row without it. It is the row's standing statement about
-    # what this build will not do, not an error message.
-    s.zram_line3 = zram.readonly_note(s.zh)
     s.zram_report_ok = report_ok
     s.zram_report_reason = mr_zram_gui_reason()
     s.zram_device_count = mr_zram_gui_device_count()
@@ -3988,7 +4030,6 @@ fn refresh_zram(s: &mut MainWindow):
         # a device row built on nothing.
         s.zram_state = ui_geometry.ZRAM_STATE_UNAVAILABLE
         s.zram_line1 = zram.unavailable_text(s.zh, report_ok, s.zram_report_reason)
-        s.zram_line2 = ""
         return
     if s.zram_device_count == 0:
         # No zram in use as swap. Distinguish "the device is not on this
@@ -4000,7 +4041,6 @@ fn refresh_zram(s: &mut MainWindow):
         else:
             s.zram_state = ui_geometry.ZRAM_STATE_NO_ZRAM
             s.zram_line1 = zram.no_zram_text(s.zh)
-        s.zram_line2 = ""
         return
     let dev = zram.Device(dev: mr_zram_gui_dev(0), ok: mr_zram_gui_ok(0),
         reason: mr_zram_gui_dev_reason(0), swapped: true,
@@ -4018,11 +4058,9 @@ fn refresh_zram(s: &mut MainWindow):
         # names the reason; it never falls back to zeros.
         s.zram_state = ui_geometry.ZRAM_STATE_UNAVAILABLE
         s.zram_line1 = zram.device_line(s.zh, &dev)
-        s.zram_line2 = ""
     else:
         s.zram_state = ui_geometry.ZRAM_STATE_DEVICE
         s.zram_line1 = zram.device_line(s.zh, &dev)
-        s.zram_line2 = zram.memory_line(s.zh, &dev)
     if s.test_mode and not s.zram_logged:
         # One CI marker per run: the numbers the harness can cross-check
         # against /proc/swaps and mm_stat without reading any pixels. The
@@ -4093,8 +4131,19 @@ fn finish_clean_simulation(s: &mut MainWindow, bridge_result: i64):
     let marker = if s.clean_simulation: "CI_CLEAN_SIM" else: "CI_CLEAN"
     if state == 4:
         if not s.clean_simulation:
-            if s.test_mode: mr_runtime_emit(f"CI_CLEAN result=accepted source={source} kernel_accepted=true bytes_measured=false")
             refresh(s)
+            if s.sample_ok:
+                s.clean_after_available = s.mem_available
+                s.clean_after_cached = s.page_cache_estimate
+            else:
+                s.clean_after_available = -1
+                s.clean_after_cached = -1
+            s.clean_result_view = 1
+            if s.test_mode:
+                let avail_delta = if s.clean_after_available >= 0: s.clean_after_available - s.clean_before_available else: -1
+                let cached_delta = if s.clean_after_cached >= 0: s.clean_after_cached - s.clean_before_cached else: -1
+                mr_runtime_emit(f"CI_CLEAN result=accepted source={source} kernel_accepted=true bytes_measured=false observed_memavailable_before_kib={s.clean_before_available} observed_memavailable_after_kib={s.clean_after_available} observed_memavailable_delta_kib={avail_delta} observed_cached_before_kib={s.clean_before_cached} observed_cached_after_kib={s.clean_after_cached} observed_cached_delta_kib={cached_delta} causal_attribution=none")
+            s.canvas.redraw()
             return
         let after = memory.sample() catch e:
             if s.test_mode: mr_runtime_emit(f"CI_CLEAN_SIM result=accepted source={source} after_sample=unavailable error={e} no_system_write=true")
@@ -4102,8 +4151,13 @@ fn finish_clean_simulation(s: &mut MainWindow, bridge_result: i64):
             return
         let delta = after.available - s.clean_before_available
         if s.test_mode: mr_runtime_emit(f"CI_CLEAN_SIM result=accepted source={source} observed_memavailable_before_kib={s.clean_before_available} observed_memavailable_after_kib={after.available} observed_delta_kib={delta} causal_attribution=none no_system_write=true")
-    elif s.test_mode:
-        mr_runtime_emit(f"{marker} result={clean_result_name(state)} result_state={state} source={source} automatic_retry=false no_system_write=true")
+    else:
+        if not s.clean_simulation and (state == 6 or state == 7 or state == 8 or state == 10):
+            s.clean_after_available = -1
+            s.clean_after_cached = -1
+            s.clean_result_view = 1
+        if s.test_mode:
+            mr_runtime_emit(f"{marker} result={clean_result_name(state)} result_state={state} source={source} automatic_retry=false no_system_write=true")
     s.canvas.redraw()
 
 fn sample_for_ui(s: &mut MainWindow) -> memory.Snapshot!string:
@@ -4444,6 +4498,10 @@ fn begin_clean(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit("CI_CLEAN_SIM result=not-started-sample-unavailable mock_helper_called=false no_system_write=true")
         return
     s.clean_before_available = s.mem_available
+    s.clean_before_cached = s.page_cache_estimate
+    s.clean_after_available = -1
+    s.clean_after_cached = -1
+    s.clean_result_view = 0
     let start_result = if s.clean_simulation: mr_runtime_clean_simulation_start(0) else: mr_start_reclaim(0)
     if start_result == 0:
         s.clean_state = 2
@@ -4505,6 +4563,12 @@ fn clean_menu_row_1(s: &mut MainWindow) -> bool:
     return false
 
 fn activate(s: &mut MainWindow, target: f64):
+    if s.clean_result_view == 1:
+        if target == 931.0:
+            s.clean_result_view = 0
+            if s.test_mode: mr_runtime_emit("CI_CLEAN_RESULT_PANEL open=false")
+            s.canvas.redraw()
+        return
     if s.pulse_view == 1:
         if target == 930.0:
             s.pulse_view = 0
@@ -5028,6 +5092,12 @@ fn key(s: &mut MainWindow, event: &ui.Key):
             else: activate(s, 961.0)
         s.canvas.redraw()
         return
+    if s.clean_result_view == 1:
+        if name == "Escape" or name == "Esc" or name == "\x1b" or name == "Enter" or name == "Return" or name == "\r" or name == "\n":
+            s.clean_result_view = 0
+            if s.test_mode: mr_runtime_emit("CI_CLEAN_RESULT_PANEL open=false")
+            s.canvas.redraw()
+        return
     if s.xproc_view != 0:
         if s.xproc_view == 1:
             if name == "Escape" or name == "Esc" or name == "\x1b":
@@ -5399,6 +5469,8 @@ fn main():
         xproc_after_wsbr_signal: 0,
         clean_self: true,
         clean_state: 0, clean_confirm_focus: 0, clean_before_available: 0,
+        clean_before_cached: 0, clean_after_available: -1, clean_after_cached: -1,
+        clean_result_view: 0,
         bal_state: 0, bal_action: 0, bal_request_bytes: 0, bal_evidence: 0,
         bal_result_status: 0, bal_result_stop: 0, bal_result_requested: 0,
         bal_result_accepted: 0, bal_result_batches_ok: 0,
@@ -5439,7 +5511,7 @@ fn main():
         pulse_taken_at: "", pulse_advice: "", pulse_source: 0,
         zram_state: ui_geometry.ZRAM_STATE_NONE, zram_report_ok: -1,
         zram_report_reason: "", zram_device_count: 0, zram_other_swaps: 0,
-        zram_line1: "", zram_line2: "", zram_line3: "", zram_logged: false
+        zram_line1: "", zram_logged: false
     )
     state.status = preferences_load_feedback(initial_zh, preferences_status)
     if mr_runtime_start_settings() != 0: set_settings_open(&mut state, true)

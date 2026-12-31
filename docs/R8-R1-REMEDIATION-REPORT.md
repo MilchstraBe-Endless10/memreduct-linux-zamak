@@ -1,7 +1,7 @@
 # R8-R1 整改报告（Issue #44）
 
 - 分支：`feat/r8-r1-remediation`（worktree `/tmp/mrl-r8r1`，基于 `feat/r8-integration` @ `8aee631c6c1570dffdef7f3df7b7a4c30c40a73c`）
-- 执行日期：2026-12-16，本机 Starwhisper（Arch/Omarchy，Wayland）
+- 执行日期：2026-12-16，本机 `<host>`（Arch/Omarchy，Wayland）
 - 状态标记：**FIXED**（生产代码已改）/ **TESTED**（有自动化回归或实机证据）/ **NOT VERIFIED**（无真实环境证据）
 
 ---

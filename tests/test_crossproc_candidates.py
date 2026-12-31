@@ -98,6 +98,11 @@ class CandidateScannerTest(unittest.TestCase):
 
     def add_process(self, pid=4242, name="demo", exe="/usr/bin/demo",
                     cgroup=None, uids=(UID, UID, UID, UID), state="S"):
+        if pid == os.getpid():
+            # The scanner always skips its own pid. A runner whose test
+            # process pid lands inside a fixture range would otherwise lose
+            # one candidate silently.
+            pid += 100000
         directory = self._add_stat(pid, name, 1, 77)
         uid_text = "\t".join(map(str, uids))
         with open(os.path.join(directory, "status"), "w", encoding="utf-8") as handle:
@@ -382,8 +387,8 @@ class CandidateScannerTest(unittest.TestCase):
         self.assertEqual(self.library.mr_cand_app_name(0).decode("utf-8"), "编辑器")
 
     def test_candidate_display_strings_replace_controls(self):
-        self.add_process(name="bad-name", exe="/usr/bin/app\x1b")
-        with open(os.path.join(self.proc, "4242", "status"), "wb") as handle:
+        directory = self.add_process(name="bad-name", exe="/usr/bin/app\x1b")
+        with open(os.path.join(directory, "status"), "wb") as handle:
             handle.write(f"Name:\tbad\x1bname\nState:\tR\nUid:\t{UID}\t{UID}\t{UID}\t{UID}\n".encode())
         self.assertEqual(self.scan(), 1)
         self.assertEqual(self.library.mr_cand_name(0), b"bad?name")
@@ -406,8 +411,8 @@ class CandidateScannerTest(unittest.TestCase):
 
     def test_unreadable_executable_or_cgroup_is_hidden(self):
         self.add_process(exe=None)
-        self.add_process(pid=4243)
-        os.unlink(os.path.join(self.proc, "4243", "cgroup"))
+        directory = self.add_process(pid=4243)
+        os.unlink(os.path.join(directory, "cgroup"))
         self.assertEqual(self.scan(), 0)
         self.assertEqual(self.skipped(5), 2)
 

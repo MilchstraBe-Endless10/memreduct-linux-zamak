@@ -9,6 +9,7 @@
 #include <string.h>
 
 static char stub_last_icon[128];
+static char stub_theme_path[512];
 static int stub_status = -1;
 static int stub_menu_set;
 static int stub_title_set;
@@ -59,6 +60,18 @@ const char *tray_stub_last_icon(void)
     return stub_last_icon;
 }
 
+void app_indicator_set_icon_theme_path(void *indicator, const char *icon_theme_path)
+{
+    (void)indicator;
+    snprintf(stub_theme_path, sizeof(stub_theme_path), "%s",
+             icon_theme_path != NULL ? icon_theme_path : "");
+}
+
+const char *tray_stub_theme_path(void)
+{
+    return stub_theme_path;
+}
+
 int tray_stub_menu_set(void)
 {
     return stub_menu_set;
@@ -84,6 +97,7 @@ int tray_stub_new_calls(void)
 void tray_stub_reset(void)
 {
     stub_last_icon[0] = '\0';
+    stub_theme_path[0] = '\0';
     stub_status = -1;
     stub_menu_set = 0;
     stub_title_set = 0;

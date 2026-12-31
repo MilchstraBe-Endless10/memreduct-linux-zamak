@@ -5,6 +5,7 @@ use std/ui
 use ui_geometry
 use settings_resources
 use composition
+use zram
 
 # Stable event results consumed by main after any required preference transaction.
 pub fn action_none() -> i64: 0
@@ -677,10 +678,10 @@ fn draw_composition(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, di
     let mut shown = 0
     for i in 0..composition.row_count():
         let r = composition.row(&s.composition, i)
-        let top = 24.0 + f64(i) * 13.0
-        let label_rect = child(s, w, h, 10.0, top, 150.0, 11.0)
-        let value_rect = child(s, w, h, 160.0, top, 55.0, 11.0)
-        let tag_rect = child(s, w, h, 216.0, top, 40.0, 11.0)
+        let top = 21.0 + f64(i) * 10.5
+        let label_rect = child(s, w, h, 10.0, top, 150.0, 10.0)
+        let value_rect = child(s, w, h, 160.0, top, 55.0, 10.0)
+        let tag_rect = child(s, w, h, 216.0, top, 40.0, 10.0)
         canvas_text(s, p, 155, f"row-{i}-label", label_rect.x, label_rect.y, composition_row_label(i, zh), fg, 8.0, false)
         if r.bytes >= 0:
             canvas_text(s, p, 155, f"row-{i}-value", value_rect.x, value_rect.y, composition_row_value(i, r.bytes), fg, 8.0, false)
@@ -689,10 +690,21 @@ fn draw_composition(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, di
             canvas_text(s, p, 155, f"row-{i}-value", value_rect.x, value_rect.y, text(zh, "n/a", "不可用"), disabled, 8.0, false)
         canvas_text(s, p, 155, f"row-{i}-tag", tag_rect.x, tag_rect.y, composition.class_label(r.klass, zh), disabled, 7.0, false)
 
+    # R11: the ZRAM and swap detail moved here from the main window, which
+    # keeps one summary line. Same snapshot, same read-only page.
+    let zram_rect = child(s, w, h, 10.0, 123.0, 244.0, 9.0)
+    canvas_text(s, p, 155, "zram-detail", zram_rect.x, zram_rect.y, composition.zram_detail_line(&s.composition, zh), fg, 7.0, false)
+    let zram_mem_rect = child(s, w, h, 10.0, 132.0, 244.0, 9.0)
+    canvas_text(s, p, 155, "zram-memory", zram_mem_rect.x, zram_mem_rect.y, composition.zram_memory_detail_line(&s.composition, zh), fg, 7.0, false)
+    let swap_rect = child(s, w, h, 10.0, 141.0, 244.0, 9.0)
+    canvas_text(s, p, 155, "swap-detail", swap_rect.x, swap_rect.y, composition.swap_detail_line(&s.composition, zh), fg, 7.0, false)
+    let ro_rect = child(s, w, h, 10.0, 150.0, 244.0, 9.0)
+    canvas_text(s, p, 155, "zram-readonly", ro_rect.x, ro_rect.y, zram.readonly_note(zh), disabled, 7.0, false)
+
     # The three-calibre legend: the one rule D2 will not compromise on —
     # transient estimates, retained results and expected yields are different
     # numbers and may never be added into one "freed" figure.
-    let note_rect = child(s, w, h, 10.0, 158.0, 244.0, 9.0)
+    let note_rect = child(s, w, h, 10.0, 159.0, 244.0, 9.0)
     let note = text(zh,
         "Calibres: transient estimate / retained after action / expected yield (cold-page estimate, not a promise). Reclaimable-by-class diagnosis above; read-only page.",
         "口径：瞬时估计 / 动作后留存 / 预期收益（冷页估计，非承诺）。上方为按类可回收性诊断；本页只读。")
@@ -700,7 +712,7 @@ fn draw_composition(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, di
 
     if s.test_mode:
         let d = &s.composition
-        println(f"CI_COMPOSITION rows={composition.row_count()} shown={shown} total_bytes={d.total} avail_bytes={d.available} anon_bytes={d.anon} cached_bytes={d.cached} active_file_bytes={d.active_file} inactive_file_bytes={d.inactive_file} slab_reclaimable_bytes={d.slab_reclaimable} zram_used_bytes={d.zram_used} swap_disk_bytes={d.swap_disk_used} pgrefault={d.pgrefault} psi_some_centi={d.psi_some_centi} psi_full_centi={d.psi_full_centi} read_only=true clean_activated=0")
+        println(f"CI_COMPOSITION rows={composition.row_count()} shown={shown} total_bytes={d.total} avail_bytes={d.available} anon_bytes={d.anon} cached_bytes={d.cached} active_file_bytes={d.active_file} inactive_file_bytes={d.inactive_file} slab_reclaimable_bytes={d.slab_reclaimable} zram_used_bytes={d.zram_used} swap_disk_bytes={d.swap_disk_used} pgrefault={d.pgrefault} psi_some_centi={d.psi_some_centi} psi_full_centi={d.psi_full_centi} zram_orig_bytes={d.zram_orig} zram_compr_bytes={d.zram_compr} zram_mem_limit_bytes={d.zram_mem_limit} zram_mem_used_max_bytes={d.zram_mem_used_max} zram_disksize_bytes={d.zram_disksize} zram_algorithm={d.zram_algorithm} zram_swap_total_bytes={d.zram_swap_total} zram_swap_used_bytes={d.zram_swap_used} swap_total_bytes={d.swap_total} swap_free_bytes={d.swap_free} detail_lines=4 read_only=true clean_activated=0")
 
 fn composition_row_label(index: i64, zh: bool) -> string:
     if index == 0: return text(zh, "MemAvailable (transient)", "MemAvailable（瞬时）")

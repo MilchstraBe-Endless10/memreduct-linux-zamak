@@ -521,8 +521,24 @@ fi
 printf 'close_path=%s\n' "$close_via" | tee "$artifact_dir/close-path.txt"
 
 if [[ "$close_via" == "wm-alt-f4" ]]; then
-  xdotool windowfocus --sync "$window_id" 2>/dev/null || true
-  xdotool key --clearmodifiers Alt+F4 2>/dev/null || true
+  # openbox advertises _NET_SUPPORTING_WM_CHECK before it has finished managing
+  # the already-mapped window and grabbing its Alt+F4 binding. Wait for the
+  # managed WM_STATE first, then retry the close request if a keypress raced
+  # the grab (the client stays alive and the next attempt lands).
+  for _ in {1..50}; do
+    if xprop -id "$window_id" WM_STATE 2>/dev/null | grep -q 'Normal'; then
+      break
+    fi
+    sleep 0.1
+  done
+  for _ in 1 2 3; do
+    xdotool windowfocus --sync "$window_id" 2>/dev/null || true
+    xdotool key --clearmodifiers Alt+F4 2>/dev/null || true
+    for _ in {1..20}; do
+      client_alive || break 2
+      sleep 0.1
+    done
+  done
 else
   # xdotool windowclose is NOT used here on purpose. It issues XDestroyWindow,
   # which tears the window out from under GTK without delivering WM_DELETE_WINDOW:

@@ -28,9 +28,11 @@ EXEMPT_PATHS = {
 # do not match these literal patterns.
 _ACCOUNT = ("arl", "une", "_inner", "sea")
 _MOUNT_PREFIX = ("/m", "nt/Server", "_")
+_HOST = ("Star", "whis", "per")
 PATTERNS = (
     re.compile(re.escape("".join(_ACCOUNT))),
     re.compile(re.escape("".join(_MOUNT_PREFIX))),
+    re.compile(re.escape("".join(_HOST))),
 )
 
 
@@ -40,10 +42,13 @@ class PublicationHygieneTest(unittest.TestCase):
         # wrong thing and let the real identifier through.
         account = "".join(_ACCOUNT)
         mount = "".join(_MOUNT_PREFIX)
+        host = "".join(_HOST)
         self.assertRegex(account, r"^[a-z]+_[a-z0-9]+$")
         self.assertRegex(mount, r"^/mnt/[A-Z][A-Za-z]+_$")
+        self.assertRegex(host, r"^[A-Z][a-z]+$")
         self.assertEqual(len(account), 15)
         self.assertEqual(len(mount), 12)
+        self.assertEqual(len(host), 11)
 
     def test_no_tracked_file_leaks_local_identifiers(self):
         tracked = subprocess.run(

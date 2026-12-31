@@ -16,9 +16,12 @@ negative psi_centi means PSI unknown.
 
 import ctypes
 import os
+import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NATIVE = os.path.join(ROOT, "native")
@@ -52,7 +55,8 @@ class TrayBridgeTest(unittest.TestCase):
         for name in ("mr_tray_probe", "mr_tray_start_default", "mr_tray_update",
                      "mr_tray_poll", "mr_tray_test_activate_show",
                      "mr_tray_test_activate_clean", "mr_tray_test_activate_quit",
-                     "mr_tray_test_reset", "tray_gtk_menu_child_count",
+                     "mr_tray_test_reset", "mr_tray_test_history_len",
+                     "tray_gtk_menu_child_count",
                      "tray_gtk_child_is_separator", "tray_gtk_child_sensitive",
                      "tray_gtk_connect_count", "tray_gtk_connect_child_index",
                      "tray_gtk_stub_reset"):
@@ -60,6 +64,8 @@ class TrayBridgeTest(unittest.TestCase):
             fn.argtypes = []
             fn.restype = i64
         cls.lib.mr_tray_update.argtypes = [i64, i64, i64, i64]
+        cls.lib.mr_tray_test_history_at.argtypes = [i64]
+        cls.lib.mr_tray_test_history_at.restype = i64
         for name in ("tray_gtk_child_label", "tray_gtk_connect_signal"):
             fn = getattr(cls.lib, name)
             fn.argtypes = [ctypes.c_int]
@@ -73,6 +79,7 @@ class TrayBridgeTest(unittest.TestCase):
             fn.argtypes = []
             fn.restype = i64
         cls.stub.tray_stub_last_icon.restype = ctypes.c_char_p
+        cls.stub.tray_stub_theme_path.restype = ctypes.c_char_p
         cls.stub.tray_stub_reset.argtypes = []
         cls.stub.tray_stub_reset.restype = None
 
@@ -85,12 +92,60 @@ class TrayBridgeTest(unittest.TestCase):
         self.lib.mr_tray_test_reset()
         self.lib.tray_gtk_stub_reset()
         self.stub.tray_stub_reset()
+        self.runtime = tempfile.mkdtemp(prefix="memreduct-tray-runtime-")
+        self.previous_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = self.runtime
+        self.addCleanup(self._restore_runtime)
+
+    def _restore_runtime(self):
+        if self.previous_runtime is None:
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+        else:
+            os.environ["XDG_RUNTIME_DIR"] = self.previous_runtime
+        shutil.rmtree(self.runtime, ignore_errors=True)
 
     def _status(self):
         return self.lib.mr_tray_test_status_text().decode("utf-8")
 
     def _icon(self):
         return self.stub.tray_stub_last_icon().decode("utf-8")
+
+    def _theme_path(self):
+        return self.stub.tray_stub_theme_path().decode("utf-8")
+
+    def _icon_png(self, icon_name):
+        return os.path.join(self._theme_path(), icon_name + ".png")
+
+    @staticmethod
+    def _decode_png(path):
+        with open(path, "rb") as handle:
+            data = handle.read()
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            raise AssertionError("missing PNG signature")
+        offset = 8
+        idat = b""
+        width = height = 0
+        while offset < len(data):
+            length = struct.unpack(">I", data[offset:offset + 4])[0]
+            kind = data[offset + 4:offset + 8]
+            payload = data[offset + 8:offset + 8 + length]
+            crc = struct.unpack(">I", data[offset + 8 + length:offset + 12 + length])[0]
+            if zlib.crc32(kind + payload) & 0xFFFFFFFF != crc:
+                raise AssertionError("bad chunk CRC")
+            if kind == b"IHDR":
+                width, height = struct.unpack(">II", payload[:8])
+            elif kind == b"IDAT":
+                idat += payload
+            offset += 12 + length
+        raw = zlib.decompress(idat)
+        stride = 1 + width * 4
+        rows = []
+        for y in range(height):
+            row = raw[y * stride:(y + 1) * stride]
+            if row[0] != 0:
+                raise AssertionError("unexpected filter byte")
+            rows.append(row[1:])
+        return width, height, rows
 
     def _label(self, index):
         return self.lib.tray_gtk_child_label(index).decode("utf-8")
@@ -135,19 +190,72 @@ class TrayBridgeTest(unittest.TestCase):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
         self.assertEqual(self.lib.mr_tray_update(1070, 1, 320, 1), 1)
         self.assertEqual(self._status(), "内存 10.7% · 压力 3.2% 偏高")
-        self.assertEqual(self._icon(), "dialog-warning")
+        self.assertEqual(self._icon(), "memreduct-spark-t1-1")
+        self.assertTrue(os.path.isfile(self._icon_png("memreduct-spark-t1-1")))
 
     def test_update_danger_icon_and_high_word(self):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
         self.assertEqual(self.lib.mr_tray_update(9350, 2, 600, 1), 1)
         self.assertEqual(self._status(), "内存 93.5% · 压力 6.0% 过高")
-        self.assertEqual(self._icon(), "dialog-error")
+        self.assertEqual(self._icon(), "memreduct-spark-t2-1")
+        self.assertTrue(os.path.isfile(self._icon_png("memreduct-spark-t2-1")))
 
     def test_update_normal_icon_and_elevated_word(self):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
         self.assertEqual(self.lib.mr_tray_update(5200, 0, 100, 1), 1)
         self.assertEqual(self._status(), "内存 52.0% · 压力 1.0% 偏高")
-        self.assertEqual(self._icon(), "utilities-system-monitor")
+        self.assertEqual(self._icon(), "memreduct-spark-t0-1")
+        self.assertTrue(os.path.isfile(self._icon_png("memreduct-spark-t0-1")))
+
+    # -- sparkline: PNG icon, ring, fallback ------------------------------
+
+    def test_sparkline_icon_is_a_valid_32x32_png_in_the_theme_path(self):
+        self.assertEqual(self.lib.mr_tray_start_default(1), 1)
+        self.assertEqual(self._theme_path(),
+                         os.path.join(self.runtime, "memreduct-zamak-tray"))
+        self.assertEqual(self.lib.mr_tray_update(5000, 0, 0, 1), 1)
+        width, height, rows = self._decode_png(self._icon_png("memreduct-spark-t0-1"))
+        self.assertEqual((width, height), (32, 32))
+        # The first sample sits at the left edge of the plot area (x = 2)
+        # and 50 % maps to y = 29 - 5000*27/10000 = 16; the tier-0 colour is
+        # the green line.
+        pixel = rows[16][2 * 4:2 * 4 + 4]
+        self.assertEqual(tuple(pixel), (0x3f, 0xb9, 0x50, 0xff))
+        # The background stays transparent.
+        self.assertEqual(tuple(rows[0][0:4]), (0, 0, 0, 0))
+
+    def test_sparkline_colour_follows_the_tier(self):
+        self.assertEqual(self.lib.mr_tray_start_default(1), 1)
+        self.assertEqual(self.lib.mr_tray_update(5000, 0, 0, 1), 1)
+        self.assertEqual(self.lib.mr_tray_update(9500, 2, 0, 1), 1)
+        self.assertEqual(self._icon(), "memreduct-spark-t2-2")
+        self.assertFalse(os.path.exists(self._icon_png("memreduct-spark-t0-1")))
+        _, _, rows = self._decode_png(self._icon_png("memreduct-spark-t2-2"))
+        colours = {tuple(row[x * 4:x * 4 + 4]) for row in rows for x in range(32)}
+        self.assertIn((0xf4, 0x43, 0x36, 0xff), colours)
+        self.assertNotIn((0x3f, 0xb9, 0x50, 0xff), colours)
+
+    def test_sparkline_history_ring_matches_the_samples_and_wraps(self):
+        self.assertEqual(self.lib.mr_tray_start_default(1), 1)
+        for index in range(61):
+            self.assertEqual(self.lib.mr_tray_update(1000 + index * 100, 0, 0, 1), 1)
+        self.assertEqual(self.lib.mr_tray_test_history_len(), 60)
+        self.assertEqual(self.lib.mr_tray_test_history_at(0), 1100)
+        self.assertEqual(self.lib.mr_tray_test_history_at(59), 7000)
+        self.assertEqual(self.lib.mr_tray_test_history_at(60), -1)
+        self.assertEqual(self._icon(), "memreduct-spark-t0-61")
+
+    def test_sparkline_falls_back_to_tier_icon_when_icon_dir_is_unusable(self):
+        blocker = os.path.join(self.runtime, "not-a-directory")
+        with open(blocker, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        os.environ["XDG_RUNTIME_DIR"] = blocker
+        self.assertEqual(self.lib.mr_tray_start_default(1), 1)
+        self.assertEqual(self._theme_path(), "")
+        self.assertEqual(self.lib.mr_tray_update(1070, 1, 320, 1), 1)
+        self.assertEqual(self._icon(), "dialog-warning")
+        self.assertEqual(self.lib.mr_tray_update(9350, 2, 600, 1), 1)
+        self.assertEqual(self._icon(), "dialog-error")
 
     def test_update_clamps_out_of_range_percent(self):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
