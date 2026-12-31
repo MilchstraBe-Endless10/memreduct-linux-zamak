@@ -776,6 +776,14 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertEqual(rec["safety_stop"]["at"], "before_start")
         self.assertIn("host_mem_available_prestart", rec["invalid_reasons"])
 
+    def test_action_target_uses_live_mem_available_above_t0(self):
+        self.assertEqual(r19c._action_target_available(
+            100 * MIB, 120 * MIB, 32 * MIB), 152 * MIB)
+        self.assertEqual(r19c._action_target_available(
+            100 * MIB, 80 * MIB, 32 * MIB), 132 * MIB)
+        self.assertEqual(r19c._action_target_available(
+            100 * MIB, None, 32 * MIB), 132 * MIB)
+
     def test_wait_file_reports_low_memory_during_initialization(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(r19c, "read_meminfo",
