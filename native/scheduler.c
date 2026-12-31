@@ -22,6 +22,7 @@
 
 #include "scheduler.h"
 #include "balance_reclaim.h"
+#include "anon_reclaim.h"
 #include "app_coop.h"
 
 /* Production gates of the existing privileged chains, mirrored weakly: the
@@ -68,6 +69,13 @@ void mr_sched_config_default(struct mr_sched_config *cfg)
     cfg->proc_root = "/proc";
     cfg->sys_root = "/sys";
     cfg->coop_socket_dir = NULL;
+    cfg->anon_enabled = 0; /* R12: anonymous reclaim is default-off */
+    cfg->anon_swappiness = 200;
+    cfg->anon_min_compression_ratio_centi = 120;
+    cfg->anon_refault_limit_bytes = 32ull * 1024 * 1024;
+    cfg->anon_swap_io_limit_pages_per_s = 20000;
+    cfg->anon_min_scope_bytes = 16ull * 1024 * 1024;
+    cfg->anon_fraction_percent = 50;
 }
 
 static uint64_t pct(uint64_t v, uint32_t percent)
@@ -99,6 +107,7 @@ int mr_sched_read_scope(const char *cgroup_dir, struct mr_sched_scope *out)
         else if (!strcmp(key, "inactive_file")) out->inactive_file = v;
         else if (!strcmp(key, "slab_reclaimable")) out->slab_reclaimable = v;
         else if (!strcmp(key, "anon")) out->anon_bytes = v;
+        else if (!strcmp(key, "inactive_anon")) out->inactive_anon = v;
     }
     fclose(f);
     return found ? 0 : -1;
@@ -156,6 +165,24 @@ int64_t mr_sched_estimate_scope_file_first(const struct mr_sched_scope *s,
     /* the engine's active-workset guard: near-active scopes are left alone */
     if (s->active_file > 0 && s->inactive_file < s->active_file / 8) return 0;
     return s->inactive_file;
+}
+
+/* R12: anonymous reclaim estimate. Only offered when the caller explicitly
+ * enabled it; the cap is a fraction of the scope's resident anonymous memory
+ * (the kernel's LRU still decides which pages are cold). */
+int64_t mr_sched_estimate_scope_anon(const struct mr_sched_scope *s,
+                                     const struct mr_sched_config *cfg)
+{
+    if (!s || !cfg || !cfg->anon_enabled) return 0;
+    uint64_t floor = cfg->anon_min_scope_bytes
+                         ? cfg->anon_min_scope_bytes
+                         : 16ull * 1024 * 1024;
+    if (s->anon_bytes < (int64_t)floor) return 0;
+    uint32_t fraction = cfg->anon_fraction_percent
+                            ? cfg->anon_fraction_percent
+                            : 50u;
+    if (fraction > 100u) fraction = 100u;
+    return s->anon_bytes * (int64_t)fraction / 100;
 }
 
 /* --- scope slab: same write channel, estimate adds the scope's -------------
@@ -243,6 +270,74 @@ int64_t mr_sched_execute_scope_slab(const struct mr_sched_scope *s,
     return scope_execute(s, cfg, request_bytes, out_accepted,
                          cfg ? cfg->sys_root : "/sys",
                          (uint64_t)geteuid());
+}
+
+/* R12: anonymous reclaim to ZRAM/swap. Separate channel and separate guards
+ * from the file-first engine; only runs when cfg->anon_enabled is set. */
+int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
+                                       const struct mr_sched_config *cfg,
+                                       int64_t request_bytes,
+                                       int64_t *out_accepted,
+                                       int64_t *out_anon_stop)
+{
+    if (out_accepted) *out_accepted = 0;
+    if (out_anon_stop) *out_anon_stop = 0;
+    if (!s || !s->name[0] || !mr_coop_scope_name_valid(s->name) ||
+        request_bytes <= 0 || !cfg || !cfg->anon_enabled)
+        return -1;
+    const char *sys_root = (cfg->sys_root && cfg->sys_root[0]) ? cfg->sys_root
+                                                               : "/sys";
+    const char *proc_root = (cfg->proc_root && cfg->proc_root[0])
+                                ? cfg->proc_root
+                                : "/proc";
+    char path[PATH_MAX];
+    int wrote = snprintf(path, sizeof(path),
+                         "%s/fs/cgroup/user.slice/user-%llu.slice/user@%llu.service/app.slice/%s",
+                         sys_root, (unsigned long long)geteuid(),
+                         (unsigned long long)geteuid(), s->name);
+    if (wrote < 0 || (size_t)wrote >= sizeof(path)) return -1;
+    int dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) return -1;
+    char zram_path[PATH_MAX], disksize_path[PATH_MAX], meminfo_path[PATH_MAX];
+    char psi_path[PATH_MAX], vmstat_path[PATH_MAX];
+    snprintf(zram_path, sizeof(zram_path), "%s/block/zram0/mm_stat", sys_root);
+    snprintf(disksize_path, sizeof(disksize_path), "%s/block/zram0/disksize",
+             sys_root);
+    snprintf(meminfo_path, sizeof(meminfo_path), "%s/meminfo", proc_root);
+    snprintf(psi_path, sizeof(psi_path), "%s/pressure/memory", proc_root);
+    snprintf(vmstat_path, sizeof(vmstat_path), "%s/vmstat", proc_root);
+    struct mr_anon_config ac;
+    mr_anon_config_default(&ac);
+    ac.budget_bytes = (uint64_t)request_bytes;
+    ac.swappiness = cfg->anon_swappiness;
+    ac.psi_stop_centi = cfg->psi_stop_centi;
+    ac.psi_rise_stop_centi = cfg->psi_rise_stop_centi;
+    ac.min_compression_ratio_centi = cfg->anon_min_compression_ratio_centi;
+    ac.refault_limit_bytes = cfg->anon_refault_limit_bytes;
+    ac.swap_io_limit_pages_per_s = cfg->anon_swap_io_limit_pages_per_s;
+    ac.min_scope_anon_bytes = cfg->anon_min_scope_bytes;
+    ac.anon_fraction_percent = cfg->anon_fraction_percent;
+    ac.zram_mm_stat_path = zram_path;
+    ac.zram_disksize_path = disksize_path;
+    ac.meminfo_path = meminfo_path;
+    ac.psi_path = psi_path;
+    ac.vmstat_path = vmstat_path;
+    struct mr_anon_result ar;
+    int rc = mr_anon_reclaim_run(dirfd, &ac, &ar);
+    close(dirfd);
+    if (out_accepted) *out_accepted = (int64_t)ar.accepted_bytes;
+    if (out_anon_stop) *out_anon_stop = ar.stop;
+    if (rc != 0 || ar.accepted_bytes == 0) return -1;
+    return (int64_t)ar.accepted_bytes;
+}
+
+int64_t mr_sched_execute_scope_anon(const struct mr_sched_scope *s,
+                                    const struct mr_sched_config *cfg,
+                                    int64_t request_bytes,
+                                    int64_t *out_accepted)
+{
+    return mr_sched_execute_scope_anon_ex(s, cfg, request_bytes, out_accepted,
+                                          NULL);
 }
 
 /* --- cooperative: only verified apps that opted in ----------------------- */
@@ -486,6 +581,11 @@ void mr_sched_round_with_state(const struct mr_sched_config *cfg,
             { MR_SCHED_SCOPE_SLAB,
               mr_sched_gate_scope_mechanisms() && cfg->slab_enabled,
               mr_sched_estimate_scope_slab },
+            /* R12: anonymous reclaim to ZRAM/swap; default-off, explicit
+             * opt-in only. Never selected by the automatic rules whitelist. */
+            { MR_SCHED_SCOPE_ANON,
+              mr_sched_gate_scope_mechanisms() && cfg->anon_enabled,
+              mr_sched_estimate_scope_anon },
         };
         for (size_t m = 0; m < sizeof(cand) / sizeof(cand[0]); m++) {
             if (!cand[m].gate) continue;
@@ -569,12 +669,19 @@ void mr_sched_round_with_state(const struct mr_sched_config *cfg,
     if (best_mech == MR_SCHED_SCOPE_FILE_FIRST)
         r = mr_sched_execute_scope_file_first(&scopes[best_idx], cfg,
                                               requested, &accepted);
-    else
+    else if (best_mech == MR_SCHED_SCOPE_ANON) {
+        int64_t anon_stop = 0;
+        r = mr_sched_execute_scope_anon_ex(&scopes[best_idx], cfg, requested,
+                                           &accepted, &anon_stop);
+        out->anon_stop = anon_stop;
+    } else
         r = mr_sched_execute_scope_slab(&scopes[best_idx], cfg,
                                         requested, &accepted);
     if (r < 0 && accepted <= 0) {
         out->status = 2;
-        out->stop = MR_SCHED_STOP_NO_CANDIDATE;
+        out->stop = best_mech == MR_SCHED_SCOPE_ANON
+                        ? MR_SCHED_STOP_ANON_GUARD
+                        : MR_SCHED_STOP_NO_CANDIDATE;
         out->accepted_bytes = 0;
         return;
     }
@@ -636,6 +743,9 @@ const char *mr_sched_stop_text(int64_t stop, int zh)
                   : "machine pressure too high or worsened after the operation; refused or stopped";
     case MR_SCHED_STOP_COOLDOWN:
         return zh ? "该应用刚清理过，处于冷却期" : "target is cooling down";
+    case MR_SCHED_STOP_ANON_GUARD:
+        return zh ? "匿名页回收被守卫拒绝（ZRAM 空间、PSI、refault 或 swap I/O）"
+                  : "anonymous reclaim refused by its guard (ZRAM room, PSI, refault or swap I/O)";
     case MR_SCHED_STOP_APP_UNSUPPORTED:
         return zh ? "该应用没有提供可验证的官方协作释放接口（未伪造支持）"
                   : "app exposes no verified official cooperative-release interface";

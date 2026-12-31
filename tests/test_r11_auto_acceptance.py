@@ -323,6 +323,7 @@ class AutoAcceptanceTest(unittest.TestCase):
                os.path.join(NATIVE, "auto_exec.c"),
                os.path.join(NATIVE, "auto_exec_gui.c"),
                os.path.join(NATIVE, "scheduler.c"),
+               os.path.join(NATIVE, "anon_reclaim.c"),
                os.path.join(NATIVE, "app_coop.c"),
                os.path.join(NATIVE, "balance_reclaim.c"),
                os.path.join(NATIVE, "balance_policy.c"),

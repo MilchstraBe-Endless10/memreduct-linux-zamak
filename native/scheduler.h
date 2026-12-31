@@ -41,11 +41,14 @@ enum mr_sched_mech {
     MR_SCHED_APP_COOP = 3,         /* cooperative trim over the app's own
                                       verified opted-in socket (R9 Agent B) */
     MR_SCHED_GLOBAL_PAGECACHE = 4, /* M0 privileged helper, drop_caches=1 */
-    MR_SCHED_GLOBAL_SLAB = 5       /* privileged drop_caches=2 backend: code
+    MR_SCHED_GLOBAL_SLAB = 5,      /* privileged drop_caches=2 backend: code
                                       and tests exist; the policy file and
                                       install wiring stay unshipped until the
                                       Owner separately approves real global
                                       slab reclaim */
+    MR_SCHED_SCOPE_ANON = 6        /* R12: per-scope anonymous reclaim to
+                                      ZRAM/swap via memory.reclaim with
+                                      swappiness > 0; default-off, opt-in */
 };
 
 /* Why the round refused to start or stopped mid-way. */
@@ -58,7 +61,9 @@ enum mr_sched_stop {
                                          (request acceptance, not physical) */
     MR_SCHED_STOP_PRESSURE_WORSE = 5,
     MR_SCHED_STOP_COOLDOWN = 6,
-    MR_SCHED_STOP_APP_UNSUPPORTED = 7 /* no verified opted-in target */
+    MR_SCHED_STOP_APP_UNSUPPORTED = 7, /* no verified opted-in target */
+    MR_SCHED_STOP_ANON_GUARD = 8       /* R12: anon reclaim refused by its
+                                          ZRAM/PSI/refault/swap guard */
 };
 
 /* One candidate scope, read by the scheduler's own slim reader. */
@@ -69,6 +74,7 @@ struct mr_sched_scope {
     int64_t inactive_file;
     int64_t slab_reclaimable;
     int64_t anon_bytes;
+    int64_t inactive_anon;
     uint64_t cooldown_until_ms;
 };
 
@@ -102,6 +108,15 @@ struct mr_sched_config {
     const char *proc_root;       /* default "/proc" */
     const char *sys_root;        /* default "/sys" */
     const char *coop_socket_dir; /* NULL = $XDG_RUNTIME_DIR/memreduct-coop */
+    /* R12: anonymous reclaim to ZRAM/swap. Default-off; only an explicit
+     * caller enables it. The automatic rules whitelist never maps to it. */
+    int32_t anon_enabled;        /* default 0 */
+    int32_t anon_swappiness;     /* 1..200, default 200 */
+    uint32_t anon_min_compression_ratio_centi; /* default 120 = 1.20:1 */
+    uint64_t anon_refault_limit_bytes;         /* default 32 MiB */
+    uint32_t anon_swap_io_limit_pages_per_s;   /* default 20000 */
+    uint64_t anon_min_scope_bytes;             /* default 16 MiB */
+    uint32_t anon_fraction_percent;            /* default 50% of resident anon */
 };
 
 struct mr_sched_result {
@@ -122,6 +137,7 @@ struct mr_sched_result {
      * kernel counters say was admitted; neither is "freed" — the observed
      * machine delta is reported separately and may be dominated by unrelated
      * system activity. */
+    int64_t anon_stop;           /* R12: enum mr_anon_stop of the anon run */
 };
 
 /* Cross-round cooldown state. Each scope touched by a successful round is
@@ -166,6 +182,8 @@ int64_t mr_sched_estimate_scope_file_first(const struct mr_sched_scope *s,
                                            const struct mr_sched_config *cfg);
 int64_t mr_sched_estimate_scope_slab(const struct mr_sched_scope *s,
                                      const struct mr_sched_config *cfg);
+int64_t mr_sched_estimate_scope_anon(const struct mr_sched_scope *s,
+                                     const struct mr_sched_config *cfg);
 int64_t mr_sched_execute_scope_file_first(const struct mr_sched_scope *s,
                                           const struct mr_sched_config *cfg,
                                           int64_t request_bytes,
@@ -174,6 +192,15 @@ int64_t mr_sched_execute_scope_slab(const struct mr_sched_scope *s,
                                     const struct mr_sched_config *cfg,
                                     int64_t request_bytes,
                                     int64_t *out_accepted);
+int64_t mr_sched_execute_scope_anon(const struct mr_sched_scope *s,
+                                    const struct mr_sched_config *cfg,
+                                    int64_t request_bytes,
+                                    int64_t *out_accepted);
+int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
+                                       const struct mr_sched_config *cfg,
+                                       int64_t request_bytes,
+                                       int64_t *out_accepted,
+                                       int64_t *out_anon_stop);
 int64_t mr_sched_execute_app_coop(const struct mr_sched_scope *s,
                                   const struct mr_sched_config *cfg,
                                   uint64_t expected_uid,
