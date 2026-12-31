@@ -1,6 +1,6 @@
 [project]
 name = "memreduct_zamak"
-version = "0.2.0"
+version = "0.4.0"
 description = "Unofficial Linux-native memory cache manager built with Zamak"
 entry = "src/main.zm"
 modules = "src"

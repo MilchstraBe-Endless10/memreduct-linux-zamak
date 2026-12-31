@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2026-12-31 v0.4.0-beta.1 发布与 R19-C 重跑（Issue #79 / Issue #69）
+
+- PR 堆叠 #56–#63 已按顺序合并到 `main`（#56 `df963c9`、#57 `5d81fdd`、#58 `140ef8a`、#59 `3120114`、#60 `9e12a7c`、#61 `8804cce`、#62 `245ef54`、#63 `7cc2f5d`）；PR #85 先合并到 `feat/r18-product-completeness`（`a4f346e`）再随 #63 进入 `main`。合并时各 PR 的 Capy Review 因 credits 不足未完成、无 findings；CI 全绿。
+- 版本决定：`v0.4.0-beta.1`（首个公开发布的 public beta；此前 `v0.3.0-beta.1` 候选暂停未发布）；`zam.toml` manifest 版本同步为 `0.4.0`（zam 要求三段数字），发布说明为 `docs/release-notes/v0.4.0-beta.1.{en,zh-CN}.md`；`docs/R22-RELEASE-READINESS.md` 记录最终发布决定、产物哈希与验证。
+- R19-C 真实主机完整 10-block 重跑（代码提交 `e0d3c37`，经 PR #85 合并；8046 s；fixture 256/16/64 MiB、budget 128 MiB、max_batches 8）verdict `FAIL`、`complete_blocks=5/10`、`net_benefit_claimed=false`：Quick 7/10 有效（T1 校正均值 +48,202,313 B，95% CI -38,586,280 至 +134,990,906 B），Smart 6/10 有效（T1 校正均值 +64,406,187 B，95% CI -568,243 至 +129,380,617 B）；5 次安全停止（block 0 control 宿主 MemAvailable 519,016,448 B 低于 512 MiB 硬下限；block 1 Quick 与 block 5/7/8 Smart scope-local file refault 233.68/449.31/144.13/149.62>64 pages/s）；block 5 Quick 为 CLI `no_target` 零动作。PR #85 的 `target_met` 零动作重试在 Smart block 0 生效（重试接受 134,217,728 B、4 批、`budget_spent`）。原始输出 `~/.capy/work/r19c-real-full-10block-rerun-out`，manifest SHA-256：plan.json `f863100e…`、records.json `c0ae2558…`、analysis.json `33be7cc9…`、samples.csv `108eb814…`。
+- R20 opt-in anon 多批验证保持 3 批 `requested=accepted=33,718,784 B`、`scope_refault_anon_pages=0`；R19-C/R20 均不宣称净收益，未修改宿主 Swap/ZRAM、未执行系统 PAGEOUT/全局 `drop_caches`、未安装或覆盖系统文件。
+
 ## 2026-12-30 R22 收口与真实主机验证补充（Issue #79 / Issue #69）
 
 - R19-A/B/C 历史交接项已修复：零实测减少不再报 OK；`memory.current` 不可读按 `telemetry_missing`；`no_progress` 纳入 early-stop；R19-C 真实主机模式不再因宿主全局 PSI/refault/swap 或 Control 宿主 I/O 超限停止/判 invalid，宿主背景压力只记录并作为 Control 校正后的描述性指标，运行时保留 scope-local refault、workload P95/错误与 MemAvailable 硬下限门。

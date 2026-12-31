@@ -263,11 +263,11 @@ class ProductPolicyContractTest(unittest.TestCase):
                        "check-anon-preflight.sh"):
             self.assertIn(phrase, doc)
         for name, phrases in (
-            ("UNRELEASED.en.md", ("draft only", "opt-in",
-                                  "Real-host controlled validation",
-                                  "does not claim net memory gain")),
-            ("UNRELEASED.zh-CN.md", ("仅为草案", "opt-in", "真实主机受控验证",
-                                     "不宣称净收益")),
+            ("v0.4.0-beta.1.en.md", ("public beta", "opt-in",
+                                     "Real-host validation and claims",
+                                     "does not claim net memory gain")),
+            ("v0.4.0-beta.1.zh-CN.md", ("公开测试版", "opt-in", "真实主机验证与声明边界",
+                                        "不宣称净收益")),
         ):
             text = (ROOT / "docs" / "release-notes" / name).read_text(
                 encoding="utf-8")
