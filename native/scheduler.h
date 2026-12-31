@@ -117,6 +117,11 @@ struct mr_sched_config {
     uint32_t anon_swap_io_limit_pages_per_s;   /* default 20000 */
     uint64_t anon_min_scope_bytes;             /* default 16 MiB */
     uint32_t anon_fraction_percent;            /* default 50% of resident anon */
+    /* R13: preflight swap-backend risk. Defaults are stricter than R12:
+     * disk swap already active above 2000 pages/s refuses before any write. */
+    uint32_t anon_disk_swap_activity_limit_pages_per_s; /* default 2000 */
+    uint32_t anon_preflight_window_ms;                  /* default 200 */
+    uint32_t anon_medium_risk_budget_percent;           /* default 50 */
 };
 
 struct mr_sched_result {
@@ -138,6 +143,26 @@ struct mr_sched_result {
      * machine delta is reported separately and may be dominated by unrelated
      * system activity. */
     int64_t anon_stop;           /* R12: enum mr_anon_stop of the anon run */
+    /* R13: separate observations from the anon run. None of these is a
+     * whole-machine net physical gain; backend is what was actually observed. */
+    int anon_backend;            /* enum mr_anon_backend */
+    int anon_backend_risk;       /* enum mr_anon_backend_risk */
+    int anon_zram_only_claim;    /* 1 only with observed ZRAM + LOW risk */
+    int64_t anon_scope_anon_drop_bytes;
+    int64_t anon_mem_available_delta_bytes;
+    int64_t anon_zram_used_delta_bytes;
+    int64_t anon_disk_swap_used_delta_bytes;
+};
+
+struct mr_sched_anon_report {
+    int64_t anon_stop;
+    int backend_observed;
+    int backend_risk;
+    int zram_only_claim;
+    int64_t scope_anon_drop_bytes;
+    int64_t mem_available_delta_bytes;
+    int64_t zram_used_delta_bytes;
+    int64_t disk_swap_used_delta_bytes;
 };
 
 /* Cross-round cooldown state. Each scope touched by a successful round is
@@ -201,6 +226,11 @@ int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
                                        int64_t request_bytes,
                                        int64_t *out_accepted,
                                        int64_t *out_anon_stop);
+int64_t mr_sched_execute_scope_anon_ex2(const struct mr_sched_scope *s,
+                                        const struct mr_sched_config *cfg,
+                                        int64_t request_bytes,
+                                        int64_t *out_accepted,
+                                        struct mr_sched_anon_report *out_report);
 int64_t mr_sched_execute_app_coop(const struct mr_sched_scope *s,
                                   const struct mr_sched_config *cfg,
                                   uint64_t expected_uid,

@@ -48,6 +48,32 @@ static const char *g_mutate_content = NULL;
 static int g_calls = 0;
 static char g_last[128];
 static char g_first[128];
+static const char *g_preflight = "zram";
+
+static void preflight_hook(struct mr_anon_preflight *pf) {
+    memset(pf, 0, sizeof *pf);
+    pf->window_ms = 1000;
+    pf->zram_healthy = 1;
+    pf->psi_some_avg10_centi = 200;
+    if (!strcmp(g_preflight, "zram")) {
+        pf->zram_orig_delta_bytes = 1 * 1024 * 1024;
+        pf->pswpout_delta_pages = 100;
+    } else if (!strcmp(g_preflight, "disk")) {
+        pf->disk_swap_used_delta_bytes = 1 * 1024 * 1024;
+        pf->pswpout_delta_pages = 100;
+    } else if (!strcmp(g_preflight, "mixed")) {
+        pf->zram_orig_delta_bytes = 1 * 1024 * 1024;
+        pf->disk_swap_used_delta_bytes = 1 * 1024 * 1024;
+        pf->pswpout_delta_pages = 100;
+    } else if (!strcmp(g_preflight, "highrate")) {
+        pf->zram_orig_delta_bytes = 1 * 1024 * 1024;
+        pf->pswpout_delta_pages = 100000;
+    } else if (!strcmp(g_preflight, "zram_unhealthy")) {
+        pf->zram_orig_delta_bytes = 1 * 1024 * 1024;
+        pf->pswpout_delta_pages = 100;
+        pf->zram_healthy = 0;
+    }
+}
 
 static long hook(int fd, const char *text, unsigned long len) {
     (void)fd;
@@ -68,15 +94,26 @@ static void print_anon(const struct mr_anon_result *r) {
     printf("{\"status\":%lld,\"stop\":%lld,\"stop_name\":\"%s\",\"status_name\":\"%s\","
            "\"requested\":%llu,\"accepted\":%llu,\"attempted\":%u,\"acc_batches\":%u,"
            "\"rej_batches\":%u,\"error_code\":%d,"
-           "\"anon_before\":%lld,\"anon_after\":%lld,\"file_before\":%lld,\"file_after\":%lld,"
+           "\"anon_before\":%lld,\"anon_after\":%lld,\"anon_drop\":%lld,"
+           "\"file_before\":%lld,\"file_after\":%lld,\"file_drop\":%lld,"
            "\"inactive_anon_before\":%lld,\"inactive_anon_after\":%lld,"
            "\"zram_orig_before\":%lld,\"zram_orig_after\":%lld,"
            "\"zram_compr_before\":%lld,\"zram_compr_after\":%lld,"
            "\"zram_used_before\":%lld,\"zram_used_after\":%lld,"
-           "\"mem_before\":%lld,\"mem_after\":%lld,"
+           "\"zram_orig_delta\":%lld,\"zram_compr_delta\":%lld,\"zram_used_delta\":%lld,"
+           "\"zram_swap_used_before\":%lld,\"zram_swap_used_after\":%lld,"
+           "\"zram_swap_used_delta\":%lld,"
+           "\"disk_swap_used_before\":%lld,\"disk_swap_used_after\":%lld,"
+           "\"disk_swap_used_delta\":%lld,"
+           "\"mem_before\":%lld,\"mem_after\":%lld,\"mem_delta\":%lld,"
            "\"psi_before\":%lld,\"psi_after\":%lld,\"psi_peak\":%lld,"
            "\"refault_delta\":%lld,\"swap_in\":%lld,\"swap_out\":%lld,\"swap_rate\":%lld,"
-           "\"net_est\":%lld,\"writes\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
+           "\"scope_local_net\":%lld,"
+           "\"preflight_pswpout\":%lld,\"preflight_disk_delta\":%lld,"
+           "\"preflight_zram_delta\":%lld,\"preflight_window_ms\":%lld,"
+           "\"backend\":%d,\"backend_name\":\"%s\",\"risk\":%d,\"risk_name\":\"%s\","
+           "\"zram_receiving\":%d,\"disk_swap_receiving\":%d,\"zram_only_claim\":%d,"
+           "\"writes\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
            (long long)r->status, (long long)r->stop,
            mr_anon_stop_name(r->stop), mr_anon_status_name(r->status),
            (unsigned long long)r->requested_bytes,
@@ -84,19 +121,40 @@ static void print_anon(const struct mr_anon_result *r) {
            (unsigned)r->batches_attempted, (unsigned)r->batches_accepted,
            (unsigned)r->batches_rejected, (int)r->error_code,
            (long long)r->scope_anon_before, (long long)r->scope_anon_after,
+           (long long)r->scope_anon_drop_bytes,
            (long long)r->scope_file_before, (long long)r->scope_file_after,
+           (long long)r->scope_file_drop_bytes,
            (long long)r->scope_inactive_anon_before,
            (long long)r->scope_inactive_anon_after,
            (long long)r->zram_orig_before, (long long)r->zram_orig_after,
            (long long)r->zram_compr_before, (long long)r->zram_compr_after,
            (long long)r->zram_used_before, (long long)r->zram_used_after,
-           (long long)r->mem_available_before, (long long)r->mem_available_after,
+           (long long)r->zram_orig_delta_bytes,
+           (long long)r->zram_compr_delta_bytes,
+           (long long)r->zram_used_delta_bytes,
+           (long long)r->zram_swap_used_before,
+           (long long)r->zram_swap_used_after,
+           (long long)r->zram_swap_used_delta_bytes,
+           (long long)r->disk_swap_used_before,
+           (long long)r->disk_swap_used_after,
+           (long long)r->disk_swap_used_delta_bytes,
+           (long long)r->mem_available_before,
+           (long long)r->mem_available_after,
+           (long long)r->mem_available_delta_bytes,
            (long long)r->psi_before_centi, (long long)r->psi_after_centi,
            (long long)r->psi_peak_centi,
            (long long)r->refault_anon_delta_bytes,
            (long long)r->swap_in_pages, (long long)r->swap_out_pages,
            (long long)r->swap_out_pages_per_s,
-           (long long)r->net_physical_estimate_bytes,
+           (long long)r->scope_local_net_observation_bytes,
+           (long long)r->preflight_pswpout_pages_per_s,
+           (long long)r->preflight_disk_swap_delta_bytes,
+           (long long)r->preflight_zram_delta_bytes,
+           (long long)r->preflight_window_ms,
+           (int)r->backend_observed, mr_anon_backend_name(r->backend_observed),
+           (int)r->backend_risk, mr_anon_risk_name(r->backend_risk),
+           (int)r->zram_receiving, (int)r->disk_swap_receiving,
+           (int)r->zram_only_claim,
            g_calls, g_first, g_last);
 }
 
@@ -157,7 +215,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[1], "run")) {
-        if (argc < 21) return 2;
+        if (argc < 24) return 2;
         struct mr_anon_config c;
         mr_anon_config_default(&c);
         c.budget_bytes = strtoull(argv[3], NULL, 10);
@@ -181,7 +239,10 @@ int main(int argc, char **argv) {
             g_mutate_path = argv[20];
             g_mutate_content = argc > 21 ? argv[21] : "";
         }
+        c.swaps_path = argv[22];
+        g_preflight = argv[23];
         mr_anon_set_write_hook(hook);
+        mr_anon_set_preflight_hook(preflight_hook);
         int fd = open(argv[2], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd < 0) { perror("open scope"); return 1; }
         struct mr_anon_result r;
@@ -213,6 +274,8 @@ int main(int argc, char **argv) {
         ev.now_ms = strtoull(argv[5], NULL, 10);
         ev.mem_available = strtoull(argv[6], NULL, 10);
         ev.psi_some_centi = (uint32_t)strtoul(argv[7], NULL, 10);
+        g_preflight = "zram";
+        mr_anon_set_preflight_hook(preflight_hook);
         struct mr_sched_state state;
         mr_sched_state_init(&state);
         struct mr_sched_result r;
@@ -260,10 +323,12 @@ class AnonReclaimTest(unittest.TestCase):
         self.scope = os.path.join(self.tmp, "scope")
         os.mkdir(self.scope)
         self.zram = os.path.join(self.tmp, "mm_stat")
+        self.zram_io = os.path.join(self.tmp, "io_stat")
         self.disksize = os.path.join(self.tmp, "disksize")
         self.meminfo = os.path.join(self.tmp, "meminfo")
         self.psi = os.path.join(self.tmp, "psi")
         self.vmstat = os.path.join(self.tmp, "vmstat")
+        self.swaps = os.path.join(self.tmp, "swaps")
         self.write_fixture()
 
     def tearDown(self):
@@ -286,6 +351,8 @@ class AnonReclaimTest(unittest.TestCase):
         with open(self.zram, "w") as f:
             f.write("%d %d %d %d %d 0 0 0 0\n" % (
                 zram_orig, zram_compr, zram_used, zram_limit, zram_max_used))
+        with open(self.zram_io, "w") as f:
+            f.write("0 0 0 12345\n")
         with open(self.disksize, "w") as f:
             f.write("%d\n" % disksize)
         with open(self.meminfo, "w") as f:
@@ -296,6 +363,10 @@ class AnonReclaimTest(unittest.TestCase):
                     "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n" % psi)
         with open(self.vmstat, "w") as f:
             f.write("pswpin %d\npswpout %d\n" % (pswpin, pswpout))
+        with open(self.swaps, "w") as f:
+            f.write("Filename\tType\tSize\tUsed\tPriority\n"
+                    "/dev/zram0\tpartition\t16189436\t1066920\t100\n"
+                    "/swap/swapfile2\tfile\t33554428\t25797428\t0\n")
 
     def run_bin(self, *args):
         r = subprocess.run([self.bin, *map(str, args)],
@@ -309,12 +380,13 @@ class AnonReclaimTest(unittest.TestCase):
                  swappiness=200, psi_stop=1200, psi_rise=800, min_ratio=120,
                  refault_limit=32 * MIB, swap_limit=0,
                  min_scope=16 * MIB, pause=0, behaviour="accept",
-                 mutate_path="-", mutate_content=""):
+                 mutate_path="-", mutate_content="", preflight="zram"):
         out = self.run_bin(
             "run", self.scope, budget, batch, max_batches, swappiness,
             psi_stop, psi_rise, min_ratio, refault_limit, swap_limit,
             min_scope, pause, self.zram, self.disksize, self.meminfo,
-            self.psi, self.vmstat, behaviour, mutate_path, mutate_content)
+            self.psi, self.vmstat, behaviour, mutate_path, mutate_content,
+            self.swaps, preflight)
         return json.loads(out)
 
     # -- defaults ---------------------------------------------------------
@@ -500,6 +572,8 @@ class AnonReclaimTest(unittest.TestCase):
         with open(os.path.join(sys_root, "block/zram0/mm_stat"), "w") as f:
             f.write("%d %d %d 0 %d 0 0 0 0\n" % (
                 1 * GIB, 256 * MIB, 256 * MIB, 4 * GIB))
+        with open(os.path.join(sys_root, "block/zram0/io_stat"), "w") as f:
+            f.write("0 0 0 12345\n")
         with open(os.path.join(sys_root, "block/zram0/disksize"), "w") as f:
             f.write("%d\n" % (16 * GIB))
         with open(os.path.join(proc_root, "meminfo"), "w") as f:
@@ -509,6 +583,10 @@ class AnonReclaimTest(unittest.TestCase):
             f.write("some avg10=%.2f avg60=1.00 avg300=0.50 total=0\n" % psi)
         with open(os.path.join(proc_root, "vmstat"), "w") as f:
             f.write("pswpin 1000\npswpout 2000\n")
+        with open(os.path.join(proc_root, "swaps"), "w") as f:
+            f.write("Filename\tType\tSize\tUsed\tPriority\n"
+                    "/dev/zram0\tpartition\t16189436\t1066920\t100\n"
+                    "/swap/swapfile2\tfile\t33554428\t25797428\t0\n")
         return sys_root, proc_root, scope
 
     def sched_round(self, sys_root, proc_root, anon_enabled=1,

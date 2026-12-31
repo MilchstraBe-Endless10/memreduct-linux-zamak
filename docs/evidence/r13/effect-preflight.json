@@ -1,0 +1,44 @@
+{
+ "generated_utc": "2026-12-27T13:02:50Z",
+ "kernel_release": "7.2.15-1-omarchy",
+ "read_only": true,
+ "window_ms": 200,
+ "ok": false,
+ "comparability": {
+  "comparable": true,
+  "checks": {
+   "mem_available_ok": true,
+   "psi_ok": true,
+   "pswpout_rate_ok": true,
+   "zram_healthy_ok": true,
+   "disk_swap_rate_ok": true
+  },
+  "reasons": [],
+  "window_ms": 200.87289810180664,
+  "pswpout_pages_per_s": 0.0,
+  "disk_swap_bytes_per_s": -81564.01463225886,
+  "zram_ratio": 3.4581175277406073
+ },
+ "cold": {
+  "confidence": "none",
+  "reason": "high_refault",
+  "inactive_fraction_percent": 63,
+  "refault_pages_per_s": 1598.0254331637632,
+  "activate_pages_per_s": 0.0,
+  "observed_inactive_anon_bytes": 2384605184,
+  "estimated_cold_bytes": 0,
+  "candidate_allowed": false
+ },
+ "zram": {
+  "readable": true,
+  "ratio_orig_to_compr": 3.4581175277406073,
+  "logical_free_bytes": 15515488256,
+  "physical_used_bytes": 313974784,
+  "failed_reads": 0,
+  "failed_writes": 0
+ },
+ "recommendation": "do_not_run_anon_arm",
+ "reasons": [
+  "cold_evidence_none"
+ ]
+}

@@ -76,6 +76,9 @@ void mr_sched_config_default(struct mr_sched_config *cfg)
     cfg->anon_swap_io_limit_pages_per_s = 20000;
     cfg->anon_min_scope_bytes = 16ull * 1024 * 1024;
     cfg->anon_fraction_percent = 50;
+    cfg->anon_disk_swap_activity_limit_pages_per_s = 2000;
+    cfg->anon_preflight_window_ms = 200;
+    cfg->anon_medium_risk_budget_percent = 50;
 }
 
 static uint64_t pct(uint64_t v, uint32_t percent)
@@ -272,17 +275,18 @@ int64_t mr_sched_execute_scope_slab(const struct mr_sched_scope *s,
                          (uint64_t)geteuid());
 }
 
-/* R12: anonymous reclaim to ZRAM/swap. Separate channel and separate guards
- * from the file-first engine; only runs when cfg->anon_enabled is set. */
-int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
-                                       const struct mr_sched_config *cfg,
-                                       int64_t request_bytes,
-                                       int64_t *out_accepted,
-                                       int64_t *out_anon_stop)
+/* R12/R13: anonymous reclaim. Separate channel and separate guards from the
+ * file-first engine; only runs when cfg->anon_enabled is set. R13 adds the
+ * preflight swap-backend risk check and separates the observed deltas. */
+int64_t mr_sched_execute_scope_anon_ex2(const struct mr_sched_scope *s,
+                                        const struct mr_sched_config *cfg,
+                                        int64_t request_bytes,
+                                        int64_t *out_accepted,
+                                        struct mr_sched_anon_report *out_report)
 {
     if (out_accepted) *out_accepted = 0;
-    if (out_anon_stop) *out_anon_stop = 0;
-    if (!s || !s->name[0] || !mr_coop_scope_name_valid(s->name) ||
+    if (out_report) memset(out_report, 0, sizeof *out_report);
+    if (!s || !s->name[0] || !mr_anon_scope_name_valid(s->name) ||
         request_bytes <= 0 || !cfg || !cfg->anon_enabled)
         return -1;
     const char *sys_root = (cfg->sys_root && cfg->sys_root[0]) ? cfg->sys_root
@@ -296,16 +300,18 @@ int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
                          sys_root, (unsigned long long)geteuid(),
                          (unsigned long long)geteuid(), s->name);
     if (wrote < 0 || (size_t)wrote >= sizeof(path)) return -1;
-    int dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (!mr_anon_scope_path_valid(path, (unsigned long)geteuid())) return -1;
+    int dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (dirfd < 0) return -1;
     char zram_path[PATH_MAX], disksize_path[PATH_MAX], meminfo_path[PATH_MAX];
-    char psi_path[PATH_MAX], vmstat_path[PATH_MAX];
+    char psi_path[PATH_MAX], vmstat_path[PATH_MAX], swaps_path[PATH_MAX];
     snprintf(zram_path, sizeof(zram_path), "%s/block/zram0/mm_stat", sys_root);
     snprintf(disksize_path, sizeof(disksize_path), "%s/block/zram0/disksize",
              sys_root);
     snprintf(meminfo_path, sizeof(meminfo_path), "%s/meminfo", proc_root);
     snprintf(psi_path, sizeof(psi_path), "%s/pressure/memory", proc_root);
     snprintf(vmstat_path, sizeof(vmstat_path), "%s/vmstat", proc_root);
+    snprintf(swaps_path, sizeof(swaps_path), "%s/swaps", proc_root);
     struct mr_anon_config ac;
     mr_anon_config_default(&ac);
     ac.budget_bytes = (uint64_t)request_bytes;
@@ -317,18 +323,46 @@ int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
     ac.swap_io_limit_pages_per_s = cfg->anon_swap_io_limit_pages_per_s;
     ac.min_scope_anon_bytes = cfg->anon_min_scope_bytes;
     ac.anon_fraction_percent = cfg->anon_fraction_percent;
+    ac.disk_swap_activity_limit_pages_per_s =
+        cfg->anon_disk_swap_activity_limit_pages_per_s;
+    ac.preflight_window_ms = cfg->anon_preflight_window_ms;
+    ac.medium_risk_budget_percent = cfg->anon_medium_risk_budget_percent;
     ac.zram_mm_stat_path = zram_path;
     ac.zram_disksize_path = disksize_path;
     ac.meminfo_path = meminfo_path;
     ac.psi_path = psi_path;
     ac.vmstat_path = vmstat_path;
+    ac.swaps_path = swaps_path;
     struct mr_anon_result ar;
     int rc = mr_anon_reclaim_run(dirfd, &ac, &ar);
     close(dirfd);
     if (out_accepted) *out_accepted = (int64_t)ar.accepted_bytes;
-    if (out_anon_stop) *out_anon_stop = ar.stop;
+    if (out_report) {
+        out_report->anon_stop = ar.stop;
+        out_report->backend_observed = ar.backend_observed;
+        out_report->backend_risk = ar.backend_risk;
+        out_report->zram_only_claim = ar.zram_only_claim;
+        out_report->scope_anon_drop_bytes = ar.scope_anon_drop_bytes;
+        out_report->mem_available_delta_bytes = ar.mem_available_delta_bytes;
+        out_report->zram_used_delta_bytes = ar.zram_used_delta_bytes;
+        out_report->disk_swap_used_delta_bytes =
+            ar.disk_swap_used_delta_bytes;
+    }
     if (rc != 0 || ar.accepted_bytes == 0) return -1;
     return (int64_t)ar.accepted_bytes;
+}
+
+int64_t mr_sched_execute_scope_anon_ex(const struct mr_sched_scope *s,
+                                       const struct mr_sched_config *cfg,
+                                       int64_t request_bytes,
+                                       int64_t *out_accepted,
+                                       int64_t *out_anon_stop)
+{
+    struct mr_sched_anon_report report;
+    int64_t r = mr_sched_execute_scope_anon_ex2(s, cfg, request_bytes,
+                                                out_accepted, &report);
+    if (out_anon_stop) *out_anon_stop = report.anon_stop;
+    return r;
 }
 
 int64_t mr_sched_execute_scope_anon(const struct mr_sched_scope *s,
@@ -670,10 +704,19 @@ void mr_sched_round_with_state(const struct mr_sched_config *cfg,
         r = mr_sched_execute_scope_file_first(&scopes[best_idx], cfg,
                                               requested, &accepted);
     else if (best_mech == MR_SCHED_SCOPE_ANON) {
-        int64_t anon_stop = 0;
-        r = mr_sched_execute_scope_anon_ex(&scopes[best_idx], cfg, requested,
-                                           &accepted, &anon_stop);
-        out->anon_stop = anon_stop;
+        struct mr_sched_anon_report report;
+        r = mr_sched_execute_scope_anon_ex2(&scopes[best_idx], cfg, requested,
+                                            &accepted, &report);
+        out->anon_stop = report.anon_stop;
+        out->anon_backend = report.backend_observed;
+        out->anon_backend_risk = report.backend_risk;
+        out->anon_zram_only_claim = report.zram_only_claim;
+        out->anon_scope_anon_drop_bytes = report.scope_anon_drop_bytes;
+        out->anon_mem_available_delta_bytes =
+            report.mem_available_delta_bytes;
+        out->anon_zram_used_delta_bytes = report.zram_used_delta_bytes;
+        out->anon_disk_swap_used_delta_bytes =
+            report.disk_swap_used_delta_bytes;
     } else
         r = mr_sched_execute_scope_slab(&scopes[best_idx], cfg,
                                         requested, &accepted);
