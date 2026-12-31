@@ -1,0 +1,72 @@
+{
+ "blocked": true,
+ "caveats": [
+  "namespaces_share_host_kernel_and_swap"
+ ],
+ "environment": {
+  "binaries": {
+   "bwrap": true,
+   "cloud-hypervisor": false,
+   "docker": true,
+   "firecracker": false,
+   "incus": false,
+   "limactl": false,
+   "lxc-start": false,
+   "multipass": false,
+   "podman": false,
+   "qemu-img": false,
+   "qemu-system-x86_64": false,
+   "systemd-nspawn": true,
+   "unshare": true,
+   "vagrant": false,
+   "virsh": false,
+   "virt-install": false
+  },
+  "docker_socket_present": true,
+  "existing_vm_image_count": 0,
+  "kvm_device": true,
+  "namespaces_share_host_kernel": true
+ },
+ "generated_utc": "2026-12-27T19:35:11Z",
+ "host": {
+  "cpu_count": 12,
+  "disk_free_bytes": 144193830912,
+  "kernel_release": "7.2.15-1-omarchy",
+  "mem_available_bytes": 2277163008,
+  "mem_total_bytes": 16578486272,
+  "psi": {
+   "full_avg10": 1.85,
+   "full_avg300": 3.28,
+   "full_avg60": 4.95,
+   "full_total": 138747514088.0,
+   "some_avg10": 4.02,
+   "some_avg300": 4.37,
+   "some_avg60": 7.49,
+   "some_total": 171323889030.0
+  }
+ },
+ "note": "No VM was started and no host setting was changed. systemd-nspawn/unshare/bwrap share the host kernel and swap and are not sufficient for swap-backend experiments.",
+ "r16": {
+  "blocked_reasons": [
+   "no_qemu_kvm",
+   "no_libvirt",
+   "no_accessible_container_runtime",
+   "no_other_vm_runtime",
+   "no_existing_vm_image",
+   "host_mem_available_below_8gib"
+  ],
+  "environment_ready": false,
+  "no_host_changes": true,
+  "note": "R16 does not start a VM or download an image; an approved isolated environment is still required for formal runs",
+  "read_only": true
+ },
+ "read_only": true,
+ "reasons": [
+  "no_qemu_kvm",
+  "no_libvirt",
+  "no_accessible_container_runtime",
+  "no_other_vm_runtime",
+  "no_existing_vm_image",
+  "host_mem_available_below_8gib"
+ ]
+}

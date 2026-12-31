@@ -476,16 +476,24 @@ int mr_cap_budget_query(const struct mr_cap_ledger *led,
     out->anon_cold_bytes = mul_frac(led->inactive_anon,
                                     cfg->anon_cold_fraction_centi);
 
-    /* zram slot occupancy and remaining squash room. */
-    uint64_t zram_size = 0, zram_used = 0;
+    /* zram slot occupancy and remaining squash room.  Multiple zram devices
+     * (for example zram0 + zram1) must not overwrite each other: report the
+     * highest slot occupancy across all zram swap rows so a full secondary
+     * device gates the anonymous budget.  zram_room_bytes stays the zram0
+     * physical room from mm_stat; it is NOT a sum of logical free space from
+     * different zram devices. */
+    uint32_t zram_slots_max_centi = 0u;
     for (uint32_t i = 0; i < led->swap_devices; i++) {
-        if (led->swap[i].is_zram) {
-            zram_size = kib_to_bytes(led->swap[i].size);
-            zram_used = kib_to_bytes(led->swap[i].used);
-        }
+        if (!led->swap[i].is_zram || led->swap[i].size == 0u) continue;
+        uint64_t used = led->swap[i].used;
+        uint64_t full = (used > UINT64_MAX / 10000u)
+                            ? 10000u
+                            : (used * 10000u) / led->swap[i].size;
+        if (full > 10000u) full = 10000u;
+        if ((uint32_t)full > zram_slots_max_centi)
+            zram_slots_max_centi = (uint32_t)full;
     }
-    out->zram_slots_used_centi =
-        (zram_size != 0u) ? (uint32_t)((zram_used * 10000u) / zram_size) : 0u;
+    out->zram_slots_used_centi = zram_slots_max_centi;
     out->zram_room_bytes = sat_sub(led->zram_disksize, led->zram_mem_used);
 
     /* R8 (B4): zram pool high-water occupancy and disk-swap headroom. Both
