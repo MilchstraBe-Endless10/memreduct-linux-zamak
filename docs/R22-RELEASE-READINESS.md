@@ -1,7 +1,7 @@
-# R22 — v0.4.0-beta.1 发布准备与发布记录
+# R22 — v0.4.0-beta.2 发布准备与发布记录
 
-状态：**已决定版本号 `v0.4.0-beta.1`；PR 堆叠 #56–#63 与 #85 已合并到 `main`；发布产物与 tag/Release 见下方记录。**
-日期：2026-12-31；Issue #79；基线：`main` @ `7cc2f5d42f3f20760660ab48b6f024585c926be5`（PR #63 合并提交，含 PR #56–#62、#82–#85）。
+状态：**v0.4.0-beta.1 已发布；v0.4.0-beta.2 发布准备进行中（PR #87 已合并到 `main`，产物与说明见第 8 节）。**
+日期：2027-01-01；Issue #79；基线：`main` @ `669c4e9b26776c6aa55287bd3e70eb6b20bb83fe`（PR #87 合并提交；v0.4.0-beta.1 基线为 `7cc2f5d`）。
 
 ## 1. 发布决定
 
@@ -75,3 +75,11 @@ R11 之后的 Draft 堆叠链按顺序转 Ready、改 base 为 `main` 并用 mer
 - v0.4.0-beta.1 发布后，R19-C workload 增加 `--mlock-hot`（锁定合成热点 fixture）并使用 `--age 0` 保留冷 fixture；安全门未放宽。
 - 完整 10-block（commit `fce76e596de97dff2f11293e7381ad735970f603`，9064 s）verdict `INCONCLUSIVE`、`complete_blocks=10/10`、无安全违规、无 invalid block；Quick T1 校正均值 +40,939,929.6 B（95% CI -34,069,196.56 至 +115,949,055.76），Smart +62,330,470.4 B（95% CI -66,722,812.11 至 +191,383,752.91），两者 CI 均跨 0；不宣称净收益。
 - 原始输出：`~/.capy/work/r19c-mlock-full-out`（manifest：plan.json `11e33421…`、records.json `22de90b6…`、analysis.json `a79800e7…`、samples.csv `49a7aac2…`）。该修订仅影响实验 harness/文档，不改变 v0.4.0-beta.1 已发布的生产二进制与 tarball。
+
+## 8. v0.4.0-beta.2 发布记录
+
+- 版本：`v0.4.0-beta.2`（第二个公开测试版）；`zam.toml` manifest 保持 `0.4.0`；发布说明 `docs/release-notes/v0.4.0-beta.2.{en,zh-CN}.md`。
+- PR：`release/v0.4.0-beta.2` → `main`（发布准备 PR，合并后记录）；`main` 基线 `669c4e9`。
+- 产物：与 v0.4.0-beta.1 逐字节相同——GUI `1edea555ea881c5ecc0bd02faaed42d93143fa0f7a551c39853a8fc090d71b99`（2,940,304 B）、helper `00d0debcdd8204eeeedabdbbca2a7d0236da3acdf7e8d182c130bc2574f34e68`、policy `1f4eced31a2c8da2fb9f67f7af3c5c8e518d95f8138ad7441f43396a5394b029`；原生源码与 manifest 未变；安装器预检与 manifest 在 beta.2 树上复验通过。
+- Tarball：`artifacts/release-prep/release/memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz`；SHA-256：`82a8775a7db73c5ffc5f826c7117d0b716ad44102e296551beb850d197886d49`；`packaging/PKGBUILD.release` 绑定该 SHA-256。
+- R19-C 结果见第 7 节（完整 10/10、无安全违规、verdict INCONCLUSIVE、不宣称净收益）。

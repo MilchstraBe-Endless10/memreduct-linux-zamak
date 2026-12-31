@@ -1,6 +1,6 @@
 # RELEASE-READY — R11 发布准备基线（历史）
 
-> 注：本文档记录 2026-12-27 的 R11 发布准备基线（`v0.3.0-beta.1` 候选，后暂停未发布），不代表当前发布状态。当前 `v0.4.0-beta.1` 发布记录、产物哈希与验收结果见 `docs/R22-RELEASE-READINESS.md` 与 `docs/release-notes/v0.4.0-beta.1.{en,zh-CN}.md`。
+> 注：本文档记录 2026-12-27 的 R11 发布准备基线（`v0.3.0-beta.1` 候选，后暂停未发布），不代表当前发布状态。当前 `v0.4.0-beta.2` 发布记录、产物哈希与验收结果见 `docs/R22-RELEASE-READINESS.md` 与 `docs/release-notes/v0.4.0-beta.2.{en,zh-CN}.md`。
 
 - 日期：2026-12-27
 - 状态：**准备完成，等待 Owner 批准**（未转 Ready、未合并、未 tag、未发布 Release、未关闭旧 PR）

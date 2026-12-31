@@ -1,6 +1,6 @@
-# Mem Reduct Zamak v0.4.0-beta.1 — Install, Upgrade, Rollback and Uninstall
+# Mem Reduct Zamak v0.4.0-beta.2 — Install, Upgrade, Rollback and Uninstall
 
-This bundle contains the accepted `production-release` artifacts. Nothing is compiled here. The installer scripts live in the repository at the matching tag `v0.4.0-beta.1`.
+This bundle contains the accepted `production-release` artifacts. Nothing is compiled here. The installer scripts live in the repository at the matching tag `v0.4.0-beta.2`.
 
 ## Bundle contents
 
@@ -26,9 +26,9 @@ Also in the bundle: `production-release-sha256.txt` (accepted SHA-256 of the GUI
 ## 1. Verify the download
 
 ```bash
-sha256sum -c memreduct-zamak-0.4.0-beta.1-x86_64.tar.gz.sha256
-tar -xzf memreduct-zamak-0.4.0-beta.1-x86_64.tar.gz
-cd memreduct-zamak-0.4.0-beta.1-x86_64
+sha256sum -c memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz.sha256
+tar -xzf memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz
+cd memreduct-zamak-0.4.0-beta.2-x86_64
 sha256sum -c SHA256SUMS
 sha256sum -c production-release-sha256.txt
 ```
@@ -38,7 +38,7 @@ The tarball SHA-256 is published next to the tarball as `.sha256` and on the Git
 ## 2. Get the installer scripts
 
 ```bash
-git clone --branch v0.4.0-beta.1 --depth 1 \
+git clone --branch v0.4.0-beta.2 --depth 1 \
   https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak.git
 cd memreduct-linux-zamak
 ```
@@ -47,7 +47,7 @@ cd memreduct-linux-zamak
 
 ```bash
 bash scripts/install-arch.sh --check-production-release \
-  /path/to/memreduct-zamak-0.4.0-beta.1-x86_64/memreduct-zamak-production-release
+  /path/to/memreduct-zamak-0.4.0-beta.2-x86_64/memreduct-zamak-production-release
 ```
 
 Expected summary line:
@@ -62,7 +62,7 @@ The preflight proves the profile from the ELF itself (gate bodies by disassembly
 
 ```bash
 sudo bash scripts/install-arch.sh --production-release \
-  /path/to/memreduct-zamak-0.4.0-beta.1-x86_64/memreduct-zamak-production-release
+  /path/to/memreduct-zamak-0.4.0-beta.2-x86_64/memreduct-zamak-production-release
 ```
 
 - Installs exactly the six files listed above. The experimental cross-process and workingset helpers and policies are not installed.
@@ -93,7 +93,7 @@ Removes the six installed files (and the experimental helper/policy paths if pre
 ```bash
 cd packaging
 makepkg -p PKGBUILD.release
-sudo pacman -U memreduct-zamak-0.4.0beta1-1-x86_64.pkg.tar.zst
+sudo pacman -U memreduct-zamak-0.4.0beta2-1-x86_64.pkg.tar.zst
 ```
 
 `PKGBUILD.release` downloads the release tarball, verifies its pinned SHA-256 and installs the same six files; it compiles nothing. `packaging/PKGBUILD` is the separate DRAFT source-build recipe and is not used for this release.
@@ -118,14 +118,14 @@ sudo pacman -U memreduct-zamak-0.4.0beta1-1-x86_64.pkg.tar.zst
 
 # 中文说明
 
-本发布包包含已验收的 `production-release` 产物，不在此处编译。安装脚本位于仓库的 `v0.4.0-beta.1` tag。
+本发布包包含已验收的 `production-release` 产物，不在此处编译。安装脚本位于仓库的 `v0.4.0-beta.2` tag。
 
 ## 1. 校验下载
 
 ```bash
-sha256sum -c memreduct-zamak-0.4.0-beta.1-x86_64.tar.gz.sha256
-tar -xzf memreduct-zamak-0.4.0-beta.1-x86_64.tar.gz
-cd memreduct-zamak-0.4.0-beta.1-x86_64
+sha256sum -c memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz.sha256
+tar -xzf memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz
+cd memreduct-zamak-0.4.0-beta.2-x86_64
 sha256sum -c SHA256SUMS
 sha256sum -c production-release-sha256.txt
 ```
@@ -133,18 +133,18 @@ sha256sum -c production-release-sha256.txt
 ## 2. 获取安装脚本并预检查（不需要 root，不写系统路径）
 
 ```bash
-git clone --branch v0.4.0-beta.1 --depth 1 \
+git clone --branch v0.4.0-beta.2 --depth 1 \
   https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak.git
 cd memreduct-linux-zamak
 bash scripts/install-arch.sh --check-production-release \
-  /path/to/memreduct-zamak-0.4.0-beta.1-x86_64/memreduct-zamak-production-release
+  /path/to/memreduct-zamak-0.4.0-beta.2-x86_64/memreduct-zamak-production-release
 ```
 
 ## 3. 安装或升级
 
 ```bash
 sudo bash scripts/install-arch.sh --production-release \
-  /path/to/memreduct-zamak-0.4.0-beta.1-x86_64/memreduct-zamak-production-release
+  /path/to/memreduct-zamak-0.4.0-beta.2-x86_64/memreduct-zamak-production-release
 ```
 
 - 只安装 6 个目标：`/usr/bin/memreduct-zamak`、`/usr/libexec/memreduct-zamak-helper`、`/usr/share/applications/memreduct-zamak.desktop`、`/usr/share/licenses/memreduct-zamak/LICENSE`、`/usr/share/doc/memreduct-zamak/THIRD-PARTY-NOTICES.md`、`/usr/share/polkit-1/actions/io.github.milchstrasse_endless10.memreduct.zamak.policy`；不安装实验性的 crossproc / workingset 组件。
@@ -175,7 +175,7 @@ sudo bash scripts/uninstall-arch.sh
 ```bash
 cd packaging
 makepkg -p PKGBUILD.release
-sudo pacman -U memreduct-zamak-0.4.0beta1-1-x86_64.pkg.tar.zst
+sudo pacman -U memreduct-zamak-0.4.0beta2-1-x86_64.pkg.tar.zst
 ```
 
 `PKGBUILD.release` 下载发布 tarball、校验固定的 SHA-256 并安装同样的 6 个文件，不编译任何东西。`packaging/PKGBUILD` 是独立的 DRAFT 源码构建配方，不用于本次发布。
