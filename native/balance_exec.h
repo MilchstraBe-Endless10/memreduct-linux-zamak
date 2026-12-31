@@ -229,6 +229,16 @@ int64_t mr_bal_exec_list_scopes(const char *scope_root, uint32_t expected_uid,
 /* Name of the i-th listed scope, or "" when out of range. */
 const char *mr_bal_exec_scope_name(int64_t index);
 
+/* R17: recursive leaf-scope discovery for the product clean path.  Returns
+ * relative paths under the user's app.slice (for example
+ * "app-graphical.slice/app-Hyprland-gtk-launch-....scope").  The caller's own
+ * cgroup and harness/fixture scopes are excluded. */
+int64_t mr_bal_exec_list_scopes_tree(const char *scope_root,
+                                     uint32_t expected_uid,
+                                     char *names, uint32_t cap);
+const char *mr_bal_exec_tree_scope_name(int64_t index);
+int mr_bal_exec_open_scope_rel(const char *scope_root, const char *rel);
+
 /* A short, human-readable app name derived from an `app-*.scope` name:
  * `app-com.google.Chrome-2701326.scope` becomes `com.google.Chrome`. Returns a
  * static buffer; do not free. */

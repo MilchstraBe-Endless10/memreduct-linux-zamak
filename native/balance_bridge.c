@@ -28,6 +28,7 @@
 #include "balance_plan.h"
 #include "balance_reclaim.h"
 #include "balance_snapshot.h"
+#include "product_clean.h"
 
 struct plan_state {
     int valid;
@@ -65,6 +66,22 @@ struct result_state {
 
 static struct plan_state plan;
 static struct result_state result;
+
+/* R17 product mode.  Kept separate from the legacy policy state so the
+ * default (0) path is byte-for-byte the old behaviour. */
+#define MR_BRIDGE_PRODUCT_MAX_SCOPES 128
+static int product_mode;
+static char product_scope_names[MR_BRIDGE_PRODUCT_MAX_SCOPES][256];
+static int product_scope_count;
+static struct mr_pc_action product_action;
+static int product_action_ready;
+static int product_round_open;
+static int product_result_valid;
+static int product_cancel_requested;
+static struct mr_pc_result product_result;
+
+static void product_publish_result(const struct mr_pc_result *r);
+static int bridge_snapshot_enrolled_names(char names[][256], int max);
 
 int64_t mr_bal_bridge_entry(int64_t built_in, int64_t gate_enabled,
                             int64_t helper_ready, int64_t busy,
@@ -326,11 +343,76 @@ const char *mr_bal_bridge_scope_root(void)
 
 static int scanned_count;
 
+static const char *bridge_scope_name_at(int64_t index)
+{
+    if (product_mode != 0) {
+        if (index < 0 || index >= product_scope_count) return "";
+        return product_scope_names[index];
+    }
+    return mr_bal_exec_scope_name(index);
+}
+
+static const char *bridge_scope_label_at(int64_t index)
+{
+    const char *name = bridge_scope_name_at(index);
+    if (name == NULL || name[0] == '\0') return "";
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    if (strncmp(base, "app-", 4) == 0)
+        return mr_bal_exec_app_label(base);
+    static char label[128];
+    snprintf(label, sizeof(label), "%s", base);
+    char *dot = strrchr(label, '.');
+    if (dot != NULL && (strcmp(dot, ".scope") == 0 ||
+                        strcmp(dot, ".service") == 0 ||
+                        strcmp(dot, ".slice") == 0))
+        *dot = '\0';
+    return label;
+}
+
+static int bridge_open_scope_index(int64_t index)
+{
+    const char *root = mr_bal_bridge_scope_root();
+    if (root[0] == '\0') return -1;
+    const char *name = bridge_scope_name_at(index);
+    if (name == NULL || name[0] == '\0') return -1;
+    if (product_mode != 0 && strchr(name, '/') != NULL)
+        return mr_bal_exec_open_scope_rel(root, name);
+    return mr_bal_exec_open_scope(root, name);
+}
+
+static int bridge_find_scope_name(const char *name)
+{
+    if (name == NULL || name[0] == '\0') return -1;
+    int count = product_mode != 0 ? product_scope_count : scanned_count;
+    for (int i = 0; i < count; i++) {
+        const char *n = bridge_scope_name_at(i);
+        if (n != NULL && strcmp(n, name) == 0) return i;
+    }
+    return -1;
+}
+
 int64_t mr_bal_bridge_scan_scopes(void)
 {
     const char *root = mr_bal_bridge_scope_root();
     scanned_count = 0;
     if (root[0] == '\0') return 0;
+    if (product_mode != 0) {
+        static char names[MR_BRIDGE_PRODUCT_MAX_SCOPES * 256];
+        memset(names, 0, sizeof(names));
+        int64_t count = mr_bal_exec_list_scopes_tree(root, (uint32_t)getuid(),
+                                                     names, (uint32_t)sizeof(names));
+        product_scope_count = 0;
+        for (int64_t i = 0; i < count && product_scope_count < MR_BRIDGE_PRODUCT_MAX_SCOPES; i++) {
+            const char *name = mr_bal_exec_tree_scope_name(i);
+            if (name == NULL || name[0] == '\0') continue;
+            snprintf(product_scope_names[product_scope_count],
+                     sizeof(product_scope_names[product_scope_count]), "%s", name);
+            product_scope_count++;
+        }
+        scanned_count = product_scope_count;
+        return scanned_count;
+    }
     /* The flat buffer must hold every name plus its NUL. */
     static char names[64 * MR_BAL_SCOPE_NAME_MAX];
     memset(names, 0, sizeof(names));
@@ -343,12 +425,12 @@ int64_t mr_bal_bridge_scan_scopes(void)
 
 const char *mr_bal_bridge_scope_name(int64_t index)
 {
-    return mr_bal_exec_scope_name(index);
+    return bridge_scope_name_at(index);
 }
 
 const char *mr_bal_bridge_scope_label(int64_t index)
 {
-    return mr_bal_exec_app_label(mr_bal_exec_scope_name(index));
+    return bridge_scope_label_at(index);
 }
 
 /* Reads the three counters a picker row shows. Separate from the executor so
@@ -365,9 +447,7 @@ int mr_bal_bridge_scope_view(int64_t index, struct mr_bal_scope_view *out)
     int64_t file = mr_bal_bridge_scope_file_bytes(index);
     out->file_bytes = file;
 
-    const char *root = mr_bal_bridge_scope_root();
-    if (root[0] == '\0') return -1;
-    int fd = mr_bal_exec_open_scope(root, mr_bal_exec_scope_name(index));
+    int fd = bridge_open_scope_index(index);
     if (fd < 0) return -1;
 
     int stat_fd = openat(fd, "memory.stat", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -414,7 +494,11 @@ int mr_bal_bridge_scope_view(int64_t index, struct mr_bal_scope_view *out)
     /* Eligible means there is something a file-first run could actually take.
      * A scope with no file pages is listed but cannot be chosen, which is the
      * difference between "nothing here" and "not allowed". */
-    out->eligible = out->file_bytes > 0 ? 1 : 0;
+    if (product_mode != 0)
+        out->eligible = (out->current_bytes >= 16ll * 1024 * 1024 &&
+                         (out->file_bytes > 0 || out->anon_bytes > 0)) ? 1 : 0;
+    else
+        out->eligible = out->file_bytes > 0 ? 1 : 0;
     return 0;
 }
 
@@ -453,9 +537,7 @@ int64_t mr_bal_bridge_scope_eligible(void)
 int64_t mr_bal_bridge_scope_file_bytes(int64_t index)
 {
     if (index < 0 || index >= scanned_count) return -1;
-    const char *root = mr_bal_bridge_scope_root();
-    if (root[0] == '\0') return -1;
-    int fd = mr_bal_exec_open_scope(root, mr_bal_exec_scope_name(index));
+    int fd = bridge_open_scope_index(index);
     if (fd < 0) return -1;
     int stat_fd = openat(fd, "memory.stat", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     (void)close(fd);
@@ -539,7 +621,7 @@ int64_t mr_bal_bridge_run(int64_t index, uint64_t budget_bytes,
         return 1;
     }
 
-    int scope_fd = mr_bal_exec_open_scope(root, name);
+    int scope_fd = bridge_open_scope_index(index);
     if (scope_fd < 0) return 0;
 
     struct mr_bal_exec_config config;
@@ -889,6 +971,8 @@ static struct {
 } mr_deep;
 
 static pthread_t mr_deep_thread;
+static char deep_product_names[32][256];
+static int deep_product_name_count;
 
 /* PSI some-rate avg10 for the whole machine, or -1 when it cannot be read.
  * Used both as the guard baseline and as a liveness probe: a guard that cannot
@@ -1176,6 +1260,51 @@ static void *mr_deep_worker(void *arg)
     (void)arg;
     mr_deep.kernel_before = mr_deep_read_pgsteal();
 
+    if (product_mode != 0) {
+        struct mr_pc_config cfg;
+        mr_pc_config_default(&cfg);
+        cfg.mode = MR_PC_DEEP;
+        cfg.settle_ms = 0;
+        const char *ptrs[32];
+        for (int i = 0; i < deep_product_name_count && i < 32; i++)
+            ptrs[i] = deep_product_names[i];
+        struct mr_pc_result pr;
+        int rc = mr_pc_run_enrolled(&cfg, ptrs, deep_product_name_count, &pr);
+        if (rc != 0) {
+            mr_deep.stop_reason = MR_DEEP_STOP_ERROR;
+        } else {
+            mr_deep.batches_completed = (int64_t)pr.batches;
+            mr_deep.eagain_batches = 0;
+            mr_deep.baseline_avail = pr.mem_available_before > 0
+                ? pr.mem_available_before : mr_deep.baseline_avail;
+            mr_deep.end_avail = pr.mem_available_after;
+            mr_deep.stage_ran[MR_DEEP_STAGE_S2] = 1;
+            mr_deep.stage_ok[MR_DEEP_STAGE_S2] = pr.batches > 0 ? 1 : 0;
+            mr_deep.stage_positive[MR_DEEP_STAGE_S2] =
+                pr.mem_available_delta > 0 ? pr.mem_available_delta : 0;
+            mr_deep.stage_elapsed_ms[MR_DEEP_STAGE_S2] = pr.duration_ms;
+            if (pr.status == MR_PC_STOPPED)
+                mr_deep.stop_reason = MR_DEEP_STOP_USER_CANCEL;
+            else if (strcmp(pr.stop, "telemetry_missing") == 0)
+                mr_deep.stop_reason = MR_DEEP_STOP_PSI_UNREADABLE;
+            else if (strcmp(pr.stop, "pressure_worse") == 0 ||
+                     strcmp(pr.stop, "psi_rose") == 0 ||
+                     strcmp(pr.stop, "swap_io") == 0 ||
+                     strcmp(pr.stop, "disk_swap_active") == 0)
+                mr_deep.stop_reason = MR_DEEP_STOP_SWAP_RATE;
+            else if (pr.status == MR_PC_OK)
+                mr_deep.stop_reason = MR_DEEP_STOP_NONE;
+            else if (pr.batches > 0)
+                mr_deep.stop_reason = MR_DEEP_STOP_PARTIAL;
+            else
+                mr_deep.stop_reason = MR_DEEP_STOP_ERROR;
+            product_publish_result(&pr);
+        }
+        mr_deep.kernel_after = mr_deep_read_pgsteal();
+        mr_deep.running = 0;
+        return NULL;
+    }
+
     /* S1 (machine-wide page cache) is driven by the GUI because it goes
      * through pkexec; this worker runs S2-S4. It stops issuing new stages as
      * soon as a stop reason latched. */
@@ -1203,6 +1332,14 @@ int64_t mr_bal_bridge_deep_start(int64_t baseline_avail)
     mr_deep.eagain_batches = -1;  /* -1 = no observation yet, not "zero" */
     mr_deep.started = 1;
     mr_deep.baseline_avail = baseline_avail > 0 ? baseline_avail : mr_mem_available_bytes();
+    if (product_mode != 0) {
+        deep_product_name_count = bridge_snapshot_enrolled_names(deep_product_names, 32);
+        if (deep_product_name_count == 0) {
+            snprintf(deep_product_names[0], sizeof(deep_product_names[0]),
+                     "%s", "__no_enrolled_scope__");
+            deep_product_name_count = 1;
+        }
+    }
     mr_deep.running = 1;
     if (pthread_create(&mr_deep_thread, NULL, mr_deep_worker, NULL) != 0) {
         mr_deep.running = 0;
@@ -1226,6 +1363,7 @@ int64_t mr_bal_bridge_deep_cancel(void)
 {
     if (!mr_deep.running) return 0;
     mr_deep.cancel = 1;
+    if (product_mode != 0) mr_pc_cancel();
     return 1;
 }
 
@@ -1657,8 +1795,215 @@ static void policy_publish(const struct mr_pol_decision *decision)
     policy_decision.scope_index = policy_enrolled_to_scanned(decision->scope_index);
 }
 
+/* ---- R17 product-mode policy bridge ------------------------------------ */
+
+static int bridge_snapshot_enrolled_names(char names[][256], int max)
+{
+    int count = 0;
+    for (int i = 0; i < policy_enrolled_count && count < max; i++) {
+        const char *name = bridge_scope_name_at(policy_enrolled[i].scope_index);
+        if (name == NULL || name[0] == '\0') continue;
+        snprintf(names[count], 256, "%s", name);
+        count++;
+    }
+    return count;
+}
+
+static void product_publish_result(const struct mr_pc_result *r)
+{
+    if (r == NULL) return;
+    product_result = *r;
+    product_result_valid = 1;
+    memset(&result, 0, sizeof(result));
+    result.valid = 1;
+    result.status = r->status;
+    result.stop_reason = 0;
+    result.requested_bytes = r->requested_bytes;
+    result.accepted_bytes = r->accepted_bytes;
+    result.batches_accepted = (uint32_t)r->batches;
+    result.batches_rejected = 0;
+    result.available_delta_bytes = r->mem_available_delta;
+    result.peak_gain_bytes = r->mem_available_peak_delta;
+    result.settled_gain_bytes = r->mem_available_settled_delta;
+    result.zram_delta_compressed_bytes = r->zram_compr_delta;
+    result.zram_delta_used_bytes = r->zram_used_delta;
+    result.psi_before_centi = r->psi_before_centi;
+    result.psi_after_centi = r->psi_after_centi;
+    result.psi_peak_centi = r->psi_peak_centi;
+    result.settle_ms = r->settle_ms_observed;
+}
+
+static int64_t product_observed_total(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    if (r == NULL) return 0;
+    return (int64_t)(r->observed_file_bytes + r->observed_anon_bytes);
+}
+
+static void product_publish_decision(const struct mr_pc_action *a, int ready)
+{
+    memset(&policy_decision, 0, sizeof(policy_decision));
+    policy_decision.verdict = ready ? MR_POL_VERDICT_RECLAIM : MR_POL_VERDICT_IDLE;
+    policy_decision.stop = MR_POL_STOP_NONE;
+    policy_decision.scope_index = -1;
+    if (ready && a != NULL) {
+        policy_decision.scope_index = bridge_find_scope_name(a->scope_name);
+        policy_decision.request_bytes = a->request_bytes;
+        policy_decision.cold_file_bytes = a->cold_file_bytes;
+        policy_decision.anon_bytes = a->anon_bytes;
+        policy_decision.water_mark_bytes = a->water_mark_bytes;
+    }
+}
+
+static int product_prepare_next(void)
+{
+    product_action_ready = 0;
+    if (!mr_pc_should_continue()) return 0;
+    if (mr_pc_next_action(&product_action) != 1) return 0;
+    product_action_ready = 1;
+    return 1;
+}
+
+static int product_begin_round(void)
+{
+    struct mr_pc_config cfg;
+    mr_pc_config_default(&cfg);
+    cfg.mode = product_mode == 2 ? MR_PC_DEEP : MR_PC_SMART;
+    cfg.settle_ms = 0;
+    if (mr_pc_begin(&cfg) != 0) return 0;
+    mr_pc_enroll_clear();
+    if (policy_enrolled_count == 0) {
+        (void)mr_pc_enroll_scope("__no_enrolled_scope__");
+    } else {
+        for (int i = 0; i < policy_enrolled_count; i++) {
+            const char *name = bridge_scope_name_at(policy_enrolled[i].scope_index);
+            if (name != NULL && name[0] != '\0')
+                (void)mr_pc_enroll_scope(name);
+        }
+    }
+    product_result_valid = 0;
+    product_cancel_requested = 0;
+    return product_prepare_next();
+}
+
+void mr_bal_bridge_set_product_mode(int64_t mode)
+{
+    if (mode < 0 || mode > 2) mode = 0;
+    product_mode = (int)mode;
+}
+
+int64_t mr_bal_bridge_product_mode(void) { return product_mode; }
+
+int64_t mr_bal_bridge_product_observed_file_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? (int64_t)r->observed_file_bytes : -1;
+}
+int64_t mr_bal_bridge_product_observed_anon_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? (int64_t)r->observed_anon_bytes : -1;
+}
+int64_t mr_bal_bridge_product_accepted_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? (int64_t)r->accepted_bytes : -1;
+}
+int64_t mr_bal_bridge_product_zram_used_delta_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->zram_used_delta : -1;
+}
+int64_t mr_bal_bridge_product_zram_compr_delta_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->zram_compr_delta : -1;
+}
+int64_t mr_bal_bridge_product_anon_net_estimate_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->anon_net_estimate_bytes : -1;
+}
+int64_t mr_bal_bridge_product_total_net_estimate_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->total_net_estimate_bytes : -1;
+}
+int64_t mr_bal_bridge_product_zram_healthy_devices(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->zram_healthy_devices : -1;
+}
+int64_t mr_bal_bridge_product_zram_unhealthy_devices(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->zram_unhealthy_devices : -1;
+}
+int64_t mr_bal_bridge_product_mem_available_delta_bytes(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->mem_available_delta : -1;
+}
+int64_t mr_bal_bridge_product_mem_available_30s_delta(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->settled_30s_delta : -1;
+}
+int64_t mr_bal_bridge_product_mem_available_60s_delta(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->settled_60s_delta : -1;
+}
+int64_t mr_bal_bridge_product_mem_available_300s_delta(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? r->settled_300s_delta : -1;
+}
+int64_t mr_bal_bridge_product_batches(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? (int64_t)r->batches : -1;
+}
+int64_t mr_bal_bridge_product_scopes_used(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? (int64_t)r->scopes_used : -1;
+}
+int64_t mr_bal_bridge_product_scopes_scanned(void)
+{
+    const struct mr_pc_result *r = mr_pc_last();
+    return r != NULL ? (int64_t)r->scopes_scanned : -1;
+}
+const char *mr_bal_bridge_product_stop_name(void)
+{
+    return mr_pc_stop_name(mr_pc_last());
+}
+
+void mr_bal_bridge_policy_cancel(void)
+{
+    if (product_mode != 0) {
+        product_cancel_requested = 1;
+        mr_pc_cancel();
+    } else {
+        policy_cancel_override = 1;
+    }
+}
+
 int64_t mr_bal_bridge_policy_plan(void)
 {
+    if (product_mode != 0) {
+        policy_config_ensure();
+        policy_plan_called = 1;
+        policy_requested_total = 0;
+        policy_batches_issued = 0;
+        policy_observed_bytes = 0;
+        policy_round_open = 1;
+        product_round_open = 1;
+        int ready = product_begin_round();
+        product_publish_decision(&product_action, ready);
+        if (!ready) product_publish_result(mr_pc_last());
+        return ready ? 1 : 0;
+    }
     policy_config_ensure();
     policy_plan_called = 1;
     mr_pol_state_init(&policy_state);
@@ -1683,6 +2028,21 @@ int64_t mr_bal_bridge_policy_plan(void)
 
 int64_t mr_bal_bridge_policy_run_batch(void)
 {
+    if (product_mode != 0) {
+        if (!product_round_open || !product_action_ready) return 0;
+        int ran = mr_pc_execute_action(&product_action);
+        product_action_ready = 0;
+        product_publish_result(mr_pc_last());
+        if (ran != 1) return 0;
+        policy_batches_issued++;
+        policy_requested_total += product_action.request_bytes;
+        policy_observed_bytes = product_observed_total();
+        policy_state.batches_issued = (uint32_t)policy_batches_issued;
+        policy_state.requested_this_round = policy_requested_total;
+        if (product_action.scope_name[0] != '\0')
+            action_fill_target(mr_bal_bridge_scope_root(), product_action.scope_name);
+        return 1;
+    }
     if (!policy_round_open) return 0;
     int64_t index = policy_decision.scope_index;
     if (index < 0) return 0;
@@ -1724,6 +2084,16 @@ int64_t mr_bal_bridge_policy_run_batch(void)
 
 int64_t mr_bal_bridge_policy_continue(void)
 {
+    if (product_mode != 0) {
+        if (!product_round_open) return 0;
+        int ready = product_prepare_next();
+        product_publish_decision(&product_action, ready);
+        if (!ready) {
+            product_publish_result(mr_pc_last());
+            policy_round_open = 0;
+        }
+        return ready ? 1 : 0;
+    }
     if (!policy_round_open) return 0;
     struct mr_pol_evidence evidence;
     policy_fill_evidence(&evidence);
@@ -1783,27 +2153,103 @@ int64_t mr_bal_bridge_policy_continue(void)
 
 void mr_bal_bridge_policy_finish(void)
 {
+    if (product_mode != 0) {
+        if (product_round_open) {
+            if (product_cancel_requested) mr_pc_cancel();
+            struct mr_pc_result r;
+            if (mr_pc_finish(&r) == 0) product_publish_result(&r);
+            product_round_open = 0;
+            product_action_ready = 0;
+        }
+        policy_round_open = 0;
+        policy_state.running = 0;
+        return;
+    }
     policy_round_open = 0;
     policy_state.running = 0;
 }
 
-int64_t mr_bal_bridge_policy_verdict(void) { return policy_decision.verdict; }
-int64_t mr_bal_bridge_policy_stop(void) { return policy_decision.stop; }
-int64_t mr_bal_bridge_policy_scope_index(void) { return policy_decision.scope_index; }
-int64_t mr_bal_bridge_policy_request_bytes(void) { return (int64_t)policy_decision.request_bytes; }
-int64_t mr_bal_bridge_policy_cold_file_bytes(void) { return (int64_t)policy_decision.cold_file_bytes; }
-int64_t mr_bal_bridge_policy_water_mark_bytes(void) { return (int64_t)policy_decision.water_mark_bytes; }
-int64_t mr_bal_bridge_policy_batches_issued(void) { return (int64_t)policy_batches_issued; }
-int64_t mr_bal_bridge_policy_requested_total(void) { return (int64_t)policy_requested_total; }
-int64_t mr_bal_bridge_policy_observed_bytes(void) { return policy_observed_bytes; }
+int64_t mr_bal_bridge_policy_verdict(void)
+{
+    if (product_mode != 0) {
+        const struct mr_pc_result *r = mr_pc_last();
+        if (r != NULL && (r->batches > 0 || product_action_ready))
+            return MR_POL_VERDICT_RECLAIM;
+        if (r != NULL && strcmp(mr_pc_stop_name(r), "telemetry_missing") == 0)
+            return MR_POL_VERDICT_UNKNOWN;
+        return MR_POL_VERDICT_IDLE;
+    }
+    return policy_decision.verdict;
+}
+int64_t mr_bal_bridge_policy_stop(void)
+{
+    if (product_mode != 0) return 0;
+    return policy_decision.stop;
+}
+int64_t mr_bal_bridge_policy_scope_index(void)
+{
+    if (product_mode != 0) {
+        if (product_action.scope_name[0] != '\0')
+            return bridge_find_scope_name(product_action.scope_name);
+        return -1;
+    }
+    return policy_decision.scope_index;
+}
+int64_t mr_bal_bridge_policy_request_bytes(void)
+{
+    if (product_mode != 0) {
+        if (product_action_ready) return (int64_t)product_action.request_bytes;
+        const struct mr_pc_result *r = mr_pc_last();
+        return r != NULL ? (int64_t)r->requested_bytes : 0;
+    }
+    return (int64_t)policy_decision.request_bytes;
+}
+int64_t mr_bal_bridge_policy_cold_file_bytes(void)
+{
+    if (product_mode != 0) return (int64_t)product_action.cold_file_bytes;
+    return (int64_t)policy_decision.cold_file_bytes;
+}
+int64_t mr_bal_bridge_policy_water_mark_bytes(void)
+{
+    if (product_mode != 0) return (int64_t)product_action.water_mark_bytes;
+    return (int64_t)policy_decision.water_mark_bytes;
+}
+int64_t mr_bal_bridge_policy_batches_issued(void)
+{
+    if (product_mode != 0) {
+        const struct mr_pc_result *r = mr_pc_last();
+        return r != NULL ? (int64_t)r->batches : 0;
+    }
+    return (int64_t)policy_batches_issued;
+}
+int64_t mr_bal_bridge_policy_requested_total(void)
+{
+    if (product_mode != 0) {
+        const struct mr_pc_result *r = mr_pc_last();
+        return r != NULL ? (int64_t)r->requested_bytes : 0;
+    }
+    return (int64_t)policy_requested_total;
+}
+int64_t mr_bal_bridge_policy_observed_bytes(void)
+{
+    if (product_mode != 0) return product_observed_total();
+    return policy_observed_bytes;
+}
 
 const char *mr_bal_bridge_policy_stop_name(void)
 {
+    if (product_mode != 0) return mr_pc_stop_name(mr_pc_last());
     return mr_pol_stop_name(policy_decision.stop);
 }
 
 const char *mr_bal_bridge_policy_verdict_name(void)
 {
+    if (product_mode != 0) {
+        int64_t v = mr_bal_bridge_policy_verdict();
+        if (v == MR_POL_VERDICT_RECLAIM) return "reclaim";
+        if (v == MR_POL_VERDICT_UNKNOWN) return "unknown";
+        return "idle";
+    }
     return mr_pol_verdict_name(policy_decision.verdict);
 }
 

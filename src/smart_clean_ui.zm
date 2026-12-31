@@ -282,6 +282,17 @@ pub struct RunRecord:
     psi_after_centi: i64
     done_30: bool
     done_60: bool
+    # R17: 300 s observation and the product engine's measured components.
+    # All are -1 when not measured, never a fabricated zero.
+    settled_300s_bytes: i64
+    done_300: bool
+    observed_file_bytes: i64
+    observed_anon_bytes: i64
+    zram_used_delta_bytes: i64
+    anon_net_estimate_bytes: i64
+    total_net_estimate_bytes: i64
+    zram_healthy_devices: i64
+    zram_unhealthy_devices: i64
 
 pub fn empty_record() -> RunRecord:
     RunRecord(pre_available_bytes: -1, pre_psi_centi: -1, pre_refault_pages: -1,
@@ -289,7 +300,12 @@ pub fn empty_record() -> RunRecord:
               target_delta_bytes: -1, batches: -1, stop_name: "",
               verdict_name: "", settled_30s_bytes: -1, settled_60s_bytes: -1,
               refault_delta_pages: -1, zram_cost_delta_kib: -1,
-              psi_after_centi: -1, done_30: false, done_60: false)
+              psi_after_centi: -1, done_30: false, done_60: false,
+              settled_300s_bytes: -1, done_300: false,
+              observed_file_bytes: -1, observed_anon_bytes: -1,
+              zram_used_delta_bytes: -1, anon_net_estimate_bytes: -1,
+              total_net_estimate_bytes: -1, zram_healthy_devices: -1,
+              zram_unhealthy_devices: -1)
 
 # The result page may only render when every field is either measured or
 # honestly -1: a record without a stop reason or with pending settle
@@ -322,6 +338,16 @@ pub fn stopped_early_name(name: &string) -> bool:
     if name == "eagain_ask_unmet": return true
     if name == "eagain_partial_reclaimed": return true
     if name == "eagain_unverifiable": return true
+    if name == "zram_unhealthy": return true
+    if name == "zram_full": return true
+    if name == "disk_swap_active": return true
+    if name == "psi_rose": return true
+    if name == "swap_io": return true
+    if name == "no_anon": return true
+    if name == "refused": return true
+    if name == "not_delegated": return true
+    if name == "wrong_owner": return true
+    if name == "error": return true
     return false
 
 # stop reason -> user sentence. The executor's stable names are shown to the
@@ -355,6 +381,19 @@ pub fn stop_reason_text(name: &string, zh: bool) -> string:
     if name == "no_eligible_scope": return label(zh, "Nothing to do: no eligible application scope.", "无事可做：没有符合条件的应用范围。")
     if name == "not_observed": return label(zh, "The round has not finished yet.", "本轮尚未结束。")
     if name == "": return label(zh, "No reason was recorded.", "没有记录原因。")
+    # R17 product engine stops.
+    if name == "zram_unhealthy": return label(zh, "Stopped early: a ZRAM device reported failed I/O or became unhealthy.", "提前停止：某个 ZRAM 设备报告失败 I/O 或变得不健康。")
+    if name == "zram_full": return label(zh, "Stopped early: the healthy ZRAM pool has no room left for more compressed pages.", "提前停止：健康 ZRAM 池已没有空间容纳更多压缩页。")
+    if name == "disk_swap_active": return label(zh, "Stopped early: disk swap activity rose while reclaiming anonymous pages.", "提前停止：回收匿名页时磁盘 Swap 活动上升。")
+    if name == "psi_rose": return label(zh, "Stopped early: memory pressure rose during the anonymous batch.", "提前停止：匿名页批次执行期间内存压力上升。")
+    if name == "swap_io": return label(zh, "Stopped early: swap-out I/O exceeded the batch guard.", "提前停止：换出 I/O 超过批次守卫。")
+    if name == "no_anon": return label(zh, "Stopped early: the kernel accepted the request but no anonymous pages left the scope.", "提前停止：内核接受了请求，但范围内没有匿名页离开。")
+    if name == "refused": return label(zh, "Did not run: the kernel refused the reclaim control for this scope.", "未执行：内核拒绝了这个范围的回收控制。")
+    if name == "not_delegated": return label(zh, "Did not run: the memory controller is not delegated to this scope.", "未执行：memory 控制器未委托给这个范围。")
+    if name == "wrong_owner": return label(zh, "Did not run: the scope is not owned by this user.", "未执行：该范围不属于当前用户。")
+    if name == "error": return label(zh, "Stopped: the reclaim write failed.", "已停止：回收写入失败。")
+    if name == "no_cold_pages": return label(zh, "Stopped: the scope has no cold file pages left.", "已停止：该范围没有剩余冷文件页。")
+    if name == "eagain": return label(zh, "Stopped: the kernel refused the request with EAGAIN.", "已停止：内核以 EAGAIN 拒绝了请求。")
     # Fallback for a name this UI does not know yet (append-only executor
     # enums): never silence, never a guessed meaning.
     return label(zh, f"Unknown stop reason ({name}).", f"未知停止原因（{name}）。")
@@ -416,7 +455,17 @@ pub fn telemetry_json(r: &RunRecord, ts_unix: i64) -> string:
     out += f"\"refault_delta_pages\":{r.refault_delta_pages},"
     out += f"\"zram_cost_delta_kib\":{r.zram_cost_delta_kib},"
     out += f"\"psi_after_centi\":{r.psi_after_centi},"
-    out += f"\"done_30\":{d30},\"done_60\":{d60}"
+    out += f"\"done_30\":{d30},\"done_60\":{d60},"
+    let d300 = if r.done_300: 1 else: 0
+    out += f"\"settled_300s_bytes\":{r.settled_300s_bytes},"
+    out += f"\"done_300\":{d300},"
+    out += f"\"observed_file_bytes\":{r.observed_file_bytes},"
+    out += f"\"observed_anon_bytes\":{r.observed_anon_bytes},"
+    out += f"\"zram_used_delta_bytes\":{r.zram_used_delta_bytes},"
+    out += f"\"anon_net_estimate_bytes\":{r.anon_net_estimate_bytes},"
+    out += f"\"total_net_estimate_bytes\":{r.total_net_estimate_bytes},"
+    out += f"\"zram_healthy_devices\":{r.zram_healthy_devices},"
+    out += f"\"zram_unhealthy_devices\":{r.zram_unhealthy_devices}"
     out += json_close_brace()
     out
 
@@ -477,6 +526,15 @@ pub fn parse_telemetry(text: &string) -> RunRecord:
     r.psi_after_centi = json_num(text, "psi_after_centi")
     r.done_30 = json_bool(text, "done_30")
     r.done_60 = json_bool(text, "done_60")
+    r.settled_300s_bytes = json_num(text, "settled_300s_bytes")
+    r.done_300 = json_bool(text, "done_300")
+    r.observed_file_bytes = json_num(text, "observed_file_bytes")
+    r.observed_anon_bytes = json_num(text, "observed_anon_bytes")
+    r.zram_used_delta_bytes = json_num(text, "zram_used_delta_bytes")
+    r.anon_net_estimate_bytes = json_num(text, "anon_net_estimate_bytes")
+    r.total_net_estimate_bytes = json_num(text, "total_net_estimate_bytes")
+    r.zram_healthy_devices = json_num(text, "zram_healthy_devices")
+    r.zram_unhealthy_devices = json_num(text, "zram_unhealthy_devices")
     r
 
 # ---- advanced-info fold state machine --------------------------------------

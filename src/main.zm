@@ -70,6 +70,7 @@ extern fn mr_cap_gui_class_report(zh: i64) -> string
 extern fn mr_coop_gui_optin_count() -> i64
 extern fn mr_coop_gui_rejected_count() -> i64
 extern fn mr_zram_gui_refresh() -> i64
+extern fn mr_zram_gui_mm_stat_summary() -> string
 extern fn mr_zram_gui_reason() -> string
 extern fn mr_zram_gui_device_count() -> i64
 extern fn mr_zram_gui_other_swap_count() -> i64
@@ -122,6 +123,27 @@ extern fn mr_bal_bridge_policy_stop_name() -> string
 extern fn mr_bal_bridge_policy_verdict_name() -> string
 extern fn mr_bal_bridge_policy_anon_scope_label() -> string
 extern fn mr_bal_bridge_policy_scope_reason(enrolled_index: i64) -> string
+# R17 product clean mode and measurements.
+extern fn mr_bal_bridge_set_product_mode(mode: i64)
+extern fn mr_bal_bridge_product_mode() -> i64
+extern fn mr_bal_bridge_policy_cancel()
+extern fn mr_bal_bridge_product_observed_file_bytes() -> i64
+extern fn mr_bal_bridge_product_observed_anon_bytes() -> i64
+extern fn mr_bal_bridge_product_accepted_bytes() -> i64
+extern fn mr_bal_bridge_product_zram_used_delta_bytes() -> i64
+extern fn mr_bal_bridge_product_zram_compr_delta_bytes() -> i64
+extern fn mr_bal_bridge_product_anon_net_estimate_bytes() -> i64
+extern fn mr_bal_bridge_product_total_net_estimate_bytes() -> i64
+extern fn mr_bal_bridge_product_zram_healthy_devices() -> i64
+extern fn mr_bal_bridge_product_zram_unhealthy_devices() -> i64
+extern fn mr_bal_bridge_product_mem_available_delta_bytes() -> i64
+extern fn mr_bal_bridge_product_mem_available_30s_delta() -> i64
+extern fn mr_bal_bridge_product_mem_available_60s_delta() -> i64
+extern fn mr_bal_bridge_product_mem_available_300s_delta() -> i64
+extern fn mr_bal_bridge_product_batches() -> i64
+extern fn mr_bal_bridge_product_scopes_used() -> i64
+extern fn mr_bal_bridge_product_scopes_scanned() -> i64
+extern fn mr_bal_bridge_product_stop_name() -> string
 # Q16 A: the action record. Only queries - every one of these reads state the
 # round already recorded, and none of them changes what the round does.
 extern fn mr_bal_bridge_action_begin() -> i64
@@ -691,8 +713,17 @@ struct MainWindow:
     smart_settle_ticks: i64
     smart_settled30: i64
     smart_settled60: i64
+    smart_settled300: i64
     smart_done30: bool
     smart_done60: bool
+    smart_done300: bool
+    smart_observed_file: i64
+    smart_observed_anon: i64
+    smart_zram_used_delta: i64
+    smart_anon_net: i64
+    smart_total_net: i64
+    smart_zram_healthy: i64
+    smart_zram_unhealthy: i64
     smart_telemetry_path: string
     # R8: the smart panel's advanced entry (advanced working-set recycle via
     # the Q18-F wsbr bridge, one own-user process, pkexec/Polkit each run).
@@ -3149,8 +3180,17 @@ fn smart_open(s: &mut MainWindow):
     s.smart_settle_ticks = 0
     s.smart_settled30 = -1
     s.smart_settled60 = -1
+    s.smart_settled300 = -1
     s.smart_done30 = false
     s.smart_done60 = false
+    s.smart_done300 = false
+    s.smart_observed_file = -1
+    s.smart_observed_anon = -1
+    s.smart_zram_used_delta = -1
+    s.smart_anon_net = -1
+    s.smart_total_net = -1
+    s.smart_zram_healthy = -1
+    s.smart_zram_unhealthy = -1
     s.smart_telemetry_path = ""
     s.status = label(s.zh, "Smart clean: analyzing memory...", "智能清理：正在分析内存...")
     if s.test_mode:
@@ -3198,7 +3238,7 @@ fn smart_analyze_step(s: &mut MainWindow):
             smart_decline(s, "telemetry_missing")
             return
         let pressure = fs.read("/proc/pressure/memory") catch e: ""
-        let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+        let mm_stat = mr_zram_gui_mm_stat_summary()
         let swaps = fs.read("/proc/swaps") catch e: ""
         let vmstat = fs.read("/proc/vmstat") catch e: ""
         s.smart_sys = diagnostics.parse_sys(&meminfo, "", &pressure, &mm_stat, &swaps, i64(time.time()))
@@ -3311,6 +3351,7 @@ fn smart_execute_start(s: &mut MainWindow):
     # EXACTLY the enrollment sequence of the existing flow_execute: same
     # refresh, same eligible-only enrollment, same action-record bracket.
     # Nothing here widens the scope or weakens a gate.
+    if not s.test_mode: mr_bal_bridge_set_product_mode(1)
     bal_refresh(s)
     bal_rescan(s)
     mr_bal_bridge_policy_enroll_clear()
@@ -3333,7 +3374,7 @@ fn smart_execute_start(s: &mut MainWindow):
     s.smart_pre_psi_centi = memory.psi_some_avg10_centi() catch e: -1
     let vmstat = fs.read("/proc/vmstat") catch e: ""
     s.smart_pre_refault_pages = smart_refault_pages(&vmstat)
-    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    let mm_stat = mr_zram_gui_mm_stat_summary()
     s.smart_pre_zram_compr_kib = smart_mmstat_compr_kib(&mm_stat)
     let started = mr_bal_bridge_policy_plan() == 1
     if s.test_mode:
@@ -3361,13 +3402,16 @@ fn smart_execute_step(s: &mut MainWindow):
     # before — only the pacing differs. A user cancel stops issuing batches
     # immediately: the round closes with stop "cancelled".
     if s.smart_cancel_requested:
+        if not s.test_mode: mr_bal_bridge_policy_cancel()
         s.smart_cancel_requested = false
         smart_finish_run(s)
         return
-    if s.smart_batches < 32 and mr_bal_bridge_policy_run_batch() == 1:
+    if s.smart_batches < 128 and mr_bal_bridge_policy_run_batch() == 1:
         s.smart_batches += 1
+        s.smart_requested = mr_bal_bridge_policy_requested_total()
+        s.smart_accepted = mr_bal_bridge_policy_observed_bytes()
         if s.test_mode:
-            mr_runtime_emit(f"CI_SMART_BATCH n={s.smart_batches} requested={mr_bal_bridge_policy_requested_total()} accepted={mr_bal_bridge_policy_observed_bytes()}")
+            mr_runtime_emit(f"CI_SMART_BATCH n={s.smart_batches} requested={s.smart_requested} accepted={s.smart_accepted}")
         if mr_bal_bridge_policy_continue() == 1: return
     smart_finish_run(s)
 
@@ -3384,6 +3428,13 @@ fn smart_finish_run(s: &mut MainWindow):
         s.smart_cancel_requested = false
         s.smart_stop = "cancelled"
     s.smart_verdict = mr_bal_bridge_policy_verdict_name()
+    s.smart_observed_file = mr_bal_bridge_product_observed_file_bytes()
+    s.smart_observed_anon = mr_bal_bridge_product_observed_anon_bytes()
+    s.smart_zram_used_delta = mr_bal_bridge_product_zram_used_delta_bytes()
+    s.smart_anon_net = mr_bal_bridge_product_anon_net_estimate_bytes()
+    s.smart_total_net = mr_bal_bridge_product_total_net_estimate_bytes()
+    s.smart_zram_healthy = mr_bal_bridge_product_zram_healthy_devices()
+    s.smart_zram_unhealthy = mr_bal_bridge_product_zram_unhealthy_devices()
     smart_open_result(s)
 
 fn smart_open_result(s: &mut MainWindow):
@@ -3392,7 +3443,7 @@ fn smart_open_result(s: &mut MainWindow):
     smart_write_telemetry(s)
     if s.test_mode:
         mr_runtime_emit(f"CI_SMART_RESULT outcome=executed requested={s.smart_requested} accepted={s.smart_accepted} stop={s.smart_stop} batches={mr_bal_bridge_policy_batches_issued()}")
-    s.status = label(s.zh, "Smart clean: round finished; observing for 60 s.", "智能清理：本轮结束，观测 60 秒中。")
+    s.status = label(s.zh, "Smart clean: round finished; observing for 300 s.", "智能清理：本轮结束，观测 300 秒中。")
     s.canvas.redraw()
 
 fn smart_settle_step(s: &mut MainWindow):
@@ -3419,6 +3470,17 @@ fn smart_settle_step(s: &mut MainWindow):
         smart_write_telemetry(s)
         if s.test_mode:
             mr_runtime_emit(f"CI_SMART_SETTLE t=60 available_delta={s.smart_settled60} observation=true")
+        s.canvas.redraw()
+    if t == 300 and not s.smart_done300:
+        let avail = mr_mem_available_bytes()
+        if s.smart_pre_available >= 0 and avail >= 0:
+            s.smart_settled300 = avail - s.smart_pre_available
+        else:
+            s.smart_settled300 = -1
+        s.smart_done300 = true
+        smart_write_telemetry(s)
+        if s.test_mode:
+            mr_runtime_emit(f"CI_SMART_SETTLE t=300 available_delta={s.smart_settled300} observation=true")
         if s.smart_view == 0:
             s.smart_phase = smart_clean_ui.PHASE_CLOSED
         s.canvas.redraw()
@@ -3447,14 +3509,23 @@ fn smart_write_telemetry(s: &mut MainWindow):
     r.verdict_name = s.smart_verdict
     r.settled_30s_bytes = s.smart_settled30
     r.settled_60s_bytes = s.smart_settled60
+    r.settled_300s_bytes = s.smart_settled300
     r.done_30 = s.smart_done30
     r.done_60 = s.smart_done60
+    r.done_300 = s.smart_done300
+    r.observed_file_bytes = s.smart_observed_file
+    r.observed_anon_bytes = s.smart_observed_anon
+    r.zram_used_delta_bytes = s.smart_zram_used_delta
+    r.anon_net_estimate_bytes = s.smart_anon_net
+    r.total_net_estimate_bytes = s.smart_total_net
+    r.zram_healthy_devices = s.smart_zram_healthy
+    r.zram_unhealthy_devices = s.smart_zram_unhealthy
     r.psi_after_centi = memory.psi_some_avg10_centi() catch e: -1
     let vmstat = fs.read("/proc/vmstat") catch e: ""
     let refault_now = smart_refault_pages(&vmstat)
     if s.smart_pre_refault_pages >= 0 and refault_now >= 0:
         r.refault_delta_pages = refault_now - s.smart_pre_refault_pages
-    let mm_stat = fs.read("/sys/block/zram0/mm_stat") catch e: ""
+    let mm_stat = mr_zram_gui_mm_stat_summary()
     let compr_now = smart_mmstat_compr_kib(&mm_stat)
     if s.smart_pre_zram_compr_kib >= 0 and compr_now >= 0:
         r.zram_cost_delta_kib = compr_now - s.smart_pre_zram_compr_kib
@@ -3678,14 +3749,16 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
     # HEADLINE: the settled observation, never the transient peak — the
     # record does not even carry a peak field.
     let mut settled = -2
-    if s.smart_done60: settled = s.smart_settled60
+    if s.smart_done300: settled = s.smart_settled300
+    elif s.smart_done60: settled = s.smart_settled60
     elif s.smart_done30: settled = s.smart_settled30
     if settled == -2:
         p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 7),
-            label(s.zh, "Observing for 30/60 s...", "正在观测 30/60 秒..."), fg, size=8.0)
+            label(s.zh, "Observing for 30/60/300 s...", "正在观测 30/60/300 秒..."), fg, size=8.0)
     else:
         let mut which = label(s.zh, "Settled at +30 s: ", "30 秒后稳态：")
         if s.smart_done60: which = label(s.zh, "Settled at +60 s: ", "60 秒后稳态：")
+        if s.smart_done300: which = label(s.zh, "Settled at +300 s: ", "300 秒后稳态：")
         let sign = if settled >= 0: "+" else: ""
         let tail = label(s.zh, " MemAvailable (observed; other programs allocate meanwhile)",
                     " MemAvailable（观测值；其他程序同时也在分配）")
@@ -3696,7 +3769,12 @@ fn smart_draw_result(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, fg: &ui.Co
     # delta). Never one merged "released" figure.
     let tail1 = label(s.zh, " · accepted: ", " · 已接受：") + bal_mib_short(s.smart_accepted)
     let tail2 = label(s.zh, f" · {s.smart_batches} batch(es)", f" · {s.smart_batches} 批")
-    let counts = label(s.zh, "Requested ", "已请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2
+    let mut obs_tail = ""
+    if s.smart_observed_file >= 0 or s.smart_observed_anon >= 0:
+        let of = if s.smart_observed_file >= 0: bal_mib_short(s.smart_observed_file) else: "—"
+        let oa = if s.smart_observed_anon >= 0: bal_mib_short(s.smart_observed_anon) else: "—"
+        obs_tail = label(s.zh, " · file ", " · 文件 ") + of + label(s.zh, " · anon ", " · 匿名 ") + oa
+    let counts = label(s.zh, "Requested ", "已请求 ") + bal_mib_short(s.smart_requested) + tail1 + tail2 + obs_tail
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 8), smart_fit(s, counts, panel), secondary, size=7.0)
     p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, 9), smart_fit(s, smart_clean_ui.stop_reason_text(&s.smart_stop, s.zh), panel), secondary, size=7.0)
     if s.smart_folded:
@@ -3711,6 +3789,13 @@ fn smart_draw_advanced(s: &MainWindow, p: &ui.Painter, panel: &ui.Rect, start_ro
     # use the flow. R8: rows stop at 10 — row 11 is the advanced-entry line.
     let mut row = start_row
     if row > 10: return
+    if s.smart_zram_used_delta >= 0 or s.smart_total_net >= 0:
+        let zc = if s.smart_zram_used_delta >= 0: bal_mib_short(s.smart_zram_used_delta) else: "—"
+        let net = if s.smart_total_net >= 0: bal_mib_short(s.smart_total_net) else: "—"
+        let dev = f"{s.smart_zram_healthy}/{s.smart_zram_unhealthy}"
+        let line = label(s.zh, "ZRAM cost ", "ZRAM 代价 ") + zc + label(s.zh, " · net estimate ", " · 净收益估算 ") + net + label(s.zh, " · healthy/unhealthy devices ", " · 健康/异常设备 ") + dev
+        p.text(panel.x + 9.0, ui_geometry.flow_row_y(panel, row), smart_fit(s, line, panel), secondary, size=7.0)
+        row += 1
     for scope in s.smart_scopes:
         if row > 10: break
         let tail = " · " + scope.scope_path
@@ -4061,6 +4146,10 @@ fn refresh_zram(s: &mut MainWindow):
     else:
         s.zram_state = ui_geometry.ZRAM_STATE_DEVICE
         s.zram_line1 = zram.device_line(s.zh, &dev)
+    if s.zram_device_count > 1:
+        s.zram_line1 = s.zram_line1 + label(s.zh,
+            f" · {s.zram_device_count} devices",
+            f" · {s.zram_device_count} 个设备")
     if s.test_mode and not s.zram_logged:
         # One CI marker per run: the numbers the harness can cross-check
         # against /proc/swaps and mm_stat without reading any pixels. The
@@ -4396,6 +4485,7 @@ fn tick(s: &mut MainWindow):
         let poll_rc = mr_bal_bridge_deep_poll()
         if poll_rc == 1:
             s.deep_pressure_active = false
+            if not s.test_mode: mr_bal_bridge_set_product_mode(1)
             let reason = mr_bal_bridge_deep_stop_reason()
             let rounds = mr_bal_bridge_deep_batches_completed()
             let eagain = mr_bal_bridge_deep_eagain_batches()
@@ -4403,18 +4493,24 @@ fn tick(s: &mut MainWindow):
             let kernel_bytes = mr_bal_bridge_deep_kernel_bytes()
             let net_mib = f64(net_bytes) / 1048576.0
             let code = deep_state_code(reason, rounds, eagain)
-            s.status = deep_state_text(s.zh, code, rounds, eagain, net_mib, kernel_bytes)
+            let pstop = mr_bal_bridge_product_stop_name()
+            let of = mr_bal_bridge_product_observed_file_bytes()
+            let oa = mr_bal_bridge_product_observed_anon_bytes()
+            let obs = label(s.zh, f" Observed leaving scopes: file {bal_mib_short(of)}, anon {bal_mib_short(oa)}.", f" 实测离开范围：文件 {bal_mib_short(of)}，匿名 {bal_mib_short(oa)}。")
+            s.status = deep_state_text(s.zh, code, rounds, eagain, net_mib, kernel_bytes) + obs + label(s.zh, f" Stop: {pstop}.", f" 停止原因：{pstop}。")
             # Q17: freeze the deep run into the same honest panel. The worker
             # did not settle for 30 s, so the panel labels its numbers as an
             # end-of-run reading instead of pretending a settled one exists.
             s.pulse_source = 2
             s.pulse_peak_gain_bytes = -1
             s.pulse_settled_gain_bytes = net_bytes
-            s.pulse_zram_compressed_bytes = -1
-            s.pulse_zram_used_bytes = -1
-            s.pulse_psi_before_centi = -1
-            s.pulse_psi_after_centi = -1
-            s.pulse_psi_peak_centi = -1
+            s.bal_result_requested = mr_bal_bridge_policy_requested_total()
+            s.bal_result_accepted = mr_bal_bridge_product_accepted_bytes()
+            s.pulse_zram_compressed_bytes = mr_bal_bridge_product_zram_compr_delta_bytes()
+            s.pulse_zram_used_bytes = mr_bal_bridge_product_zram_used_delta_bytes()
+            s.pulse_psi_before_centi = mr_bal_bridge_result_psi_before_centi()
+            s.pulse_psi_after_centi = mr_bal_bridge_result_psi_after_centi()
+            s.pulse_psi_peak_centi = mr_bal_bridge_result_psi_peak_centi()
             s.pulse_settle_ms = -1
             s.pulse_duration_ms = -1
             s.pulse_taken_at = time.iso_local(time.time())
@@ -4715,55 +4811,45 @@ fn activate(s: &mut MainWindow, target: f64):
         persist_auto_enabled(s, not s.auto_enabled)
         return
     elif target == 104.0:
-        # Deep clean pipeline. Each stage reports what it actually did; the
-        # headline is the measured end-to-end delta, never a requested number.
-        # First press shows the scope statement; the second press within the
-        # session runs it — the user must see the blast radius before it goes.
+        # R17 deep clean: the same unified product engine as smart clean, with
+        # deeper budgets.  No global page cache stage, no root helper, no
+        # session-wide write without enrollment; only the scopes the user
+        # confirmed in the picker below.
         s.menu = 0
         s.popup = 0
         if s.deep_scope_ack == 0:
             s.deep_scope_ack = 1
             s.status = label(s.zh,
-                "Deep clean scope: stage 1 clears the GLOBAL page cache machine-wide (every user, via the root helper). Stages 2-3 reclaim file pages only from this session's cgroup (swappiness=0; anonymous pages untouched). Stage 4 is the extra pressure sweep: the same session cgroup, but without swappiness=0, so cold anonymous pages may move into ZRAM/swap. Press again to start.",
-                "深度清理范围：阶段 1 经 root helper 全机清除全局页缓存（影响所有用户）。阶段 2-3 只回收本会话 cgroup 的文件页（swappiness=0，不动匿名页）。阶段 4 是额外的压力回收：同一会话 cgroup，但不带 swappiness=0，冷匿名页可能进入 ZRAM/swap。再按一次开始。")
+                "Deep clean scope: reclaims cold file pages first, then cold anonymous pages from the user's eligible application scopes (including nested app-graphical scopes). It does not clear the global page cache, does not signal or freeze applications, and stops on memory pressure, refault, disk-swap or unhealthy ZRAM guards. Press again to start.",
+                "深度清理范围：先从当前用户符合条件的应用范围（含 app-graphical 嵌套范围）回收冷文件页，再回收冷匿名页。不清除全局页缓存，不发送信号或冻结应用；遇到内存压力、回读、磁盘 Swap 或不健康 ZRAM 守卫会停止。再按一次开始。")
             s.canvas.redraw()
             return
         s.deep_scope_ack = 0
-        let avail_before = mr_mem_available_bytes()
-        let mut stages_ok = 0
-        let mut stages_ran = 0
-        # S1: system page cache (root helper via the pkexec bridge). Started
-        # asynchronously and polled; a slow polkit dialog must not wedge the
-        # canvas, so this stage gives the dialog up to ten seconds.
-        if mr_production_clean_enabled() == 1:
-            stages_ran += 1
-            let started = mr_start_reclaim(0)
-            if started == 0:
-                let mut polled = -1
-                let mut attempt = 0
-                while attempt < 200 and polled == -1:
-                    polled = mr_poll_reclaim()
-                    attempt += 1
-                if polled == 1: stages_ok += 1
-        # S2-S4 run as ONE asynchronous task. Previously S2 and S3 were two
-        # synchronous session_run() calls in this callback — the GUI froze for
-        # the duration of both — and only S4 went to a worker. Now the callback
-        # starts the run and returns; every stage's result arrives through the
-        # same task state, so there is one place that can say what happened.
-        #
-        # The baseline is read HERE, before deep_start is called. deep_start
-        # falls back to reading the current value when handed <= 0, which would
-        # place the baseline after S1 already moved memory — the exact defect
-        # that made the reported net describe only the tail of the run.
+        if not s.test_mode: mr_bal_bridge_set_product_mode(2)
+        bal_refresh(s)
+        bal_rescan(s)
+        mr_bal_bridge_policy_enroll_clear()
+        let mut enrolled = 0
+        let count = s.bal_scope_count
+        for i in 0..count:
+            if mr_bal_bridge_scope_refresh(i) == 1 and mr_bal_bridge_scope_eligible() == 1:
+                enrolled += mr_bal_bridge_policy_enroll(i)
+        if enrolled == 0:
+            s.deep_pressure_active = false
+            s.status = label(s.zh,
+                "Deep clean did not start: no eligible application scope was enrolled.",
+                "深度清理未启动：没有纳入符合条件的应用范围。")
+            if s.test_mode: mr_runtime_emit("CI_DEEP_CLEAN ok=0 ran=0 net_mib=0 enrolled=0")
+            s.canvas.redraw()
+            return
         let baseline = mr_mem_available_bytes()
         s.deep_entry_avail = baseline
-        stages_ran = 3
         let start_rc = mr_bal_bridge_deep_start(baseline)
         if start_rc == 0:
             s.deep_pressure_active = true
             s.status = label(s.zh,
-                "Deep clean stages 2-4 running in background; the interface stays responsive.",
-                "深度清理阶段 2-4 后台执行中；界面保持响应。")
+                f"Deep clean running in background against {enrolled} enrolled scope(s); the interface stays responsive.",
+                f"深度清理正在后台对 {enrolled} 个已纳入范围执行；界面保持响应。")
         elif start_rc == -2:
             s.deep_pressure_active = false
             s.status = label(s.zh,
@@ -4774,24 +4860,9 @@ fn activate(s: &mut MainWindow, target: f64):
             s.status = label(s.zh,
                 "Deep clean did not start: the worker thread could not be created.",
                 "深度清理未启动：无法创建工作线程。")
-        s.canvas.redraw()
-        # Stages 1-3 report here; the S4 outcome is reported by the tick
-        # finish path once the worker thread has actually joined. This
-        # handler never reads pressure getters, so it can never race the
-        # thread or overstate a run that has not finished.
-        let avail_after = mr_mem_available_bytes()
-        let observed_mib = (avail_after - avail_before) / 1048576
-        let gib_tenths = (observed_mib * 10 + 512) / 1024
-        if observed_mib > 0:
-            s.status = label(s.zh,
-                f"Deep clean stages 1-3 done ({stages_ok}/{stages_ran}); net +{gib_tenths / 10}.{gib_tenths % 10} GiB so far (MemAvailable observation over this interval, which also includes unrelated allocation and reclaim); pressure stage running in background.",
-                f"深度清理阶段 1-3 完成（{stages_ok}/{stages_ran}）；目前净 +{gib_tenths / 10}.{gib_tenths % 10} GiB（该区间 MemAvailable 观测值，同时含无关的分配与回收）；压力阶段后台执行中。")
-        else:
-            s.status = label(s.zh,
-                f"Deep clean stages 1-3 done ({stages_ok}/{stages_ran}), no net gain so far (MemAvailable observation over this interval); pressure stage running in background.",
-                f"深度清理阶段 1-3 完成（{stages_ok}/{stages_ran}），暂无净增长（该区间 MemAvailable 观测值）；压力阶段后台执行中。")
         if s.test_mode:
-            mr_runtime_emit(f"CI_DEEP_CLEAN ok={stages_ok} ran={stages_ran} net_mib={observed_mib} s4=background")
+            mr_runtime_emit(f"CI_DEEP_CLEAN ok=0 ran=0 net_mib=0 enrolled={enrolled} s4=background")
+        s.canvas.redraw()
     elif target == 103.0:
         # Same action as the tenth row of the clean menu, reached through a path
         # that actually works: real menu geometry, real focus, real keyboard.
@@ -5344,6 +5415,9 @@ fn test_font_policy_name_reports_only_a_confirmed_result():
 
 fn main():
     let test_mode = mr_runtime_mode() != 0
+    # R17: normal GUI runs the unified product engine; test mode keeps the
+    # legacy fixture-driven policy path so existing CI contracts stay exact.
+    mr_bal_bridge_set_product_mode(if test_mode: 0 else: 1)
     if test_mode:
         # write(2) directly: if this marker is missing while the process is
         # alive, the program has not reached main() at all, and the loader or
@@ -5500,7 +5574,11 @@ fn main():
         smart_requested: -1, smart_accepted: -1, smart_target_delta: -1,
         smart_stop: "", smart_verdict: "",
         smart_settle_ticks: 0, smart_settled30: -1, smart_settled60: -1,
-        smart_done30: false, smart_done60: false, smart_telemetry_path: "",
+        smart_settled300: -1, smart_done30: false, smart_done60: false,
+        smart_done300: false, smart_observed_file: -1, smart_observed_anon: -1,
+        smart_zram_used_delta: -1, smart_anon_net: -1, smart_total_net: -1,
+        smart_zram_healthy: -1, smart_zram_unhealthy: -1,
+        smart_telemetry_path: "",
         pulse_scopes_considered: 0, pulse_scopes_pulsed: 0, pulse_scopes_restored: 0,
         pulse_restore_failures: 0, pulse_psi_aborts: 0, pulse_scopes_skipped_small: 0,
         pulse_peak_gain_bytes: -1, pulse_settled_gain_bytes: -1,

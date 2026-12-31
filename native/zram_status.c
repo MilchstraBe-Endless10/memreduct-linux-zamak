@@ -655,11 +655,51 @@ const char *mr_zram_gui_mem_used_max_reason(int64_t i)
 
 int64_t mr_zram_gui_device_present(void)
 {
-    /* Existence only: opendir on the sysfs node, no reads of its contents. */
-    DIR *dir = opendir("/sys/block/zram0");
+    /* R17: any zram block device counts, not only zram0.  Existence only:
+     * directory entries, no reads of device contents. */
+    DIR *dir = opendir("/sys/block");
     if (dir == NULL) return 0;
+    int found = 0;
+    struct dirent *e;
+    while ((e = readdir(dir)) != NULL) {
+        if (strncmp(e->d_name, "zram", 4) != 0) continue;
+        const char *p = e->d_name + 4;
+        if (*p == '\0') continue;
+        int digits = 1;
+        for (; *p != '\0'; p++) {
+            if (*p < '0' || *p > '9') { digits = 0; break; }
+        }
+        if (digits) { found = 1; break; }
+    }
     closedir(dir);
-    return 1;
+    return found;
+}
+
+const char *mr_zram_gui_mm_stat_summary(void)
+{
+    static char line[256];
+    line[0] = '\0';
+    (void)mr_zram_gui_refresh();
+    int64_t orig = 0, compr = 0, used = 0, max_used = 0;
+    int64_t limit = 0;
+    int any = 0, all_limited = 1;
+    for (int64_t i = 0; i < gui_report.device_count; i++) {
+        const struct mr_zram_device *d = &gui_report.devices[i];
+        if (d->ok != MR_ZRAM_OK) continue;
+        if (d->orig_data_bytes > 0) orig += d->orig_data_bytes;
+        if (d->compr_data_bytes > 0) compr += d->compr_data_bytes;
+        if (d->mem_used_bytes > 0) used += d->mem_used_bytes;
+        if (d->mem_used_max_bytes > 0) max_used += d->mem_used_max_bytes;
+        if (d->mem_limit_bytes > 0) limit += d->mem_limit_bytes;
+        else all_limited = 0;
+        any = 1;
+    }
+    if (!any) return line;
+    if (!all_limited) limit = 0;
+    snprintf(line, sizeof line, "%lld %lld %lld %lld %lld 0 0\n",
+             (long long)orig, (long long)compr, (long long)used,
+             (long long)limit, (long long)max_used);
+    return line;
 }
 
 /* PRD F-06 phase 2 (controlled policy: change disksize / stop a zram device /

@@ -30,6 +30,8 @@ MIB = 1024 * 1024
 
 SOURCES = [
     "balance_bridge.c",
+    "product_clean.c",
+    "anon_reclaim.c",
     "balance_gui.c",
     "balance_exec.c",
     "balance_snapshot.c",

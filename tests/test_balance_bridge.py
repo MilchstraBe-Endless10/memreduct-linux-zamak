@@ -22,6 +22,8 @@ class BridgeTest(unittest.TestCase):
             ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
              "-shared", "-fPIC", "-I", NATIVE,
              os.path.join(NATIVE, "balance_bridge.c"),
+             os.path.join(NATIVE, "product_clean.c"),
+             os.path.join(NATIVE, "anon_reclaim.c"),
              os.path.join(NATIVE, "balance_gui.c"),
              os.path.join(NATIVE, "balance_exec.c"),
              os.path.join(NATIVE, "balance_snapshot.c"),

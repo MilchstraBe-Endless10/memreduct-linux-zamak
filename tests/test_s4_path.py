@@ -25,6 +25,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NATIVE = os.path.join(ROOT, "native")
 SOURCES = [
     "balance_bridge.c",
+    "product_clean.c",
+    "anon_reclaim.c",
     "balance_gui.c",
     "balance_exec.c",
     "balance_snapshot.c",

@@ -181,6 +181,12 @@ const char *mr_zram_gui_mem_used_max_reason(int64_t i);
  * Returns 1 when /sys/block/zram0 is readable. */
 int64_t mr_zram_gui_device_present(void);
 
+/* R17: sum mm_stat fields across every readable ZRAM device and format one
+ * synthetic mm_stat line for the existing diagnostics/planner parsers.  The
+ * returned buffer is static and valid until the next call.  Empty string when
+ * no readable ZRAM device exists. */
+const char *mr_zram_gui_mm_stat_summary(void);
+
 /* The controlled policy that PRD F-06 marks optional. Constant 0 in this
  * build, and there is no function anywhere in this unit that could change
  * it: see the phase-2 note in zram_status.c. */

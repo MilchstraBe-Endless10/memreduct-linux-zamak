@@ -1,0 +1,161 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * R17 unified product clean engine.
+ *
+ * One implementation for the GUI one-click flow and the CLI.  It reads the
+ * real machine, discovers the caller's leaf app cgroups (including nested
+ * app-graphical.slice scopes), reclaims cold file pages first, then cold
+ * anonymous pages through the existing per-scope anon_reclaim executor, and
+ * reports measured deltas.  It never signals, freezes or moves a process and
+ * never writes a global drop_caches knob.
+ */
+#ifndef MEMREDUCT_PRODUCT_CLEAN_H
+#define MEMREDUCT_PRODUCT_CLEAN_H
+
+#include <stdint.h>
+
+enum mr_pc_mode {
+    MR_PC_QUICK = 0,
+    MR_PC_SMART = 1,
+    MR_PC_DEEP = 2
+};
+
+enum mr_pc_status {
+    MR_PC_OK = 0,
+    MR_PC_PARTIAL = 1,
+    MR_PC_STOPPED = 2,
+    MR_PC_REFUSED = 3,
+    MR_PC_ERROR = 4
+};
+
+enum mr_pc_action_kind {
+    MR_PC_ACTION_NONE = 0,
+    MR_PC_ACTION_FILE = 1,
+    MR_PC_ACTION_ANON = 2
+};
+
+struct mr_pc_config {
+    int mode;                 /* enum mr_pc_mode */
+    uint64_t target_bytes;    /* 0 = mode default (smart 9 GiB, deep 8 GiB) */
+    uint64_t max_request_bytes; /* 0 = mode default */
+    uint32_t max_batches;     /* 0 = mode default */
+    uint64_t settle_ms;       /* synchronous observation window */
+    int allow_anon;           /* -1 = mode default */
+    int include_self;         /* 0 = never reclaim the caller's own cgroup */
+};
+
+struct mr_pc_action {
+    int kind;                 /* enum mr_pc_action_kind */
+    int scope_index;
+    char scope_name[256];
+    char scope_label[128];
+    uint64_t request_bytes;
+    uint64_t cold_file_bytes;
+    uint64_t anon_bytes;
+    uint64_t water_mark_bytes;
+    uint64_t batch_bytes;
+    uint32_t max_batches;
+    int64_t psi_stop_centi;
+};
+
+struct mr_pc_result {
+    int status;               /* enum mr_pc_status */
+    int mode;
+    int target_met;
+    uint64_t target_bytes;
+    uint64_t target_gap_bytes;
+    uint64_t requested_bytes;
+    uint64_t accepted_bytes;
+    uint64_t observed_file_bytes;
+    uint64_t observed_anon_bytes;
+    uint64_t batches;
+    uint64_t scopes_scanned;
+    uint64_t scopes_used;
+    uint64_t file_scopes_used;
+    uint64_t anon_scopes_used;
+    int64_t mem_total_before;
+    int64_t mem_available_before;
+    int64_t mem_free_before;
+    int64_t cached_before;
+    int64_t anon_pages_before;
+    int64_t swap_free_before;
+    int64_t mem_available_after;
+    int64_t mem_free_after;
+    int64_t cached_after;
+    int64_t anon_pages_after;
+    int64_t swap_free_after;
+    int64_t mem_available_peak;
+    int64_t mem_available_settled;
+    int64_t mem_available_30s;
+    int64_t mem_available_60s;
+    int64_t mem_available_300s;
+    int64_t mem_available_delta;
+    int64_t mem_available_peak_delta;
+    int64_t mem_available_settled_delta;
+    int64_t settled_30s_delta;
+    int64_t settled_60s_delta;
+    int64_t settled_300s_delta;
+    int64_t zram_orig_before;
+    int64_t zram_compr_before;
+    int64_t zram_used_before;
+    int64_t zram_orig_after;
+    int64_t zram_compr_after;
+    int64_t zram_used_after;
+    int64_t zram_orig_delta;
+    int64_t zram_compr_delta;
+    int64_t zram_used_delta;
+    int64_t disk_swap_used_before;
+    int64_t disk_swap_used_after;
+    int64_t disk_swap_used_delta;
+    int64_t psi_before_centi;
+    int64_t psi_after_centi;
+    int64_t psi_peak_centi;
+    int64_t swap_in_pages;
+    int64_t swap_out_pages;
+    int64_t refault_anon_pages;
+    int64_t refault_file_pages;
+    int64_t duration_ms;
+    int64_t settle_ms_observed;
+    int64_t zram_room_anon_bytes;
+    int64_t zram_ratio_centi;
+    int zram_healthy_devices;
+    int zram_unhealthy_devices;
+    int64_t self_cgroup_skipped;
+    int64_t protected_scopes_skipped;
+    int64_t anon_net_estimate_bytes;
+    int64_t total_net_estimate_bytes;
+    char stop[64];
+    char message[256];
+};
+
+void mr_pc_config_default(struct mr_pc_config *cfg);
+
+/* Synchronous run (CLI): begin -> loop -> finish, including settle_ms. */
+int mr_pc_run(const struct mr_pc_config *cfg, struct mr_pc_result *out);
+int mr_pc_run_enrolled(const struct mr_pc_config *cfg,
+                       const char *const *names, int count,
+                       struct mr_pc_result *out);
+
+/* Step API (GUI): one batch per call, no sleeping except the bounded
+ * anon preflight window. */
+int mr_pc_begin(const struct mr_pc_config *cfg);
+/* Restrict the round to explicitly enrolled scope paths (the GUI's
+ * confirmation set).  Call after mr_pc_begin() and before the first
+ * mr_pc_next_action().  A non-empty enrollment list that matches nothing
+ * refuses the round rather than falling back to every discovered scope. */
+void mr_pc_enroll_clear(void);
+int mr_pc_enroll_scope(const char *rel);
+int mr_pc_begin_enrolled(const struct mr_pc_config *cfg,
+                         const char *const *names, int count);
+int mr_pc_next_action(struct mr_pc_action *out);
+int mr_pc_execute_action(const struct mr_pc_action *action);
+int mr_pc_should_continue(void);
+int mr_pc_finish(struct mr_pc_result *out);
+void mr_pc_cancel(void);
+int mr_pc_busy(void);
+const struct mr_pc_result *mr_pc_last(void);
+
+/* Human-readable stop name for the current/last result. */
+const char *mr_pc_stop_name(const struct mr_pc_result *r);
+
+#endif /* MEMREDUCT_PRODUCT_CLEAN_H */
