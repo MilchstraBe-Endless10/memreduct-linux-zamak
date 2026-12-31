@@ -25,7 +25,7 @@ R19-C 在当前真实主机上执行，要求：
   1. `control`：不执行清理，只运行同一 workload 与观测计划；
   2. `quick`：`memreduct-cli --clean --mode quick --no-anon --scope <workload-scope> --target-available <t0_mem_available + budget_bytes> --max-request <budget> --max-batches <max-batches> --json`；
   3. `smart`：同 Quick 但 `--mode smart`（使用 R19-B.1 修正后的近期 refault 窗口评分、自适应批次与既有安全停止）。
-- **显式容量适配目标**：`--target-available` 固定为 T0 `MemAvailable + budget_bytes`，避免 Smart 采用默认 9 GiB used 目标而在任何批次前 `target_met` 退出；不增加预算、不提高负载、不放宽任何保护或停止门。CLI 返回 `refused`/`no_action`/零批次/零 accepted 时标记为无效 trial，不计作已执行 treatment，不参与 Quick/Smart 与 Control 的效果比较。
+- **显式容量适配目标**：`--target-available` 取 `max(T0 MemAvailable, action 时 MemAvailable) + budget_bytes`；若 CLI 因宿主背景 MemAvailable 瞬时跳变返回零动作 `target_met`，记录该次尝试并重试一次（重新采样当前 MemAvailable 计算目标），避免宿主背景波动把有效 treatment 误判为无效 trial；不增加预算、不提高负载、不放宽任何保护或停止门。CLI 返回 `refused`/`no_action`/零批次/零 accepted 时标记为无效 trial，不计作已执行 treatment，不参与 Quick/Smart 与 Control 的效果比较。
 - **配对设计**：至少 10 个 block；每个 block 三种模式各执行一次，block 内顺序由记录的随机种子洗牌（随机平衡区组设计），block 间顺序独立；所有模式使用相同 fixture 大小、内核、cgroup 限额与观测时长。
 - **fixture/workload**（`scripts/r19c_workload.py`）：
   - 冷 file-backed fixture（默认 256 MiB，mmap + `MADV_COLD`），供 file-first 路径观测与回收；

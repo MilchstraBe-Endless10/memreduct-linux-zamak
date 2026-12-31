@@ -350,10 +350,13 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "control": "no cleanup; same workload and observation schedule",
             "budget_mib": budget_mib,
             "max_batches": max_batches,
-            "target_rule": "explicit --target-available = T0 MemAvailable + "
-                           "budget_bytes; capacity-appropriate on the real "
-                           "host and avoids Smart's 9 GiB used default; never "
-                           "increases budget or relaxes protection gates",
+            "target_rule": "explicit --target-available = max(T0 "
+                           "MemAvailable, action-time MemAvailable) + "
+                           "budget_bytes, with one retry on zero-action "
+                           "target_met from a host-background jump; "
+                           "capacity-appropriate on the real host and avoids "
+                           "Smart's 9 GiB used default; never increases "
+                           "budget or relaxes protection gates",
             "no_anon": True,
             "no_drop_caches": True,
             "no_swap_zram_changes": True,
@@ -1601,6 +1604,16 @@ def _safety_gate(snap, baseline, cfg):
     return reasons
 
 
+def _action_target_available(mem_avail_t0, mem_avail_now, budget_bytes):
+    base = mem_avail_t0
+    if mem_avail_now is not None and (base is None or
+                                      mem_avail_now > base):
+        base = mem_avail_now
+    if base is None:
+        return None
+    return int(base) + int(budget_bytes)
+
+
 def run_arm(block, arm, args, cfg, plan):
     fixture = plan["fixture"]
     fixture_bytes = ((fixture["cold_mib"] + fixture["hot_mib"] +
@@ -1682,20 +1695,46 @@ def run_arm(block, arm, args, cfg, plan):
             budget_bytes = int(plan["action"]["budget_mib"]) * MIB
             max_batches = int(plan["action"]["max_batches"])
             mem_avail_t0 = _num(t0, "host", "mem_available")
-            target_available = int(mem_avail_t0) + budget_bytes
-            cmd = [args.cli, "--clean", "--mode", arm, "--no-anon",
-                   "--scope", record["scope_rel"],
-                   "--target-available", str(target_available),
-                   "--max-request", str(budget_bytes),
-                   "--max-batches", str(max_batches), "--json"]
+            attempts = []
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True,
-                                   timeout=args.action_timeout)
+                r = None
                 parsed = None
-                try:
-                    parsed = json.loads(r.stdout)
-                except ValueError:
+                for attempt in range(2):
+                    mem_now = read_meminfo().get("MemAvailable")
+                    target_available = _action_target_available(
+                        mem_avail_t0, mem_now, budget_bytes)
+                    if target_available is None:
+                        target_available = int(mem_avail_t0) + budget_bytes
+                    cmd = [args.cli, "--clean", "--mode", arm, "--no-anon",
+                           "--scope", record["scope_rel"],
+                           "--target-available", str(target_available),
+                           "--max-request", str(budget_bytes),
+                           "--max-batches", str(max_batches), "--json"]
+                    r = subprocess.run(cmd, capture_output=True, text=True,
+                                       timeout=args.action_timeout)
                     parsed = None
+                    try:
+                        parsed = json.loads(r.stdout)
+                    except ValueError:
+                        parsed = None
+                    attempts.append({
+                        "target_available": target_available,
+                        "rc": r.returncode,
+                        "status": (parsed or {}).get("status")
+                        if isinstance(parsed, dict) else None,
+                        "stop": (parsed or {}).get("stop")
+                        if isinstance(parsed, dict) else None,
+                        "batches": (parsed or {}).get("batches")
+                        if isinstance(parsed, dict) else None,
+                        "accepted_bytes": (parsed or {}).get("accepted_bytes")
+                        if isinstance(parsed, dict) else None,
+                    })
+                    if (attempt == 0 and isinstance(parsed, dict) and
+                            parsed.get("status") == 0 and
+                            parsed.get("stop") == "target_met" and
+                            (parsed.get("batches") or 0) == 0):
+                        continue
+                    break
                 cls = classify_cli_result(r.returncode, parsed)
                 record["action"] = {
                     "kind": "cli", "mode": arm, "rc": r.returncode,
@@ -1703,6 +1742,7 @@ def run_arm(block, arm, args, cfg, plan):
                     "result": parsed,
                     "classification": cls,
                     "stderr": r.stderr[-1000:],
+                    "attempts": attempts,
                 }
                 if not cls["valid"]:
                     record["valid"] = False
