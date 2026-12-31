@@ -17,7 +17,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-version='0.4.0-beta.1'
+version='0.4.0-beta.2'
 artifacts="$root/artifacts/release/production-release"
 out="$root/artifacts/release-prep/release"
 

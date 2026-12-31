@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.0-beta.2 — public beta (2027-01-01)
+- R19-C experiment harness: `--mlock-hot` locks the synthetic 16 MiB hot fixture and `--age 0` keeps the freshly written cold fixture resident at T0; scope-local refault, 512 MiB hard floor and workload latency/error gates are unchanged.
+- R19-C full 10-block real-host run (commit `fce76e59`, merged by PR #87; 9064 s) completed with verdict `INCONCLUSIVE`, `complete_blocks=10/10`, `safety_fail=false`, `net_benefit_claimed=false`, no invalid blocks and no safety stops. Quick 10/10 valid (T1 adjusted mean +40,939,929.6 B, 95% CI -34,069,196.56 to +115,949,055.76 B); Smart 10/10 valid (T1 adjusted mean +62,330,470.4 B, 95% CI -66,722,812.11 to +191,383,752.91 B); both CIs cross zero. No net-benefit claim.
+- Production-release binary artifacts are byte-identical to v0.4.0-beta.1 (GUI `1edea555…`, helper `00d0debcd…`, policy `1f4eced3…`); release packaging and bilingual notes updated.
+
 ## v0.4.0-beta.1 — public beta (2026-12-31)
 - First published public beta; includes the paused v0.3.0-beta.1 (R11 production-release) baseline and the R12–R22 product stack.
 - Balanced clean (default, file-first): per-scope cgroup v2 `memory.reclaim` with `swappiness=0` for user-delegated application scopes; no PAGEOUT, no privileged helper, no system Swap/ZRAM changes.

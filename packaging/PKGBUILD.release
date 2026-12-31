@@ -1,6 +1,6 @@
 # Maintainer: Mem Reduct Linux contributors <https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak>
 #
-# Release PKGBUILD for v0.4.0-beta.1 (first published public beta).
+# Release PKGBUILD for v0.4.0-beta.2 (public beta).
 #
 # Unlike packaging/PKGBUILD (the DRAFT source-build recipe), this package
 # installs the accepted production-release artifacts from the release tarball
@@ -13,7 +13,7 @@
 # artifacts, so production-release-sha256.txt still matches after pacman
 # installs the package.
 pkgname=memreduct-zamak
-pkgver=0.4.0beta1
+pkgver=0.4.0beta2
 pkgrel=1
 pkgdesc='Linux memory manager with a native GTK3 GUI (Zamak rewrite, Mem Reduct 3.5.2 layout)'
 arch=('x86_64')
@@ -22,11 +22,11 @@ license=('GPL-3.0-or-later')
 depends=('gtk3' 'polkit')
 optdepends=('libayatana-appindicator: StatusNotifierItem tray icon')
 options=('!strip' '!debug')
-source=("memreduct-zamak-0.4.0-beta.1-x86_64.tar.gz::https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/releases/download/v0.4.0-beta.1/memreduct-zamak-0.4.0-beta.1-x86_64.tar.gz")
-sha256sums=('0e2d9053f36b35092062ff37b2ebc50b6fd11d2e5a6df656bb007d7a6b8a317f')
+source=("memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz::https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/releases/download/v0.4.0-beta.2/memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz")
+sha256sums=('82a8775a7db73c5ffc5f826c7117d0b716ad44102e296551beb850d197886d49')
 
 package() {
-  local bundle="$srcdir/memreduct-zamak-0.4.0-beta.1-x86_64"
+  local bundle="$srcdir/memreduct-zamak-0.4.0-beta.2-x86_64"
   install -Dm0755 "$bundle/memreduct-zamak-production-release" \
     "$pkgdir/usr/bin/memreduct-zamak"
   install -Dm0755 "$bundle/memreduct-zamak-helper" \
