@@ -151,6 +151,7 @@ class R19CPlanAndPreflightTest(unittest.TestCase):
         self.assertEqual(plan["action"]["no_anon"], True)
         self.assertEqual(plan["claims"]["sustained_benefit"], False)
         self.assertEqual(plan["execution_environment"], "real_host")
+        self.assertTrue(plan["fixture"]["hot_mlock"])
         self.assertFalse(plan["pilot"])
         pilot = r19c.make_plan(seed=123, blocks=1, pilot=True)
         self.assertEqual(pilot["protocol_version"], "R19-C-v1-pilot")
@@ -963,6 +964,33 @@ class R19CWorkloadTest(unittest.TestCase):
             self.assertIn("t", first)
             self.assertIn("ms", first)
             self.assertIn("ok", first)
+            self.assertFalse(final["fixture"]["hot_mlock_requested"])
+            self.assertFalse(final["fixture"]["hot_mlock_applied"])
+
+    def test_workload_mlock_hot_locks_fixture_when_requested(self):
+        import resource
+        soft, _hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+        if soft != resource.RLIM_INFINITY and soft < 2 * 1024 * 1024:
+            self.skipTest("RLIMIT_MEMLOCK is below the 1 MiB fixture")
+        with tempfile.TemporaryDirectory() as tmp:
+            ready = os.path.join(tmp, "ready.json")
+            progress = os.path.join(tmp, "progress.json")
+            out = os.path.join(tmp, "workload.json")
+            samples = os.path.join(tmp, "latency.jsonl")
+            r = subprocess.run([
+                sys.executable, str(ROOT / "scripts" / "r19c_workload.py"),
+                "--workdir", os.path.join(tmp, "work"),
+                "--ready-file", ready, "--progress-file", progress,
+                "--out", out, "--samples-file", samples,
+                "--cold-mib", "1", "--hot-mib", "1", "--mlock-hot",
+                "--anon-mib", "1", "--duration", "0.3", "--probe-bytes", "4096",
+                "--request-interval-ms", "1", "--progress-interval-s", "0.1",
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            final = json.loads(pathlib.Path(out).read_text())
+            self.assertTrue(final["verify"]["ok"])
+            self.assertTrue(final["fixture"]["hot_mlock_requested"])
+            self.assertTrue(final["fixture"]["hot_mlock_applied"])
 
 
 if __name__ == "__main__":

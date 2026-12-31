@@ -129,6 +129,8 @@ def main(argv=None):
     ap.add_argument("--samples-file", default=None)
     ap.add_argument("--cold-mib", type=int, default=256)
     ap.add_argument("--hot-mib", type=int, default=16)
+    ap.add_argument("--mlock-hot", action="store_true",
+                    help="lock hot fixture pages so host/product reclaim cannot evict the synthetic hot working set")
     ap.add_argument("--anon-mib", type=int, default=64)
     ap.add_argument("--duration", type=float, default=310.0)
     ap.add_argument("--seed", type=int, default=20261229)
@@ -171,8 +173,33 @@ def main(argv=None):
     with open(hot_path, "rb") as f:
         while f.read(1024 * 1024):
             pass
-    rng = random.Random(args.seed + 2)
     hot_size = args.hot_mib * MIB
+    hot_map = None
+    hot_buf = None
+    hot_mlock_requested = bool(args.mlock_hot)
+    hot_mlock_applied = False
+    if hot_mlock_requested:
+        hot_map = mmap.mmap(hot_fd, hot_size, access=mmap.ACCESS_COPY)
+        for off in range(0, hot_size, PAGE):
+            _ = hot_map[off]
+        hot_buf = ctypes.c_char.from_buffer(hot_map)
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        rc = libc.mlock(ctypes.c_void_p(ctypes.addressof(hot_buf)),
+                        ctypes.c_size_t(hot_size))
+        if rc != 0:
+            err = ctypes.get_errno()
+            print(f"mlock hot fixture failed: errno {err}", file=sys.stderr)
+            hot_buf = None
+            try:
+                hot_map.close()
+            except Exception:
+                pass
+            os.close(hot_fd)
+            os.close(cold_fd)
+            cold_map.close()
+            return 2
+        hot_mlock_applied = True
+    rng = random.Random(args.seed + 2)
     max_offset = max(0, hot_size - args.probe_bytes)
     if max_offset:
         max_offset = (max_offset // PAGE) * PAGE
@@ -195,6 +222,8 @@ def main(argv=None):
         "probe_bytes": args.probe_bytes,
         "request_interval_ms": args.request_interval_ms,
         "madv_cold_applied": bool(madv_cold),
+        "hot_mlock_requested": hot_mlock_requested,
+        "hot_mlock_applied": hot_mlock_applied,
         "cold_sha256": cold_sha,
         "hot_sha256": hot_sha,
         "anon_sha256": anon_sha,
@@ -322,6 +351,9 @@ def main(argv=None):
     }
     atomic_json(args.out, result)
     try:
+        hot_buf = None
+        if hot_map is not None:
+            hot_map.close()
         os.close(hot_fd)
         os.close(cold_fd)
         cold_map.close()

@@ -29,7 +29,7 @@ R19-C 在当前真实主机上执行，要求：
 - **配对设计**：至少 10 个 block；每个 block 三种模式各执行一次，block 内顺序由记录的随机种子洗牌（随机平衡区组设计），block 间顺序独立；所有模式使用相同 fixture 大小、内核、cgroup 限额与观测时长。
 - **fixture/workload**（`scripts/r19c_workload.py`）：
   - 冷 file-backed fixture（默认 256 MiB，mmap + `MADV_COLD`），供 file-first 路径观测与回收；
-  - 热点小文件（默认 16 MiB），供请求延迟探针随机读取，记录 P50/P95/P99 与错误数；
+  - 热点小文件（默认 16 MiB），供请求延迟探针随机读取，记录 P50/P95/P99 与错误数；R19-C harness 传入 `--mlock-hot` 将热点 fixture 页锁定（`hot_mlock_requested/applied` 写入 ready/records），避免宿主压力或 scope 回收把合成热点页当作冷页回收后产生虚假 scope-local refault；若请求 mlock 失败则 workload 以错误退出（fail-closed），不放宽 scope-local refault 安全门；
   - 常驻匿名缓冲（默认 64 MiB）保持不被 R19-C 回收（Quick/Smart 显式 `--no-anon`）；
   - 所有文件仅写入 `--workdir`，不触碰 cgroup/swap/ZRAM；输出 ready/progress/final JSON 与内容 SHA-256 校验；
   - **中性 staging**：实验 harness 把 workload 脚本复制到不含受保护进程 token 的非 tmpfs 临时目录（优先安全的 `--workroot`，否则 `/var/tmp/r19c-arm-*`）的 `probe.py`；preflight 校验实际 staging 文件系统可用空间 >= 2 GiB，启动前按 fixture 大小加 512 MiB reserve 校验并在不足时回退到其它合格路径；使用路径不含受保护进程 token 的 Python 解释器，并在启动前检查 argv 不含受保护 token；避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem 而无法进入 file LRU；不修改或放宽生产 `protected-process` 规则；

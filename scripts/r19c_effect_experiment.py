@@ -335,6 +335,7 @@ def make_plan(seed=20261229, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
             "hot_mib": hot_mib,
             "anon_mib": anon_mib,
             "cold_cold_mode": "madv-cold",
+            "hot_mlock": True,
             "workload_script": "scripts/r19c_workload.py",
             "age_s": age_s,
         },
@@ -1508,6 +1509,8 @@ def start_workload(block, arm, args, plan, cfg=None):
         "--anon-mib", str(fixture["anon_mib"]),
         "--duration", str(max(330.0, args.settle_s + 30.0)),
     ]
+    if fixture.get("hot_mlock", False):
+        payload.append("--mlock-hot")
     if _has_protected_token(" ".join(payload)):
         shutil.rmtree(workdir, ignore_errors=True)
         raise RuntimeError("workload path contains a protected process token")
