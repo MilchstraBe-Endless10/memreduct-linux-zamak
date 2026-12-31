@@ -14,7 +14,7 @@ This draft describes the R21 productization and R22 readiness work after the v0.
 
 ## Not claimed / current limits
 
-- R19-C and R20 real-host controlled measurements (Issue #69) are recorded with original data: the R19-C complete-window real-host pilot completed all Control/Quick/Smart windows with 4 real batches per treatment arm (~132/134 MB accepted) and no safety stops, but remains `INCONCLUSIVE` as a 1-block pilot; the R20 opt-in anon path executed one real 12.4 MiB batch on a bounded test scope (raw JSON in `~/.capy/work/r20-real-2/cli.json`); neither is a net-benefit claim; this draft does not claim net memory gain, compression savings, or latency improvements.
+- R19-C and R20 real-host controlled measurements (Issue #69) are recorded with original data: the full R19-C 10-block run (8918s) completed with verdict `FAIL` and `complete_blocks=8/10` (Smart 10/10 valid but T1 CI low < 0; Quick block 9 scope-local refault 284.31>64, block 6 CLI `target_met` zero-action from a +559 MB host MemAvailable jump); the R20 opt-in anon path executed a 3-batch 33,718,784 B run on a bounded scope with `scope_refault_anon_pages=0` (raw JSON in `~/.capy/work/r20-real-multi-1/cli.json`); neither is a net-benefit claim; this draft does not claim net memory gain, compression savings, or latency improvements.
 - No host Swap/ZRAM changes, PAGEOUT, global `drop_caches`, or system file installation were performed for this draft.
 - This is not feature-equivalent to Windows Mem Reduct 3.5.2; PAGEOUT (M1) remains disabled, and full-page pixel identity remains NOT PASS.
 
