@@ -251,7 +251,10 @@ int main(int argc, char **argv) {
                "\"zram_physical_headroom_bytes\":%lld,"
                "\"zram_limit_unlimited\":%d,"
                "\"zram_ratio_orig_to_compr\":%.4f,"
-               "\"zram_ratio_orig_to_used\":%.4f,\"reason\":\"%s\"}}\n",
+               "\"zram_ratio_orig_to_used\":%.4f,"
+               "\"zram_marginal_ratio_orig_to_used\":%.4f,"
+               "\"zram_marginal_ratio_orig_to_compr\":%.4f,"
+               "\"reason\":\"%s\"}}\n",
                as.valid, as.fail_closed, (long long)as.window_ms,
                (long long)as.pswpout_delta_pages,
                (long long)as.pswpin_delta_pages,
@@ -276,6 +279,8 @@ int main(int argc, char **argv) {
                (long long)as.zram_physical_headroom_bytes,
                as.zram_limit_unlimited,
                as.zram_ratio_orig_to_compr, as.zram_ratio_orig_to_used,
+               as.zram_marginal_ratio_orig_to_used,
+               as.zram_marginal_ratio_orig_to_compr,
                reason);
         return 0;
     }
@@ -362,6 +367,11 @@ def interpret(diag):
         "A healthy zram compression ratio does not prove new anonymous "
         "pages enter zram; the kernel's swap allocator chooses the backend.")
     notes.append(
+        "Physical cost uses orig_data_size / mem_used_total; the marginal "
+        "ratio of newly added pages is delta orig / delta used (and delta "
+        "orig / delta compr for compression), reported as 0 when no positive "
+        "delta is available.")
+    notes.append(
         "The kernel per-CPU swap cluster cache was not read directly; the "
         "disk-vs-zram allocation explanation is an inference from observed "
         "deltas and kernel source (mm/swapfile.c: swap_alloc_fast uses the "
@@ -394,6 +404,10 @@ def interpret(diag):
             a["zram_physical_used_bytes"] / MIB, 1),
         "zram_ratio_orig_to_compr": a["zram_ratio_orig_to_compr"],
         "zram_ratio_orig_to_used": a["zram_ratio_orig_to_used"],
+        "zram_marginal_ratio_orig_to_used":
+            a["zram_marginal_ratio_orig_to_used"],
+        "zram_marginal_ratio_orig_to_compr":
+            a["zram_marginal_ratio_orig_to_compr"],
         "zram_limit_unlimited": bool(a["zram_limit_unlimited"]),
         "zram_mem_limit_readable": bool(zram.get("mem_limit_readable")),
         "backend_observed": a["backend_name"],
@@ -442,7 +456,12 @@ def main():
                 "pswpout_pages_per_s": a["pswpout_pages_per_s"],
                 "pswpin_pages_per_s": a["pswpin_pages_per_s"],
                 "zram_orig_delta_bytes": a["zram_orig_delta_bytes"],
+                "zram_compr_delta_bytes": a["zram_compr_delta_bytes"],
                 "zram_used_delta_bytes": a["zram_used_delta_bytes"],
+                "zram_marginal_ratio_orig_to_used":
+                    a["zram_marginal_ratio_orig_to_used"],
+                "zram_marginal_ratio_orig_to_compr":
+                    a["zram_marginal_ratio_orig_to_compr"],
                 "zram_swap_used_delta_bytes":
                     a["zram_swap_used_delta_bytes"],
                 "disk_swap_used_delta_bytes":

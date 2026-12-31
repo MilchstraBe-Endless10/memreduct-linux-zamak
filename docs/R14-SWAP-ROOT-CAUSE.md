@@ -119,7 +119,7 @@ start_over:
 `zram0` 关键计数（采样时）：
 
 - `disksize=16,577,986,560 B`（15.44 GiB），`orig=1,062,469,632 B`，`compr=307,241,260 B`，`used=313,974,784 B`（299.4 MiB），`limit=0`，`max_used=6,698,958,848 B`（6.24 GiB），`same_pages=606`，`pages_compacted=622,839,064`，`huge_pages=26,963`，`failed_reads=0`，`failed_writes=0`，`invalid_io=0`，`notify_free=5,573,084,796`。
-- `orig/compr=3.4581`，`orig/used=3.3839`；逻辑空闲 `disksize - orig ≈ 14.45 GiB`。
+- `orig/compr=3.4581`（压缩比参考），`orig/used=3.3839`（物理成本比，优先使用 `orig_data_size / mem_used_total`）；逻辑空闲 `disksize - orig ≈ 14.45 GiB`。新增页面的边际压缩率记录为 `Δorig/Δused`（物理成本口径）与 `Δorig/Δcompr`（压缩口径）；没有正增量时为 0/不可用。
 - `mem_limit` 文件权限为 `--w-------`（root-only write，不可读）；`mm_stat` 的 `limit` 字段为 0；`mem_limit_readable=0`。因此普通用户无法读取 `mem_limit` 的配置值，只能从 `mm_stat` 的 `limit` 字段和 `used/max_used` 推断当前无限制。
 - `zram0` 的 `stat` 显示历史读写量很大（约 20.8 TB 读扇区、22.1 TB 写扇区），`notify_free` 与 `pages_compacted` 也很大，说明 zram0 **历史上被大量使用过**；当前 `orig/used` 仅约 1 GiB/0.3 GiB，且 `max_used` 6.24 GiB 远低于 15.44 GiB 逻辑容量。历史使用与当前不再接收新增页并不矛盾，但增加了“缓存历史/曾满/重新加入”假设的合理性。
 
@@ -169,7 +169,7 @@ start_over:
 | `/sys/block/zram0/comp_algorithm`、`recomp_algorithm`、`backing_dev`、`writeback*` | root write | 改变压缩/写回 | 普通应用不可用 |
 | `/sys/module/zswap/parameters/*` | root write | zswap 是 swap 前端缓存，不是 zram0 后端选择；当前 `enabled=N` | 普通应用不可用；不能把 zswap 当作 zram0 |
 | `/proc/sys/vm/swappiness` | root write | 只平衡 anon/file 回收，不选择后端 | 普通应用不可用；即使可写也不选后端 |
-| cgroup `memory.reclaim`（`swappiness=`） | 委托 cgroup 可写 | 只平衡 anon/file；后端由内核分配器决定 | 不能选择 zram0；R13/R14 已实测进入磁盘 |
+| cgroup `memory.reclaim`（`swappiness=`） | 委托 cgroup 可写 | 只平衡 anon/file；后端由内核分配器决定 | 不能选择 zram0；R13/R14 已观测进入磁盘 |
 | cgroup `memory.swap.max` / `memory.swap.high` | 委托/root | 只限制总量 | 不能选择后端 |
 | `madvise(MADV_PAGEOUT/COLD/FREE)` / `process_madvise` | 对自有内存可用 | 不选择后端；`MADV_PAGEOUT` 仍由内核分配器选设备 | 不能保证 zram0；且真实 PAGEOUT 是 R14 红线 |
 | `mlock` / `munlock` | 对自有内存可用 | 不选择后端 | 不能保证 zram0 |
@@ -185,12 +185,13 @@ start_over:
 
 - `native/swap_backend.h/.c`：
   - 新增 `zram.rotational`、`zram.discard_max_bytes` 只读字段，用于核对 `SWP_SOLIDSTATE`/discard 条件；
+  - 新增 `zram_marginal_ratio_orig_to_used`、`zram_marginal_ratio_orig_to_compr`，记录新增页面的边际压缩率；物理成本优先 `orig/used`；
   - 新增 `min_window_ms`（默认 100 ms），拒绝过短采样窗口（`invalid_window`）；
   - 新增 `cgroup_observed` 与 `cg_swap_current_delta_bytes`，把目标 cgroup 的 swap 增长与全局磁盘 swap 增长分开报告；
   - `zram_only_claim` 重命名为 `zram_only_observed`，明确为观测语义，不暗示因果保证；
   - 修复 PSI `avg300` 解析的边界检查（`p + 7`）。
 - `scripts/r13_swap_diagnosis.py`：输出新字段；在解释中加入 scope swap current 证据与“per-CPU 缓存未直接读取、非已证实根因”的明确 caveat；`zram_only_observed` 仅作观测标签。
-- 证据：`docs/evidence/r14/swap-backend-root-cause.json`（只读，无用户名/主机名/私有挂载路径）。
+- 证据：`docs/evidence/r14/swap-backend-root-cause.json`（只读，无用户名/主机名/私有挂载路径）。 R14 历史证据 JSON 生成于边际压缩率字段加入前；R15 代码与 `docs/evidence/r15/swap-backend-recheck.json` 包含 `zram_marginal_ratio_orig_to_used`/`zram_marginal_ratio_orig_to_compr`。
 - 测试：`tests/test_r13_swap_backend.py` 增加窗口有效性、cgroup swap delta、rotational/discard 字段测试；`tests/test_r13_anon_safety.py` 增加 scope swap current 缺失/符号链接/全局增长但 scope 未增长等测试。
 
 ## 8. 最终判断

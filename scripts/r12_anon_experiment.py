@@ -44,11 +44,31 @@ MIB = 1024 * 1024
 GIB = 1024 * MIB
 
 LOADGEN = r"""
-import ctypes, hashlib, mmap, os, sys, time
+import ctypes, hashlib, mmap, os, random, sys, threading, time
 anon_mib = int(sys.argv[1]); file_mib = int(sys.argv[2]); workdir = sys.argv[3]
+distribution = sys.argv[4] if len(sys.argv) > 4 else "high"
+cold_mode = sys.argv[5] if len(sys.argv) > 5 else (
+    "madv-cold" if os.environ.get("R15_COLD_ANON") == "1" else "none")
+active_fraction = float(sys.argv[6]) if len(sys.argv) > 6 else 0.0
+fixture_seed = int(sys.argv[7]) if len(sys.argv) > 7 else 20261228
+if distribution not in ("high", "medium", "low", "mixed"):
+    raise SystemExit("invalid distribution: " + distribution)
+if cold_mode not in ("none", "madv-cold", "natural-age"):
+    raise SystemExit("invalid cold_mode: " + cold_mode)
+if not (0.0 <= active_fraction <= 1.0):
+    raise SystemExit("invalid active_fraction")
+rng = random.Random(fixture_seed)
 buf = bytearray(anon_mib * MIB)
-for i in range(0, len(buf), 4096):
-    buf[i] = (i // 4096) & 0xff
+page = 4096
+for p in range(len(buf) // page):
+    off = p * page
+    d = distribution if distribution != "mixed" else ("high", "medium", "low")[p % 3]
+    if d == "high":
+        buf[off] = p & 0xff
+    elif d == "medium":
+        buf[off:off + page] = rng.randbytes(page // 2) + b"\0" * (page // 2)
+    else:
+        buf[off:off + page] = rng.randbytes(page)
 anon_sum = hashlib.sha256(buf).hexdigest()
 path = os.path.join(workdir, "workload.bin")
 chunk = bytes((i * 7) & 0xff for i in range(65536))
@@ -58,9 +78,20 @@ with open(path, "wb") as f:
     f.flush(); os.fsync(f.fileno())
 with open(path, "rb") as f:
     file_sum = hashlib.sha256(f.read()).hexdigest()
-# Fixture setup only: mark the private file mapping cold so the file-first
-# arm has inactive_file to work with. This is not a reclaim action.
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
+active_bytes = (int(len(buf) * active_fraction) // page) * page
+cold_bytes = len(buf) - active_bytes
+madv_cold_applied = False
+if cold_mode == "madv-cold" and cold_bytes > 0:
+    abuf = (ctypes.c_char * len(buf)).from_buffer(buf)
+    aaddr = ctypes.addressof(abuf)
+    start = aaddr + active_bytes
+    aligned = (start + page - 1) & ~(page - 1)
+    end = (aaddr + len(buf)) & ~(page - 1)
+    if end > aligned:
+        rc = libc.madvise(ctypes.c_void_p(aligned),
+                          ctypes.c_size_t(end - aligned), ctypes.c_int(20))
+        madv_cold_applied = (rc == 0)
 fd = os.open(path, os.O_RDONLY)
 mm = mmap.mmap(fd, file_mib * MIB, access=mmap.ACCESS_COPY)
 _ = mm[0]
@@ -71,10 +102,27 @@ mlen = ((file_mib * MIB) - (maligned - maddr)) & ~4095
 if mlen > 0:
     libc.madvise(ctypes.c_void_p(maligned), ctypes.c_size_t(mlen),
                  ctypes.c_int(20))
-print("READY", len(buf), anon_sum[:16], file_sum[:16], flush=True)
+stop_event = threading.Event()
+def touch_active():
+    while not stop_event.is_set():
+        if active_bytes > 0:
+            total = 0
+            for i in range(0, active_bytes, page):
+                total += buf[i]
+        stop_event.wait(0.5)
+thread = None
+if active_bytes > 0:
+    thread = threading.Thread(target=touch_active, daemon=True)
+    thread.start()
+print("READY", len(buf), anon_sum[:16], file_sum[:16],
+      distribution, cold_mode, active_bytes, cold_bytes,
+      1 if madv_cold_applied else 0, flush=True)
 for line in sys.stdin:
     cmd = line.strip()
     if cmd == "VERIFY":
+        stop_event.set()
+        if thread is not None:
+            thread.join(timeout=2.0)
         t0 = time.monotonic()
         s = hashlib.sha256(buf).hexdigest()
         t1 = time.monotonic()
@@ -83,7 +131,15 @@ for line in sys.stdin:
         t2 = time.monotonic()
         print("VERIFY", round((t1 - t0) * 1000, 1), int(s == anon_sum),
               round((t2 - t1) * 1000, 1), int(fs == file_sum), flush=True)
+    elif cmd.startswith("DUMP "):
+        out_path = cmd[5:].strip()
+        with open(out_path, "wb") as f:
+            f.write(buf)
+        print("DUMPED", len(buf), flush=True)
     elif cmd == "QUIT":
+        stop_event.set()
+        if thread is not None:
+            thread.join(timeout=2.0)
         break
 """.replace("MIB", str(MIB))
 
@@ -139,10 +195,10 @@ def read_vmstat():
     return out
 
 
-def read_zram():
+def read_zram(zram_path="/sys/block/zram0"):
     out = {}
     try:
-        with open("/sys/block/zram0/mm_stat", encoding="ascii") as f:
+        with open(os.path.join(zram_path, "mm_stat"), encoding="ascii") as f:
             vals = [int(x) for x in f.read().split()]
         names = ("orig", "compr", "used", "limit", "max_used", "same_pages",
                  "pages_compacted", "huge_pages", "huge_pages_since")
@@ -150,7 +206,7 @@ def read_zram():
     except (OSError, ValueError):
         pass
     try:
-        with open("/sys/block/zram0/disksize", encoding="ascii") as f:
+        with open(os.path.join(zram_path, "disksize"), encoding="ascii") as f:
             out["disksize"] = int(f.read().strip())
     except (OSError, ValueError):
         pass
@@ -198,13 +254,13 @@ def read_scope(cg):
     return out
 
 
-def snapshot(cg):
+def snapshot(cg, zram_path="/sys/block/zram0"):
     return {
         "t": time.time(),
         "meminfo": read_meminfo(),
         "psi": read_psi(),
         "vmstat": read_vmstat(),
-        "zram": read_zram(),
+        "zram": read_zram(zram_path),
         "swaps": read_swaps(),
         "scope": read_scope(cg),
     }

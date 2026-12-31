@@ -189,6 +189,11 @@ struct mr_swap_backend_assessment {
     int zram_limit_unlimited;
     double zram_ratio_orig_to_compr;
     double zram_ratio_orig_to_used;
+    /* Marginal ratio of newly added pages in this window: delta orig /
+     * delta used (physical cost) and delta orig / delta compr (compression).
+     * 0.0 when the corresponding positive delta is unavailable. */
+    double zram_marginal_ratio_orig_to_used;
+    double zram_marginal_ratio_orig_to_compr;
     char reason[160];
 };
 

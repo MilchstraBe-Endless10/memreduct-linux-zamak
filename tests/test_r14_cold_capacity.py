@@ -32,14 +32,14 @@ static void print_cap(const struct mr_cold_anon_capacity *c, int rc) {
            "\"sufficient_windows\":%zu,\"all_windows_sufficient\":%d,"
            "\"candidate_allowed\":%d,\"confidence\":%d,"
            "\"confidence_name\":\"%s\",\"reason\":%d,\"reason_name\":\"%s\","
-           "\"resident_anon\":%lld,\"active_lower_bound\":%lld,"
+           "\"resident_anon\":%lld,\"active_anon_max\":%lld,"
            "\"inactive_latest\":%lld,\"inactive_min\":%lld,"
            "\"inactive_max\":%lld,\"swapcached\":%lld,"
            "\"cold_candidate\":%lld,\"cold_candidate_low\":%lld,"
            "\"cold_candidate_high\":%lld,\"unclassified_anon\":%lld,"
            "\"accounting_residual\":%lld,\"compression_cost\":%lld,"
            "\"cold_candidate_net\":%lld,\"theoretical_gross_ceiling\":%lld,"
-           "\"theoretical_net_ceiling\":%lld,\"zram_ratio\":%.4f,"
+           "\"theoretical_net_ceiling\":%lld,\"zram_ratio_orig_to_used\":%.4f,"
            "\"inactive_fraction_min\":%d,\"inactive_fraction_max\":%d,"
            "\"refault_max\":%lld,\"activate_max\":%lld,\"psi_max\":%lld}\n",
            rc, c->valid, c->windows, c->sufficient_windows,
@@ -47,7 +47,7 @@ static void print_cap(const struct mr_cold_anon_capacity *c, int rc) {
            (int)c->confidence, mr_cold_confidence_name(c->confidence),
            (int)c->reason, mr_cold_reason_name(c->reason),
            (long long)c->resident_anon_bytes,
-           (long long)c->active_anon_lower_bound_bytes,
+           (long long)c->active_anon_max_bytes,
            (long long)c->inactive_anon_latest_bytes,
            (long long)c->inactive_anon_min_bytes,
            (long long)c->inactive_anon_max_bytes,
@@ -61,7 +61,7 @@ static void print_cap(const struct mr_cold_anon_capacity *c, int rc) {
            (long long)c->cold_candidate_net_bytes,
            (long long)c->theoretical_gross_ceiling_bytes,
            (long long)c->theoretical_net_ceiling_bytes,
-           c->zram_ratio_orig_to_compr,
+           c->zram_ratio_orig_to_used,
            c->inactive_fraction_min_percent,
            c->inactive_fraction_max_percent,
            (long long)c->refault_pages_per_s_max,
@@ -185,7 +185,7 @@ class ColdCapacityTest(unittest.TestCase):
         self.assertEqual(r["all_windows_sufficient"], 1)
         self.assertEqual(r["confidence_name"], "sufficient")
         self.assertEqual(r["resident_anon"], 1000 * MIB)
-        self.assertEqual(r["active_lower_bound"], 300 * MIB)
+        self.assertEqual(r["active_anon_max"], 300 * MIB)
         self.assertEqual(r["inactive_latest"], 720 * MIB)
         self.assertEqual(r["cold_candidate"], 350 * MIB)
         self.assertEqual(r["cold_candidate_low"], 350 * MIB)
@@ -196,6 +196,7 @@ class ColdCapacityTest(unittest.TestCase):
         self.assertEqual(r["cold_candidate_net"], 250 * MIB)
         self.assertEqual(r["theoretical_gross_ceiling"], 720 * MIB)
         self.assertEqual(r["theoretical_net_ceiling"], 514 * MIB + 299593)
+        self.assertAlmostEqual(r["zram_ratio_orig_to_used"], 3.5, places=3)
         self.assertEqual(r["candidate_allowed"], 1)
 
     def test_one_insufficient_window_zeroes_candidate(self):
@@ -206,7 +207,7 @@ class ColdCapacityTest(unittest.TestCase):
         self.assertEqual(r["cold_candidate"], 0)
         self.assertEqual(r["cold_candidate_net"], 0)
         self.assertEqual(r["candidate_allowed"], 0)
-        self.assertEqual(r["active_lower_bound"], 700 * MIB)
+        self.assertEqual(r["active_anon_max"], 700 * MIB)
         self.assertEqual(r["resident_anon"], 1000 * MIB)
         self.assertEqual(r["unclassified_anon"], 300 * MIB)
         self.assertEqual(r["theoretical_gross_ceiling"], 300 * MIB)

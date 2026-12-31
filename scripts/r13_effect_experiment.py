@@ -108,7 +108,9 @@ def merge_cfg(cfg=None):
 
 def make_plan(seed=20261227, blocks=3, arms=("control", "file", "anon"),
               samples_s=(0, 30, 60, 300), anon_mib=384, file_mib=128,
-              budget_mib=256, batch_mib=32, stage=None):
+              budget_mib=256, batch_mib=32, stage=None,
+              distribution="high", cold_mode="none", active_fraction=0.0,
+              fixture_seed=20261228, max_attempts=1):
     if stage is not None:
         if stage not in STAGES:
             raise ValueError("stage must be 1, 2 or 3")
@@ -117,6 +119,14 @@ def make_plan(seed=20261227, blocks=3, arms=("control", "file", "anon"),
         file_mib = st["file_mib"]
         budget_mib = st["budget_mib"]
         batch_mib = st["batch_mib"]
+    if distribution not in ("high", "medium", "low", "mixed"):
+        raise ValueError("distribution must be high, medium, low or mixed")
+    if cold_mode not in ("none", "madv-cold", "natural-age"):
+        raise ValueError("cold_mode must be none, madv-cold or natural-age")
+    if not (0.0 <= active_fraction <= 1.0):
+        raise ValueError("active_fraction must be between 0 and 1")
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be >= 1")
     arms = list(arms)
     rng = random.Random(seed)
     order = []
@@ -132,10 +142,15 @@ def make_plan(seed=20261227, blocks=3, arms=("control", "file", "anon"),
         "arms": arms,
         "order": order,
         "samples_s": list(samples_s),
-        "fixture": {"anon_mib": anon_mib, "file_mib": file_mib},
+        "fixture": {"anon_mib": anon_mib, "file_mib": file_mib,
+                    "distribution": distribution, "cold_mode": cold_mode,
+                    "active_fraction": active_fraction,
+                    "fixture_seed": fixture_seed},
         "budget_mib": budget_mib,
         "batch_mib": batch_mib,
         "stage": stage,
+        "max_attempts": max_attempts,
+        "retry_policy": "no automatic retry; invalid samples are retained",
         "stages": STAGES,
         "escalation_rule": ESCALATION_RULE,
         "verify_after_last_sample": True,
@@ -168,6 +183,22 @@ def zram_ratio(snap):
     if compr <= 0:
         return 0.0
     return float(z.get("orig", 0)) / float(compr)
+
+
+def marginal_ratio(before, after, denominator):
+    """Marginal ratio of newly added zram pages: delta orig / delta denom.
+
+    denominator is "used" (physical cost, orig_data_size/mem_used_total) or
+    "compr" (compression ratio).  Returns None when either delta is not
+    positive; never fabricates a ratio from unchanged counters.
+    """
+    zb = before.get("zram", {})
+    za = after.get("zram", {})
+    od = za.get("orig", 0) - zb.get("orig", 0)
+    dd = za.get(denominator, 0) - zb.get(denominator, 0)
+    if od <= 0 or dd <= 0:
+        return None
+    return float(od) / float(dd)
 
 
 def check_comparability(before, after, cfg=None):
@@ -377,13 +408,13 @@ def analyze(records, cfg=None):
     }
 
 
-def preflight(cfg=None, window_ms=200, cgroup=None):
+def preflight(cfg=None, window_ms=200, cgroup=None, zram_path="/sys/block/zram0"):
     cfg = merge_cfg(cfg)
     cg = cgroup or ("/sys/fs/cgroup/user.slice/user-%d.slice/"
                     "user@%d.service" % (os.geteuid(), os.geteuid()))
-    before = r12.snapshot(cg)
+    before = r12.snapshot(cg, zram_path=zram_path)
     time.sleep(max(0.05, window_ms / 1000.0))
-    after = r12.snapshot(cg)
+    after = r12.snapshot(cg, zram_path=zram_path)
     comp = check_comparability(before, after, cfg)
     scope = after.get("scope", {})
     anon = scope.get("anon", 0)
@@ -473,13 +504,24 @@ def build_harnesses(build_dir):
     return anon_bin, file_bin
 
 
-def start_fixture_r13(arm, block, anon_mib, file_mib, workroot):
+def fixture_config(args):
+    return {
+        "distribution": args.distribution,
+        "cold_mode": args.cold_mode,
+        "active_fraction": args.active_fraction,
+        "fixture_seed": args.fixture_seed,
+        "age_s": args.age,
+    }
+
+
+def start_fixture_r13(arm, block, args, workroot):
     workdir = tempfile.mkdtemp(prefix=f"r13-{arm}-", dir=workroot)
     unit = f"app-r13-exp-{int(time.time())}-{block}-{arm}"
     proc = subprocess.Popen(
         ["systemd-run", "--user", "--scope", "--quiet", "-u", unit, "--",
-         sys.executable, "-c", r12.LOADGEN, str(anon_mib), str(file_mib),
-         workdir],
+         sys.executable, "-c", r12.LOADGEN, str(args.anon_mib),
+         str(args.file_mib), workdir, args.distribution, args.cold_mode,
+         str(args.active_fraction), str(args.fixture_seed)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True)
     line = proc.stdout.readline().strip()
@@ -492,22 +534,30 @@ def start_fixture_r13(arm, block, anon_mib, file_mib, workroot):
     if not cg or not os.path.isdir(cg):
         proc.kill()
         raise RuntimeError(f"fixture cgroup not found: {cg}")
+    fixture = fixture_config(args)
+    if len(parts) >= 9:
+        fixture.update({
+            "active_bytes": int(parts[6]),
+            "cold_bytes": int(parts[7]),
+            "madv_cold_applied": parts[8] == "1",
+        })
     return {"arm": arm, "unit": unit + ".scope", "cgroup": cg,
-            "workdir": workdir, "proc": proc, "ready": parts}
+            "workdir": workdir, "proc": proc, "ready": parts,
+            "fixture": fixture}
 
 
 def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
-    fx = start_fixture_r13(arm, block, args.anon_mib, args.file_mib,
-                           args.workroot)
+    fx = start_fixture_r13(arm, block, args, args.workroot)
     record = {"block": block, "arm": arm, "unit": fx["unit"],
-              "cgroup": fx["cgroup"], "ready": fx["ready"], "valid": True,
+              "cgroup": fx["cgroup"], "ready": fx["ready"],
+              "fixture": fx.get("fixture", {}), "valid": True,
               "invalid_reasons": [], "comparability": None, "action": None,
-              "samples": {}, "verify": None}
+              "samples": {}, "marginal": {}, "verify": None}
     try:
         time.sleep(args.age)
-        pre = r12.snapshot(fx["cgroup"])
+        pre = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         time.sleep(1.0)
-        t0 = r12.snapshot(fx["cgroup"])
+        t0 = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         record["samples"]["t0"] = t0
         comp = check_comparability(pre, t0, cfg)
         record["comparability"] = comp
@@ -549,7 +599,9 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
                          str(args.batch_mib * MIB),
                          str(max(1, budget // (args.batch_mib * MIB))),
                          "200", "1200", "800", "120", str(32 * MIB),
-                         "20000", str(16 * MIB), "50", "/proc/swaps"],
+                         "20000", str(16 * MIB), "50", "/proc/swaps",
+                         os.path.join(args.zram_path, "mm_stat"),
+                         os.path.join(args.zram_path, "disksize")],
                         capture_output=True, text=True, timeout=120)
                     record["action"] = {
                         "kind": "anon", "budget": budget,
@@ -558,14 +610,23 @@ def run_arm_r13(block, arm, args, cfg, anon_bin, file_bin):
                 else:
                     record["action"] = {"kind": "anon",
                                         "skipped": "no resident anon"}
-        record["samples"]["immediate"] = r12.snapshot(fx["cgroup"])
+        record["samples"]["immediate"] = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
         for label, secs in (("30", 30), ("60", 60), ("300", 300)):
             if secs > args.settle:
                 continue
             target = t0["t"] + secs
             while time.time() < target:
                 time.sleep(min(5.0, max(0.2, target - time.time())))
-            record["samples"][label] = r12.snapshot(fx["cgroup"])
+            record["samples"][label] = r12.snapshot(fx["cgroup"], zram_path=args.zram_path)
+        if "t0" in record["samples"]:
+            base = record["samples"]["t0"]
+            for label in ("immediate", "30", "60", "300"):
+                s = record["samples"].get(label)
+                if isinstance(s, dict):
+                    record["marginal"][label] = {
+                        "orig_to_used": marginal_ratio(base, s, "used"),
+                        "orig_to_compr": marginal_ratio(base, s, "compr"),
+                    }
         record["verify"] = r12.verify_fixture(fx)
     finally:
         r12.stop_fixture(fx)
@@ -578,7 +639,11 @@ def run_experiment(args, cfg):
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      samples_s=(0, 30, 60, 300), anon_mib=args.anon_mib,
                      file_mib=args.file_mib, budget_mib=args.budget_mib,
-                     batch_mib=args.batch_mib, stage=args.stage)
+                     batch_mib=args.batch_mib, stage=args.stage,
+                     distribution=args.distribution, cold_mode=args.cold_mode,
+                     active_fraction=args.active_fraction,
+                     fixture_seed=args.fixture_seed,
+                     max_attempts=args.max_attempts)
     build_dir = tempfile.mkdtemp(prefix="r13-build-")
     anon_bin, file_bin = build_harnesses(build_dir)
     result = {
@@ -588,6 +653,8 @@ def run_experiment(args, cfg):
             "owner_approved": True,
             "stage": args.stage,
             "previous_stage_passed": bool(args.previous_stage_passed),
+            "cold_anon": args.cold_mode == "madv-cold",
+            "fixture_config": fixture_config(args),
             "plan": plan,
         },
         "records": [],
@@ -626,11 +693,27 @@ def main():
     ap.add_argument("--age", type=int, default=12)
     ap.add_argument("--settle", type=int, default=300)
     ap.add_argument("--window-ms", type=int, default=200)
+    ap.add_argument("--distribution",
+                    choices=("high", "medium", "low", "mixed"),
+                    default="high")
+    ap.add_argument("--cold-mode",
+                    choices=("none", "madv-cold", "natural-age"),
+                    default=None)
+    ap.add_argument("--active-fraction", type=float, default=0.0)
+    ap.add_argument("--fixture-seed", type=int, default=20261228)
+    ap.add_argument("--max-attempts", type=int, default=1)
     ap.add_argument("--workroot", default=os.path.expanduser(
         "~/.capy/work/r13-fixture"))
+    ap.add_argument("--zram-path", default="/sys/block/zram0")
     ap.add_argument("--out", default=str(ROOT / "artifacts" / "r13" /
                                          "r13-effect-experiment.json"))
     args = ap.parse_args()
+    if args.cold_mode is None:
+        args.cold_mode = ("madv-cold" if
+                          os.environ.get("R15_COLD_ANON") == "1" else "none")
+    if args.max_attempts < 1:
+        print("refusing: --max-attempts must be >= 1", file=sys.stderr)
+        return 2
     cfg = merge_cfg()
     st = STAGES[args.stage]
     args.anon_mib = (args.anon_mib if args.anon_mib is not None
@@ -647,10 +730,15 @@ def main():
                                    file_mib=args.file_mib,
                                    budget_mib=args.budget_mib,
                                    batch_mib=args.batch_mib,
-                                   stage=args.stage), indent=1))
+                                   stage=args.stage,
+                                   distribution=args.distribution,
+                                   cold_mode=args.cold_mode,
+                                   active_fraction=args.active_fraction,
+                                   fixture_seed=args.fixture_seed,
+                                   max_attempts=args.max_attempts), indent=1))
         return 0
     if args.preflight:
-        print(json.dumps(preflight(cfg, args.window_ms), indent=1))
+        print(json.dumps(preflight(cfg, args.window_ms, zram_path=args.zram_path), indent=1))
         return 0
     if args.analyze:
         with open(args.analyze, encoding="utf-8") as f:
@@ -674,12 +762,16 @@ def main():
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      anon_mib=args.anon_mib, file_mib=args.file_mib,
                      budget_mib=args.budget_mib, batch_mib=args.batch_mib,
-                     stage=args.stage)
+                     stage=args.stage, distribution=args.distribution,
+                     cold_mode=args.cold_mode,
+                     active_fraction=args.active_fraction,
+                     fixture_seed=args.fixture_seed,
+                     max_attempts=args.max_attempts)
     print(json.dumps({
         "dry_run": True,
         "read_only": True,
         "plan": plan,
-        "preflight": preflight(cfg, args.window_ms),
+        "preflight": preflight(cfg, args.window_ms, zram_path=args.zram_path),
         "would_run": False,
         "note": "no fixture started, no cgroup written; real execution "
                 "requires an approved plan and --run --owner-approved",

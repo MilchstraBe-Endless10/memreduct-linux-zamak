@@ -243,7 +243,7 @@ static int64_t max_i64(int64_t a, int64_t b) { return a > b ? a : b; }
 int mr_cold_anon_capacity_evaluate(
     const struct mr_cold_anon_evidence *windows, size_t n,
     const struct mr_cold_anon_config *cfg,
-    double zram_ratio_orig_to_compr,
+    double zram_ratio_orig_to_used,
     struct mr_cold_anon_capacity *out)
 {
     if (!out) return -1;
@@ -252,10 +252,12 @@ int mr_cold_anon_capacity_evaluate(
     out->reason = MR_COLD_REASON_MISSING_TELEMETRY;
     out->psi_some_avg10_centi_max = -1;
     out->compression_cost_bytes = -1;
-    out->zram_ratio_orig_to_compr = zram_ratio_orig_to_compr;
+    out->zram_ratio_orig_to_used = zram_ratio_orig_to_used;
     snprintf(out->note, sizeof out->note,
-             "estimates only; inactive_anon is not a per-page coldness "
-             "oracle; swapcached is not added to anon");
+             "estimates only; inactive_anon is not a cold oracle; "
+             "active_anon is not a strict working-set boundary; candidate "
+             "is policy-allowed, not measured actual cold capacity; "
+             "swapcached is separate");
     struct mr_cold_anon_config local;
     if (!cfg) {
         mr_cold_anon_config_default(&local);
@@ -283,8 +285,8 @@ int mr_cold_anon_capacity_evaluate(
     for (size_t i = 0; i < n; i++) {
         const struct mr_cold_anon_evidence *e = &windows[i];
         out->resident_anon_bytes = e->anon_bytes;
-        out->active_anon_lower_bound_bytes =
-            max_i64(out->active_anon_lower_bound_bytes, e->active_anon_bytes);
+        out->active_anon_max_bytes =
+            max_i64(out->active_anon_max_bytes, e->active_anon_bytes);
         out->inactive_anon_latest_bytes = e->inactive_anon_bytes;
         out->inactive_anon_min_bytes =
             min_i64(out->inactive_anon_min_bytes, e->inactive_anon_bytes);
@@ -349,18 +351,18 @@ int mr_cold_anon_capacity_evaluate(
         out->reason = MR_COLD_REASON_MISSING_TELEMETRY;
     }
     out->accounting_residual_bytes =
-        out->resident_anon_bytes - out->active_anon_lower_bound_bytes -
+        out->resident_anon_bytes - out->active_anon_max_bytes -
         out->cold_candidate_bytes;
     out->unclassified_anon_bytes =
         out->accounting_residual_bytes > 0 ? out->accounting_residual_bytes : 0;
     out->theoretical_gross_ceiling_bytes = out->inactive_anon_latest_bytes;
-    if (zram_ratio_orig_to_compr > 0.0) {
+    if (zram_ratio_orig_to_used > 0.0) {
         out->compression_cost_bytes =
             (int64_t)((double)out->cold_candidate_bytes /
-                          zram_ratio_orig_to_compr +
+                          zram_ratio_orig_to_used +
                       0.5);
-        if (zram_ratio_orig_to_compr > 1.0) {
-            double net_factor = 1.0 - 1.0 / zram_ratio_orig_to_compr;
+        if (zram_ratio_orig_to_used > 1.0) {
+            double net_factor = 1.0 - 1.0 / zram_ratio_orig_to_used;
             out->cold_candidate_net_bytes =
                 (int64_t)((double)out->cold_candidate_bytes * net_factor +
                           0.5);

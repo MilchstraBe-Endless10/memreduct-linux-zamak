@@ -1,0 +1,72 @@
+{
+ "generated_utc": "2026-12-27T18:26:22Z",
+ "read_only": true,
+ "zram1": {
+  "orig": 822439936,
+  "compr": 297633458,
+  "used": 313806848,
+  "limit": 536870912,
+  "max_used": 435380224,
+  "same_pages": 197,
+  "pages_compacted": 179939,
+  "huge_pages": 14982,
+  "huge_pages_since": 158180,
+  "disksize": 1073741824,
+  "comp_algorithm": "lzo-rle lzo lz4 lz4hc [zstd] deflate 842",
+  "io_stat": "0        0 0  3922043"
+ },
+ "zram1_physical_cost_orig_to_used": 2.620847636824038,
+ "zram1_compression_ratio_orig_to_compr": 2.763264390793054,
+ "zram1_room": {
+  "limit_bytes": 536870912,
+  "used_bytes": 313806848,
+  "reserve_bytes": 268435456,
+  "room_compressed_bytes": 223064064,
+  "room_after_reserve_bytes": -45371392
+ },
+ "swaps": [
+  {
+   "name": "/swap/swapfile",
+   "type": "file",
+   "size_kb": 16194160,
+   "used_kb": 1014236,
+   "prio": 0
+  },
+  {
+   "name": "/dev/zram0",
+   "type": "partition",
+   "size_kb": 16189436,
+   "used_kb": 981744,
+   "prio": 100
+  },
+  {
+   "name": "/swap/swapfile2",
+   "type": "file",
+   "size_kb": 33554428,
+   "used_kb": 25646740,
+   "prio": 0
+  },
+  {
+   "name": "/dev/zram1",
+   "type": "partition",
+   "size_kb": 1048572,
+   "used_kb": 839692,
+   "prio": 200
+  }
+ ],
+ "meminfo": {
+  "MemTotal": 16578486272,
+  "MemAvailable": 2478374912,
+  "SwapTotal": 68594274304,
+  "SwapFree": 39428284416
+ },
+ "psi": "some avg10=0.17 avg60=2.41 avg300=4.47 total=171256599258\nfull avg10=0.12 avg60=1.95 avg300=3.70 total=138692591000",
+ "swappiness": 100,
+ "boot_persistence": "none observed in /etc/systemd, /etc/udev, /etc/modules-load.d, /etc/tmpfiles.d, /etc/default",
+ "config_source": "Owner-approved runtime root change via pkexec; zram1 1 GiB zstd priority 200; mem_limit initially 256 MiB then 512 MiB; no boot config",
+ "root_script_audit": {
+  "r15_root_change_zram1.sh": "set -u only; no set -e; hardcoded mknod major 252; no device identity verification; no rollback; rerun after inactive zram1 resets and writes mem_limit 256 MiB; not production-grade",
+  "r15_set_zram1_limit.sh": "set -euo pipefail; writes fixed 512 MiB; no device identity/current-value verification; no rollback; not production-grade"
+ },
+ "recovery_conditions": "Owner explicit approval; no active experiment/probe; MemAvailable sufficient for zram1 used + 512 MiB margin; PSI stable; disk swap space sufficient; verify device identity; swapoff only if safe; no forced swapoff under pressure"
+}

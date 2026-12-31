@@ -96,6 +96,13 @@ class StagedExperimentTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("previous-stage-passed", r.stderr)
 
+    def test_marginal_ratio_helper(self):
+        before = {"zram": {"orig": 1000, "used": 500, "compr": 400}}
+        after = {"zram": {"orig": 1400, "used": 600, "compr": 500}}
+        self.assertAlmostEqual(exp.marginal_ratio(before, after, "used"), 4.0)
+        self.assertAlmostEqual(exp.marginal_ratio(before, after, "compr"), 4.0)
+        self.assertIsNone(exp.marginal_ratio(before, before, "used"))
+
     def test_analyze_includes_physical_and_scope_swap_metrics(self):
         def snap(t, anon=512 * MIB, swap_current=0, zram_used=256 * MIB,
                  zram_orig=1 * GIB, pgmajfault=10):

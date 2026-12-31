@@ -1,0 +1,128 @@
+{
+ "generated_utc": "2026-12-27T16:43:51Z",
+ "read_only": false,
+ "host_config_changed": true,
+ "change": {
+  "device": "/dev/zram1",
+  "disksize_bytes": 1073741824,
+  "algorithm": "zstd",
+  "priority": 200,
+  "mem_limit_bytes": 268435456,
+  "existing_zram0_modified": false,
+  "disk_swap_modified": false,
+  "owner_approval_utc": "2026-12-27T16:20:53Z"
+ },
+ "method": "MADV_PAGEOUT on 8 MiB private anonymous mmap per CPU, pinned with sched_setaffinity; VmSwap from /proc/self/status; zram0/zram1 orig_data_size from sysfs mm_stat; disk swap used from /proc/swaps",
+ "caveats": [
+  "preliminary observation only; not the full R15 A-E causal validation or phase 2 reclaim experiment",
+  "per-CPU swap cache and swap_avail_head were not read: runtime-address gdb read of per-CPU vmalloc memory failed",
+  "disk swap net delta is noisy because other host swap-in/out activity occurs concurrently",
+  "the 12-CPU test ran with zram1 mem_limit 256 MiB; mem_limit was later raised to 512 MiB (current state)"
+ ],
+ "results": [
+  {
+   "cpu": 0,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 7860224,
+   "disk_delta_bytes": -64,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 1,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8359936,
+   "disk_delta_bytes": 0,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 2,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8359936,
+   "disk_delta_bytes": 0,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 3,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8347648,
+   "disk_delta_bytes": -736,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 4,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8351744,
+   "disk_delta_bytes": -4,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 5,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 9326592,
+   "disk_delta_bytes": -12,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 6,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8167424,
+   "disk_delta_bytes": -92,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 7,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 9166848,
+   "disk_delta_bytes": 0,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 8,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8372224,
+   "disk_delta_bytes": 0,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 9,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8372224,
+   "disk_delta_bytes": -248,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 10,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 1904640,
+   "disk_delta_bytes": -1148,
+   "vmswap_kib": 8192
+  },
+  {
+   "cpu": 11,
+   "zram0_delta_bytes": 0,
+   "zram1_delta_bytes": 8261632,
+   "disk_delta_bytes": -40,
+   "vmswap_kib": 8192
+  }
+ ],
+ "observations": [
+  "All 12 CPUs showed zram1 orig_data_size growth after 8 MiB MADV_PAGEOUT; zram0 delta was 0 in every case",
+  "Disk swap net delta was approximately zero or slightly negative in every case",
+  "VmSwap confirmed 8192 KiB swapped out per test",
+  "Adding a new zram device with priority 200 changed new swap-outs from disk to zram1 across all tested CPUs; this suggests zram0 was not being selected by the slow path and requires re-evaluation of the per-CPU cache hypothesis",
+  "This does not by itself prove the exact kernel path; tracing or per-CPU cache inspection is still needed"
+ ],
+ "current_mem_limit_bytes": 536870912,
+ "mem_limit_history": [
+  {
+   "utc": "2026-12-27T16:43:51Z",
+   "mem_limit_bytes": 268435456,
+   "note": "initial zram1 creation; the 12-CPU test in this file ran at this limit"
+  },
+  {
+   "utc": "2026-12-27T16:52:00Z",
+   "mem_limit_bytes": 536870912,
+   "note": "raised to 512 MiB before phase 2 preliminary runs; current state"
+  }
+ ]
+}

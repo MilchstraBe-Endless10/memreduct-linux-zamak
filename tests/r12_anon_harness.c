@@ -7,6 +7,7 @@
  * Usage: r12_anon_harness <scope-dir> <budget> <batch> <max-batches>
  *        <swappiness> <psi-stop> <psi-rise> <min-ratio> <refault-limit>
  *        <swap-limit> <min-scope-anon> <pause-ms> <swaps-path>
+ *        [<zram-mm-stat-path> <zram-disksize-path>]
  */
 #define _POSIX_C_SOURCE 200809L
 #include <fcntl.h>
@@ -19,11 +20,12 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 14) {
+    if (argc != 14 && argc != 16) {
         fprintf(stderr,
                 "usage: %s <scope> <budget> <batch> <max> <swappiness> "
                 "<psi-stop> <psi-rise> <min-ratio> <refault-limit> "
-                "<swap-limit> <min-scope-anon> <pause-ms> <swaps-path>\n",
+                "<swap-limit> <min-scope-anon> <pause-ms> <swaps-path> "
+                "[<zram-mm-stat-path> <zram-disksize-path>]\n",
                 argv[0]);
         return 2;
     }
@@ -41,6 +43,14 @@ int main(int argc, char **argv)
     c.min_scope_anon_bytes = strtoull(argv[11], NULL, 10);
     c.batch_pause_ms = (uint32_t)strtoul(argv[12], NULL, 10);
     c.swaps_path = argv[13];
+    const char *pw = getenv("R15_PREFLIGHT_WINDOW_MS");
+    if (pw && *pw) {
+        c.preflight_window_ms = (uint32_t)strtoul(pw, NULL, 10);
+    }
+    if (argc == 16) {
+        c.zram_mm_stat_path = argv[14];
+        c.zram_disksize_path = argv[15];
+    }
 
     int fd = open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {

@@ -1,0 +1,155 @@
+{
+ "generated_utc": "2026-12-27T16:37:41Z",
+ "read_only": false,
+ "host_config_changed": false,
+ "owner_approval": {
+  "r15_plan_approved_utc": "2026-12-27T15:49:55Z",
+  "host_root_change_approved_utc": "2026-12-27T16:20:53Z",
+  "scope": "host Swap/ZRAM/allocator changes; root execution still requires sudo password entry"
+ },
+ "root_change_status": "not applied; terminal sudo password entry timed out; no host Swap/ZRAM configuration changed",
+ "method": "MADV_PAGEOUT on private anonymous mmap, pinned with sched_setaffinity; VmSwap read from /proc/self/status; zram0 orig_data_size from /sys/block/zram0/mm_stat; disk swap used from /proc/swaps; pswpout/pswpin from /proc/vmstat",
+ "caveats": [
+  "preliminary non-root observation only; not the full R15 A-E causal validation or phase 2 reclaim experiment",
+  "per-CPU swap cache and swap_avail_head were not read (root gdb diagnostic pending)",
+  "host PSI some avg10 fluctuated between about 2.9% and 17.1% during the session; per-test PSI was not sampled",
+  "disk swap net delta is noisy because other host swap-in/out activity occurs concurrently"
+ ],
+ "tests": [
+  {
+   "name": "cpu0_16mib",
+   "cpu": 0,
+   "size_bytes": 16777216,
+   "madvise_rc": 0,
+   "before": {
+    "zram_orig_bytes": 989683712,
+    "disk_swap_used_bytes": 27388788,
+    "pswpout": 20908404138,
+    "pswpin": 20707927196,
+    "mem_available_bytes": 1804124160
+   },
+   "after": {
+    "zram_orig_bytes": 989683712,
+    "disk_swap_used_bytes": 27485912,
+    "pswpout": 20908439592,
+    "pswpin": 20707932112,
+    "mem_available_bytes": 1881001984
+   },
+   "delta": {
+    "zram_orig_bytes": 0,
+    "disk_swap_used_bytes": 97124,
+    "pswpout": 35454,
+    "pswpin": 4916
+   }
+  },
+  {
+   "name": "cpu0_32mib",
+   "cpu": 0,
+   "size_bytes": 33554432,
+   "madvise_rc": 0,
+   "vmswap_after_kib": 32784,
+   "before": {
+    "zram_orig_bytes": 989683712,
+    "disk_swap_used_bytes": 28256776,
+    "pswpout": 20908588055,
+    "pswpin": 20708019835
+   },
+   "after": {
+    "zram_orig_bytes": 989683712,
+    "disk_swap_used_bytes": 28297084,
+    "pswpout": 20908604405,
+    "pswpin": 20708029964
+   },
+   "delta": {
+    "zram_orig_bytes": 0,
+    "disk_swap_used_bytes": 40308,
+    "pswpout": 16350,
+    "pswpin": 10129
+   }
+  },
+  {
+   "name": "per_cpu_8mib",
+   "size_bytes": 8388608,
+   "cpus": [
+    {
+     "cpu": 0,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 6272,
+     "vmswap_kib": 8192
+    },
+    {
+     "cpu": 1,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 8052,
+     "vmswap_kib": 8192
+    },
+    {
+     "cpu": 2,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 14480,
+     "vmswap_kib": 8192
+    },
+    {
+     "cpu": 3,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 9084,
+     "vmswap_kib": 8192
+    },
+    {
+     "cpu": 4,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 25556,
+     "vmswap_kib": 8584
+    },
+    {
+     "cpu": 5,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 11012,
+     "vmswap_kib": 8584
+    },
+    {
+     "cpu": 6,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 35576,
+     "vmswap_kib": 12440
+    },
+    {
+     "cpu": 7,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 7908,
+     "vmswap_kib": 12396
+    },
+    {
+     "cpu": 8,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 20776,
+     "vmswap_kib": 12400
+    },
+    {
+     "cpu": 9,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 5092,
+     "vmswap_kib": 12396
+    },
+    {
+     "cpu": 10,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 26524,
+     "vmswap_kib": 12440
+    },
+    {
+     "cpu": 11,
+     "zram_delta_bytes": 0,
+     "disk_delta_bytes": 17328,
+     "vmswap_kib": 12560
+    }
+   ]
+  }
+ ],
+ "observations": [
+  "All 12 CPUs showed zram0 orig_data_size delta 0 after 8 MiB MADV_PAGEOUT; CPU 0 also showed zram0 delta 0 after 16 MiB and 32 MiB",
+  "VmSwap confirmed the test pages were swapped out (32 MiB test: 32784 KiB)",
+  "Disk swap net delta was positive in every per-CPU test, but noisy due to concurrent host swap activity",
+  "These observations are consistent with new anonymous swap-outs going to disk swap rather than zram0; they do not by themselves prove the per-CPU cache is the root cause"
+ ]
+}

@@ -129,7 +129,9 @@ int main(int argc, char **argv) {
                "\"risk\":%d,\"risk_name\":\"%s\",\"zram_healthy\":%d,"
                "\"zram_only_observed\":%d,\"cgroup_observed\":%d,"
                "\"cg_swap_current_delta\":%lld,\"zram_logical_free\":%lld,"
-               "\"zram_physical_used\":%lld,\"zram_ratio_compr\":%.4f}\n",
+               "\"zram_physical_used\":%lld,\"zram_ratio_compr\":%.4f,"
+               "\"zram_marginal_ratio_orig_to_used\":%.4f,"
+               "\"zram_marginal_ratio_orig_to_compr\":%.4f}\n",
                rc, as.valid, as.fail_closed, as.reason, (long long)as.window_ms,
                (long long)as.pswpout_pages_per_s,
                (long long)as.pswpin_pages_per_s,
@@ -146,7 +148,9 @@ int main(int argc, char **argv) {
                (long long)as.cg_swap_current_delta_bytes,
                (long long)as.zram_logical_free_bytes,
                (long long)as.zram_physical_used_bytes,
-               as.zram_ratio_orig_to_compr);
+               as.zram_ratio_orig_to_compr,
+               as.zram_marginal_ratio_orig_to_used,
+               as.zram_marginal_ratio_orig_to_compr);
         return 0;
     }
     return 9;
@@ -352,6 +356,7 @@ class SwapBackendTest(unittest.TestCase):
         p0, s0, _ = self.make_tree("b", zram_orig=1 * GIB,
                                    zram_used=256 * MIB, pswpout=2000)
         p1, s1, _ = self.make_tree("a", zram_orig=1 * GIB + 32 * MIB,
+                                   zram_compr=256 * MIB + 8 * MIB,
                                    zram_used=256 * MIB + 8 * MIB,
                                    pswpout=2100)
         r = self.run_bin("assess", p0, s0, p1, s1, 1000)
@@ -361,6 +366,10 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["zram_only_observed"], 1)
         self.assertEqual(r["zram_orig_delta"], 32 * MIB)
         self.assertEqual(r["pswpout_per_s"], 100)
+        self.assertAlmostEqual(r["zram_marginal_ratio_orig_to_used"], 4.0,
+                               places=3)
+        self.assertAlmostEqual(r["zram_marginal_ratio_orig_to_compr"], 4.0,
+                               places=3)
 
     def test_assess_disk_backend_high_risk(self):
         p0, s0, _ = self.make_tree("b", zram_orig=1 * GIB,

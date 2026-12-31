@@ -1,0 +1,58 @@
+{
+ "generated_utc": "2026-12-27T14:45:59Z",
+ "read_only": true,
+ "blocked": true,
+ "reasons": [
+  "no_qemu_kvm",
+  "no_libvirt",
+  "no_accessible_container_runtime",
+  "no_other_vm_runtime",
+  "no_existing_vm_image",
+  "host_mem_available_below_8gib"
+ ],
+ "caveats": [
+  "namespaces_share_host_kernel_and_swap"
+ ],
+ "host": {
+  "kernel_release": "7.2.15-1-omarchy",
+  "mem_total_bytes": 16578486272,
+  "mem_available_bytes": 3283578880,
+  "disk_free_bytes": 145840115712,
+  "cpu_count": 12,
+  "psi": {
+   "some_avg10": 0.83,
+   "some_avg60": 1.09,
+   "some_avg300": 2.29,
+   "some_total": 170883810571.0,
+   "full_avg10": 0.44,
+   "full_avg60": 0.75,
+   "full_avg300": 1.75,
+   "full_total": 138406686127.0
+  }
+ },
+ "environment": {
+  "binaries": {
+   "qemu-system-x86_64": false,
+   "qemu-img": false,
+   "virsh": false,
+   "virt-install": false,
+   "docker": true,
+   "podman": false,
+   "systemd-nspawn": true,
+   "lxc-start": false,
+   "incus": false,
+   "multipass": false,
+   "vagrant": false,
+   "limactl": false,
+   "firecracker": false,
+   "cloud-hypervisor": false,
+   "unshare": true,
+   "bwrap": true
+  },
+  "kvm_device": true,
+  "docker_socket_present": true,
+  "existing_vm_image_count": 0,
+  "namespaces_share_host_kernel": true
+ },
+ "note": "No VM was started and no host setting was changed. systemd-nspawn/unshare/bwrap share the host kernel and swap and are not sufficient for swap-backend experiments."
+}

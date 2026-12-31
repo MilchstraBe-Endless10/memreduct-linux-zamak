@@ -1,0 +1,132 @@
+{
+ "generated_utc": "2026-12-27T18:24:55Z",
+ "read_only": true,
+ "real_experiment_run": false,
+ "decision": "do_not_run",
+ "reasons": [
+  "pswpout_rate_ok",
+  "cold_evidence_none",
+  "zram_full"
+ ],
+ "note": "formal phase 2 was not executed: read-only preflight failed and no safety guard was relaxed; no real reclaim experiment was run",
+ "zram1": {
+  "orig": 1015103488,
+  "compr": 386981142,
+  "used": 397582336,
+  "limit": 536870912,
+  "max_used": 435380224,
+  "same_pages": 984,
+  "pages_compacted": 171891,
+  "huge_pages": 20267,
+  "huge_pages_since": 129507,
+  "disksize": 1073741824,
+  "comp_algorithm": "lzo-rle lzo lz4 lz4hc [zstd] deflate 842"
+ },
+ "zram1_physical_cost_orig_to_used": 2.5531906125728887,
+ "zram1_compression_ratio_orig_to_compr": 2.623134250815767,
+ "zram1_room": {
+  "limit_bytes": 536870912,
+  "used_bytes": 397582336,
+  "reserve_bytes": 268435456,
+  "room_compressed_bytes": 139288576,
+  "room_after_reserve_bytes": -129146880,
+  "batch_bytes": 16777216,
+  "zram_full": true
+ },
+ "swaps": [
+  {
+   "name": "/swap/swapfile",
+   "type": "file",
+   "size_kb": 16194160,
+   "used_kb": 1014236,
+   "prio": 0
+  },
+  {
+   "name": "/dev/zram0",
+   "type": "partition",
+   "size_kb": 16189436,
+   "used_kb": 981748,
+   "prio": 100
+  },
+  {
+   "name": "/swap/swapfile2",
+   "type": "file",
+   "size_kb": 33554428,
+   "used_kb": 26072128,
+   "prio": 0
+  },
+  {
+   "name": "/dev/zram1",
+   "type": "partition",
+   "size_kb": 1048572,
+   "used_kb": 1030768,
+   "prio": 200
+  }
+ ],
+ "meminfo": {
+  "MemTotal": 16578486272,
+  "MemAvailable": 2246000640,
+  "SwapTotal": 68594274304,
+  "SwapFree": 38797021184
+ },
+ "psi": "some avg10=5.12 avg60=4.01 avg300=5.13 total=171253850185\nfull avg10=4.53 avg60=3.47 avg300=4.28 total=138690280176",
+ "swappiness": 100,
+ "preflight": {
+  "generated_utc": "2026-12-27T18:24:55Z",
+  "kernel_release": "7.2.15-1-omarchy",
+  "read_only": true,
+  "window_ms": 1000,
+  "ok": false,
+  "comparability": {
+   "comparable": false,
+   "checks": {
+    "mem_available_ok": true,
+    "psi_ok": true,
+    "pswpout_rate_ok": false,
+    "zram_healthy_ok": true,
+    "disk_swap_rate_ok": true
+   },
+   "reasons": [
+    "pswpout_rate_ok"
+   ],
+   "window_ms": 1001.2397766113281,
+   "pswpout_pages_per_s": 5908.674563472257,
+   "disk_swap_bytes_per_s": -175909.91100663316,
+   "zram_ratio": 2.6205531969075535
+  },
+  "cold": {
+   "confidence": "none",
+   "reason": "low_inactive",
+   "inactive_fraction_percent": 30,
+   "refault_pages_per_s": 13955.698051960422,
+   "activate_pages_per_s": 8708.203772636007,
+   "observed_inactive_anon_bytes": 919916544,
+   "estimated_cold_bytes": 0,
+   "candidate_allowed": false
+  },
+  "zram": {
+   "readable": true,
+   "ratio_orig_to_compr": 2.6205531969075535,
+   "logical_free_bytes": 61661184,
+   "physical_used_bytes": 397545472,
+   "failed_reads": 0,
+   "failed_writes": 0
+  },
+  "scope_swap_current_delta_bytes": -2424832,
+  "recommendation": "do_not_run_anon_arm",
+  "reasons": [
+   "pswpout_rate_ok",
+   "cold_evidence_none"
+  ]
+ },
+ "preflight_command": [
+  "scripts/r13_effect_experiment.py",
+  "--preflight",
+  "--stage",
+  "1",
+  "--zram-path",
+  "/sys/block/zram1",
+  "--window-ms",
+  "1000"
+ ]
+}

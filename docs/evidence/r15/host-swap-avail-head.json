@@ -1,0 +1,95 @@
+{
+ "generated_utc": "2026-12-27T16:46:15Z",
+ "read_only": true,
+ "method": "root gdb read of /proc/kcore using runtime addresses from /proc/kallsyms; read swap_info array, swap_avail_head, swap_active_head, and per-CPU percpu_swap_cluster (per-CPU vmalloc read failed)",
+ "caveats": [
+  "read without holding swap_avail_lock; repeated reads showed the same swap_avail_head order",
+  "per-CPU percpu_swap_cluster memory could not be read (vmalloc address not accessible via /proc/kcore in this setup)",
+  "preliminary observation; needs tracing or further verification before claiming a kernel bug"
+ ],
+ "swap_info": [
+  {
+   "path": "swapfile",
+   "prio": 0,
+   "avail_prio": 0,
+   "inuse_pages": 257578,
+   "pages": 4048540,
+   "flags": "0x93"
+  },
+  {
+   "path": "zram0",
+   "prio": 100,
+   "avail_prio": -100,
+   "inuse_pages": 248940,
+   "pages": 4047359,
+   "flags": "0x1e57"
+  },
+  {
+   "path": "swapfile2",
+   "prio": 0,
+   "avail_prio": 0,
+   "inuse_pages": 7068317,
+   "pages": 8388607,
+   "flags": "0x93"
+  },
+  {
+   "path": "zram1",
+   "prio": 200,
+   "avail_prio": -200,
+   "inuse_pages": 192756,
+   "pages": 262143,
+   "flags": "0x1853"
+  }
+ ],
+ "swap_avail_head_order": [
+  {
+   "path": "zram1",
+   "prio": 200,
+   "avail_prio": -200
+  },
+  {
+   "path": "swapfile2",
+   "prio": 0,
+   "avail_prio": 0
+  },
+  {
+   "path": "zram0",
+   "prio": 100,
+   "avail_prio": -100
+  },
+  {
+   "path": "swapfile",
+   "prio": 0,
+   "avail_prio": 0
+  }
+ ],
+ "swap_active_head_order": [
+  {
+   "path": "zram1",
+   "prio": 200,
+   "avail_prio": -200
+  },
+  {
+   "path": "zram0",
+   "prio": 100,
+   "avail_prio": -100
+  },
+  {
+   "path": "swapfile",
+   "prio": 0,
+   "avail_prio": 0
+  },
+  {
+   "path": "swapfile2",
+   "prio": 0,
+   "avail_prio": 0
+  }
+ ],
+ "observations": [
+  "swap_active_head is ordered by priority: zram1(-200), zram0(-100), swapfile(0), swapfile2(0)",
+  "swap_avail_head is not ordered by avail_list.prio: zram1(-200), swapfile2(0), zram0(-100), swapfile(0)",
+  "zram0 (prio 100) appears after swapfile2 (prio 0) in swap_avail_head; slow path iterates swap_avail_head in this order",
+  "Adding zram1 (prio 200) put it first in swap_avail_head and all tested CPUs' new swap-outs went to zram1",
+  "This suggests the slow-path list order, not only the per-CPU cache, is a key factor; the per-CPU cache was not read"
+ ]
+}
