@@ -703,7 +703,7 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertEqual(r19c._runtime_gate(
             short_probe, short_base, short_base, cfg), [])
         big_probe = {
-            "monotonic": 0.36,
+            "monotonic": 5.0,
             "scope": {"workingset_refault_file": 1000,
                       "workingset_refault_anon": 0},
             "workload": {"p95_ms": 2.0, "errors": 0},
@@ -712,6 +712,32 @@ class R19CAnalysisTest(unittest.TestCase):
             big_probe, short_base, short_base, cfg)
         self.assertTrue(any(r.startswith("scope_refault_file_rate")
                             for r in big_reasons), big_reasons)
+        burst_base = {
+            "monotonic": 0.0,
+            "scope": {"workingset_refault_file": 9899,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        burst_probe = {
+            "monotonic": 0.5,
+            "scope": {"workingset_refault_file": 9987,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        self.assertEqual(r19c._runtime_gate(
+            burst_probe, burst_base, burst_base, cfg,
+            scope_baseline=burst_base), [])
+        sustained = {
+            "monotonic": 30.0,
+            "scope": {"workingset_refault_file": 11899,
+                      "workingset_refault_anon": 0},
+            "workload": {"p95_ms": 2.0, "errors": 0},
+        }
+        sustained_reasons = r19c._runtime_gate(
+            sustained, burst_base, burst_probe, cfg,
+            scope_baseline=burst_base)
+        self.assertTrue(any(r.startswith("scope_refault_file_rate")
+                            for r in sustained_reasons), sustained_reasons)
         missing = {
             "monotonic": 0.36,
             "scope": {},
