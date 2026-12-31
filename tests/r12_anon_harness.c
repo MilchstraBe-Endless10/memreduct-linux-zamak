@@ -76,7 +76,7 @@ int main(int argc, char **argv)
            "\"preflight_zram_delta\":%lld,\"preflight_window_ms\":%lld,"
            "\"backend\":%d,\"backend_name\":\"%s\",\"risk\":%d,"
            "\"risk_name\":\"%s\",\"zram_receiving\":%d,"
-           "\"disk_swap_receiving\":%d,\"zram_only_claim\":%d}\n",
+           "\"disk_swap_receiving\":%d,\"zram_only_observed\":%d}\n",
            (long long)r.status, mr_anon_status_name(r.status),
            (long long)r.stop, mr_anon_stop_name(r.stop),
            (unsigned long long)r.requested_bytes,
@@ -117,6 +117,6 @@ int main(int argc, char **argv)
            (int)r.backend_observed, mr_anon_backend_name(r.backend_observed),
            (int)r.backend_risk, mr_anon_risk_name(r.backend_risk),
            (int)r.zram_receiving, (int)r.disk_swap_receiving,
-           (int)r.zram_only_claim);
+           (int)r.zram_only_observed);
     return 0;
 }

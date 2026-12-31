@@ -112,7 +112,7 @@ static void print_anon(const struct mr_anon_result *r) {
            "\"preflight_pswpout\":%lld,\"preflight_disk_delta\":%lld,"
            "\"preflight_zram_delta\":%lld,\"preflight_window_ms\":%lld,"
            "\"backend\":%d,\"backend_name\":\"%s\",\"risk\":%d,\"risk_name\":\"%s\","
-           "\"zram_receiving\":%d,\"disk_swap_receiving\":%d,\"zram_only_claim\":%d,"
+           "\"zram_receiving\":%d,\"disk_swap_receiving\":%d,\"zram_only_observed\":%d,"
            "\"writes\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
            (long long)r->status, (long long)r->stop,
            mr_anon_stop_name(r->stop), mr_anon_status_name(r->status),
@@ -154,7 +154,7 @@ static void print_anon(const struct mr_anon_result *r) {
            (int)r->backend_observed, mr_anon_backend_name(r->backend_observed),
            (int)r->backend_risk, mr_anon_risk_name(r->backend_risk),
            (int)r->zram_receiving, (int)r->disk_swap_receiving,
-           (int)r->zram_only_claim,
+           (int)r->zram_only_observed,
            g_calls, g_first, g_last);
 }
 
@@ -348,6 +348,8 @@ class AnonReclaimTest(unittest.TestCase):
                         max(0, anon_mib - inactive_anon_mib) * MIB,
                         refault_pages))
         open(os.path.join(self.scope, "memory.reclaim"), "w").close()
+        with open(os.path.join(self.scope, "memory.swap.current"), "w") as f:
+            f.write("0\n")
         with open(self.zram, "w") as f:
             f.write("%d %d %d %d %d 0 0 0 0\n" % (
                 zram_orig, zram_compr, zram_used, zram_limit, zram_max_used))
@@ -569,6 +571,8 @@ class AnonReclaimTest(unittest.TestCase):
                         inactive_file_mib * MIB, inactive_anon_mib * MIB,
                         max(0, 128 - inactive_anon_mib) * MIB))
         open(os.path.join(scope, "memory.reclaim"), "w").close()
+        with open(os.path.join(scope, "memory.swap.current"), "w") as f:
+            f.write("0\n")
         with open(os.path.join(sys_root, "block/zram0/mm_stat"), "w") as f:
             f.write("%d %d %d 0 %d 0 0 0 0\n" % (
                 1 * GIB, 256 * MIB, 256 * MIB, 4 * GIB))

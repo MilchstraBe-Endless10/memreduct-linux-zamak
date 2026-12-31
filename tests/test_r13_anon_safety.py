@@ -9,7 +9,7 @@ Covered:
   window fail closed;
 - run refusals before any write: disk backend, high swap rate, unhealthy zram,
   unknown backend, PSI high, missing swaps/meminfo, symlinked memory.reclaim;
-- MEDIUM risk halves the budget; observed backend/risk/zram_only_claim are
+- MEDIUM risk halves the budget; observed backend/risk/zram_only_observed are
   reported separately from requested/accepted/scope deltas;
 - per-batch disk backend stops stickily; per-batch mixed downgrades the claim;
   identity change (memory.reclaim replaced by a symlink) stops stickily;
@@ -86,6 +86,12 @@ static long hook(int fd, const char *text, unsigned long len) {
     if (g_calls == 0) snprintf(g_first, sizeof g_first, "%s", text);
     snprintf(g_last, sizeof g_last, "%s", text);
     g_calls++;
+    if (g_calls == 1 && g_scope_dir && !strcmp(g_behaviour, "accept")) {
+        char sp[512];
+        snprintf(sp, sizeof sp, "%s/memory.swap.current", g_scope_dir);
+        FILE *sf = fopen(sp, "w");
+        if (sf) { fputs("33554432\n", sf); fclose(sf); }
+    }
     if (!strcmp(g_behaviour, "symlink_reclaim") && g_calls == 1 &&
         g_scope_dir) {
         char p[512], t[512];
@@ -117,7 +123,8 @@ static void print_anon(const struct mr_anon_result *r) {
            "\"anon_drop\":%lld,\"file_drop\":%lld,"
            "\"zram_orig_delta\":%lld,\"zram_compr_delta\":%lld,"
            "\"zram_used_delta\":%lld,\"zram_swap_used_delta\":%lld,"
-           "\"disk_swap_used_delta\":%lld,\"mem_delta\":%lld,"
+           "\"disk_swap_used_delta\":%lld,\"scope_swap_delta\":%lld,"
+           "\"scope_swap_observed\":%d,\"mem_delta\":%lld,"
            "\"psi_before\":%lld,\"psi_after\":%lld,\"psi_peak\":%lld,"
            "\"refault_delta\":%lld,\"swap_in\":%lld,\"swap_out\":%lld,"
            "\"swap_rate\":%lld,\"scope_local_net\":%lld,"
@@ -125,7 +132,7 @@ static void print_anon(const struct mr_anon_result *r) {
            "\"preflight_zram_delta\":%lld,\"preflight_window_ms\":%lld,"
            "\"backend\":%d,\"backend_name\":\"%s\",\"risk\":%d,"
            "\"risk_name\":\"%s\",\"zram_receiving\":%d,"
-           "\"disk_swap_receiving\":%d,\"zram_only_claim\":%d,"
+           "\"disk_swap_receiving\":%d,\"zram_only_observed\":%d,"
            "\"writes\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
            (long long)r->status, (long long)r->stop,
            mr_anon_stop_name(r->stop), mr_anon_status_name(r->status),
@@ -141,6 +148,8 @@ static void print_anon(const struct mr_anon_result *r) {
            (long long)r->zram_used_delta_bytes,
            (long long)r->zram_swap_used_delta_bytes,
            (long long)r->disk_swap_used_delta_bytes,
+           (long long)r->scope_swap_current_delta_bytes,
+           (int)r->scope_swap_observed,
            (long long)r->mem_available_delta_bytes,
            (long long)r->psi_before_centi, (long long)r->psi_after_centi,
            (long long)r->psi_peak_centi,
@@ -155,25 +164,27 @@ static void print_anon(const struct mr_anon_result *r) {
            (int)r->backend_observed, mr_anon_backend_name(r->backend_observed),
            (int)r->backend_risk, mr_anon_risk_name(r->backend_risk),
            (int)r->zram_receiving, (int)r->disk_swap_receiving,
-           (int)r->zram_only_claim, g_calls, g_first, g_last);
+           (int)r->zram_only_observed, g_calls, g_first, g_last);
 }
 
 static void print_sched(const struct mr_sched_result *r) {
     printf("{\"status\":%lld,\"stop\":%lld,\"mech\":%lld,\"scope\":\"%s\","
            "\"requested\":%lld,\"accepted\":%lld,\"anon_stop\":%lld,"
            "\"anon_backend\":%d,\"anon_backend_risk\":%d,"
-           "\"anon_zram_only_claim\":%d,\"anon_scope_anon_drop\":%lld,"
+           "\"anon_zram_only_observed\":%d,\"anon_scope_anon_drop\":%lld,"
            "\"anon_mem_delta\":%lld,\"anon_zram_used_delta\":%lld,"
-           "\"anon_disk_swap_used_delta\":%lld}\n",
+           "\"anon_disk_swap_used_delta\":%lld,"
+           "\"anon_scope_swap_delta\":%lld}\n",
            (long long)r->status, (long long)r->stop,
            (long long)r->mechanism, r->scope,
            (long long)r->requested_bytes, (long long)r->accepted_bytes,
            (long long)r->anon_stop, (int)r->anon_backend,
-           (int)r->anon_backend_risk, (int)r->anon_zram_only_claim,
+           (int)r->anon_backend_risk, (int)r->anon_zram_only_observed,
            (long long)r->anon_scope_anon_drop_bytes,
            (long long)r->anon_mem_available_delta_bytes,
            (long long)r->anon_zram_used_delta_bytes,
-           (long long)r->anon_disk_swap_used_delta_bytes);
+           (long long)r->anon_disk_swap_used_delta_bytes,
+           (long long)r->anon_scope_swap_current_delta_bytes);
 }
 
 int main(int argc, char **argv) {
@@ -292,7 +303,14 @@ int main(int argc, char **argv) {
         struct mr_sched_scope s;
         memset(&s, 0, sizeof s);
         snprintf(s.name, sizeof s.name, "%s", argv[4]);
+        static char sched_scope_dir[512];
+        snprintf(sched_scope_dir, sizeof sched_scope_dir,
+                 "%s/fs/cgroup/user.slice/user-%d.slice/user@%d.service/"
+                 "app.slice/%s", argv[2], (int)geteuid(), (int)geteuid(),
+                 argv[4]);
+        g_scope_dir = sched_scope_dir;
         g_preflight = argv[7];
+        mr_anon_set_write_hook(hook);
         mr_anon_set_preflight_hook(preflight_hook);
         int64_t accepted = 0;
         struct mr_sched_anon_report rep;
@@ -301,13 +319,15 @@ int main(int argc, char **argv) {
         printf("{\"rc\":%lld,\"accepted\":%lld,\"anon_stop\":%lld,"
                "\"backend\":%d,\"risk\":%d,\"zram_only\":%d,"
                "\"scope_anon_drop\":%lld,\"mem_delta\":%lld,"
-               "\"zram_used_delta\":%lld,\"disk_swap_used_delta\":%lld}\n",
+               "\"zram_used_delta\":%lld,\"disk_swap_used_delta\":%lld,"
+               "\"scope_swap_delta\":%lld}\n",
                (long long)rc, (long long)accepted, (long long)rep.anon_stop,
-               rep.backend_observed, rep.backend_risk, rep.zram_only_claim,
+               rep.backend_observed, rep.backend_risk, rep.zram_only_observed,
                (long long)rep.scope_anon_drop_bytes,
                (long long)rep.mem_available_delta_bytes,
                (long long)rep.zram_used_delta_bytes,
-               (long long)rep.disk_swap_used_delta_bytes);
+               (long long)rep.disk_swap_used_delta_bytes,
+               (long long)rep.scope_swap_current_delta_bytes);
         return 0;
     }
     if (!strcmp(argv[1], "sched-round")) {
@@ -332,7 +352,14 @@ int main(int argc, char **argv) {
         ev.now_ms = strtoull(argv[5], NULL, 10);
         ev.mem_available = strtoull(argv[6], NULL, 10);
         ev.psi_some_centi = (uint32_t)strtoul(argv[7], NULL, 10);
+        static char round_scope_dir[512];
+        snprintf(round_scope_dir, sizeof round_scope_dir,
+                 "%s/fs/cgroup/user.slice/user-%d.slice/user@%d.service/"
+                 "app.slice/app-r13-test.scope", argv[2], (int)geteuid(),
+                 (int)geteuid());
+        g_scope_dir = round_scope_dir;
         g_preflight = "zram";
+        mr_anon_set_write_hook(hook);
         mr_anon_set_preflight_hook(preflight_hook);
         struct mr_sched_state state;
         mr_sched_state_init(&state);
@@ -405,6 +432,8 @@ class AnonSafetyTest(unittest.TestCase):
                         max(0, anon_mib - inactive_anon_mib) * MIB,
                         refault_pages))
         open(os.path.join(self.scope, "memory.reclaim"), "w").close()
+        with open(os.path.join(self.scope, "memory.swap.current"), "w") as f:
+            f.write("0\n")
         with open(self.zram, "w") as f:
             f.write("%d %d %d %d %d 0 0 0 0\n" % (
                 zram_orig, zram_compr, zram_used, zram_limit, zram_max_used))
@@ -534,6 +563,9 @@ class AnonSafetyTest(unittest.TestCase):
         r = self.preflight(window=0, zram_orig=1 * MIB, pswpout=100)
         self.assertEqual(r["rc"], -1)
         self.assertEqual(r["reason"], "invalid_window")
+        r2 = self.preflight(window=50, zram_orig=1 * MIB, pswpout=100)
+        self.assertEqual(r2["rc"], -1)
+        self.assertEqual(r2["reason"], "invalid_window")
 
     # -- run refusals before any write -----------------------------------
     def test_disk_backend_refused_before_write(self):
@@ -543,7 +575,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["writes"], 0)
         self.assertEqual(r["backend_name"], "disk")
         self.assertEqual(r["risk_name"], "high")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_high_swap_rate_refused_before_write(self):
         r = self.run_anon(preflight="highrate")
@@ -572,6 +604,25 @@ class AnonSafetyTest(unittest.TestCase):
 
     def test_missing_swaps_refused(self):
         os.unlink(self.swaps)
+        r = self.run_anon()
+        self.assertEqual(r["status"], 3)
+        self.assertEqual(r["stop_name"], "swap_measurement")
+        self.assertEqual(r["writes"], 0)
+
+    def test_missing_scope_swap_current_refused(self):
+        os.unlink(os.path.join(self.scope, "memory.swap.current"))
+        r = self.run_anon()
+        self.assertEqual(r["status"], 3)
+        self.assertEqual(r["stop_name"], "swap_measurement")
+        self.assertEqual(r["writes"], 0)
+
+    def test_symlinked_scope_swap_current_refused(self):
+        p = os.path.join(self.scope, "memory.swap.current")
+        os.unlink(p)
+        other = os.path.join(self.scope, "other_swap")
+        with open(other, "w") as f:
+            f.write("0\n")
+        os.symlink(other, p)
         r = self.run_anon()
         self.assertEqual(r["status"], 3)
         self.assertEqual(r["stop_name"], "swap_measurement")
@@ -622,7 +673,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["acc_batches"], 2)
         self.assertEqual(r["backend_name"], "mixed")
         self.assertEqual(r["risk_name"], "medium")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_zram_low_reports_separate_fields_and_scope_local_net(self):
         r = self.run_anon(
@@ -634,12 +685,23 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["stop_name"], "budget_met")
         self.assertEqual(r["backend_name"], "zram")
         self.assertEqual(r["risk_name"], "low")
-        self.assertEqual(r["zram_only_claim"], 1)
+        self.assertEqual(r["zram_only_observed"], 1)
+        self.assertEqual(r["scope_swap_delta"], 32 * MIB)
+        self.assertEqual(r["scope_swap_observed"], 1)
         self.assertEqual(r["anon_drop"], 32 * MIB)
         self.assertEqual(r["zram_used_delta"], 0)
         self.assertEqual(r["disk_swap_used_delta"], 0)
         self.assertEqual(r["scope_local_net"], 32 * MIB)
         self.assertEqual(r["mem_delta"], 0)
+
+    def test_global_zram_growth_without_scope_swap_is_not_observed(self):
+        r = self.run_anon(behaviour="accept_no_scope_swap")
+        self.assertEqual(r["status"], 0)
+        self.assertEqual(r["backend_name"], "zram")
+        self.assertEqual(r["risk_name"], "low")
+        self.assertEqual(r["scope_swap_delta"], 0)
+        self.assertEqual(r["scope_swap_observed"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_per_batch_disk_backend_stops_stickily(self):
         r = self.run_anon(
@@ -653,7 +715,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["acc_batches"], 1)
         self.assertEqual(r["backend_name"], "mixed")
         self.assertEqual(r["risk_name"], "high")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_per_batch_mixed_downgrades_claim(self):
         r = self.run_anon(
@@ -670,7 +732,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["accepted"], 128 * MIB)
         self.assertEqual(r["backend_name"], "mixed")
         self.assertEqual(r["risk_name"], "medium")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_per_batch_disk_occupancy_decrease_does_not_stop(self):
         r = self.run_anon(
@@ -683,7 +745,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["accepted"], 128 * MIB)
         self.assertEqual(r["backend_name"], "zram")
         self.assertEqual(r["risk_name"], "low")
-        self.assertEqual(r["zram_only_claim"], 1)
+        self.assertEqual(r["zram_only_observed"], 1)
 
     def test_identity_change_stops_stickily(self):
         r = self.run_anon(behaviour="symlink_reclaim")
@@ -736,6 +798,8 @@ class AnonSafetyTest(unittest.TestCase):
                         128 * MIB, inactive_anon_mib * MIB,
                         max(0, 128 - inactive_anon_mib) * MIB))
         open(os.path.join(scope, "memory.reclaim"), "w").close()
+        with open(os.path.join(scope, "memory.swap.current"), "w") as f:
+            f.write("0\n")
         with open(os.path.join(sys_root, "block/zram0/mm_stat"), "w") as f:
             f.write("%d %d %d 0 %d 0 0 0 0\n" % (
                 1 * GIB, 256 * MIB, 256 * MIB, 4 * GIB))
@@ -779,6 +843,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["backend"], 1)
         self.assertEqual(r["risk"], 1)
         self.assertEqual(r["zram_only"], 1)
+        self.assertEqual(r["scope_swap_delta"], 32 * MIB)
         self.assertEqual(r["anon_stop"], 17)
 
     def test_sched_round_carries_r13_fields(self):
@@ -792,7 +857,7 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["anon_stop"], 17)
         self.assertEqual(r["anon_backend"], 1)
         self.assertEqual(r["anon_backend_risk"], 1)
-        self.assertEqual(r["anon_zram_only_claim"], 1)
+        self.assertEqual(r["anon_zram_only_observed"], 1)
         self.assertEqual(r["anon_scope_anon_drop"], 0)
         self.assertEqual(r["anon_zram_used_delta"], 0)
         self.assertEqual(r["anon_disk_swap_used_delta"], 0)

@@ -60,7 +60,7 @@ struct mr_plan_candidate {
     int64_t reaccess_cost_ms;
     uint64_t request_budget_bytes;
     enum mr_plan_stop stop;
-    int zram_only_claim;
+    int zram_only_observed;
     char reason[160];
 };
 
@@ -69,7 +69,7 @@ struct mr_plan {
     struct mr_plan_candidate file_first;
     struct mr_plan_candidate anon;
     enum mr_plan_stop stop;
-    int zram_only_claim;
+    int zram_only_observed;
     char reason[160];
 };
 

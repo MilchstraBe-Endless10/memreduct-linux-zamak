@@ -271,6 +271,32 @@ static int read_scope_stats(int scope_fd, struct scope_stats *out)
     return found ? 0 : -1;
 }
 
+static int read_scope_swap_current(int scope_fd, int64_t *out)
+{
+    if (!out) return -1;
+    *out = -1;
+    int fd = openat(scope_fd, "memory.swap.current",
+                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+    char text[64];
+    ssize_t got = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (got <= 0) return -1;
+    text[got] = '\0';
+    char *end = NULL;
+    errno = 0;
+    unsigned long long v = strtoull(text, &end, 10);
+    if (end == text || errno != 0) return -1;
+    *out = (int64_t)v;
+    return 0;
+}
+
 static int check_scope_identity(int scope_fd)
 {
     struct stat st;
@@ -346,6 +372,7 @@ void mr_anon_config_default(struct mr_anon_config *cfg)
     cfg->batch_pause_ms = 50;
     cfg->disk_swap_activity_limit_pages_per_s = 2000;
     cfg->preflight_window_ms = 200;
+    cfg->min_preflight_window_ms = 100;
     cfg->medium_risk_budget_percent = 50;
     cfg->zram_mm_stat_path = "/sys/block/zram0/mm_stat";
     cfg->zram_disksize_path = "/sys/block/zram0/disksize";
@@ -406,7 +433,8 @@ int mr_anon_preflight_evaluate(struct mr_anon_preflight *pf,
         mr_anon_config_default(&local);
         cfg = &local;
     }
-    if (pf->window_ms <= 0) {
+    if (pf->window_ms <= 0 ||
+        pf->window_ms < (int64_t)cfg->min_preflight_window_ms) {
         pf->valid = 0;
         snprintf(pf->reason, sizeof pf->reason, "invalid_window");
         return -1;
@@ -473,6 +501,7 @@ static void fill_preflight_from_reads(struct mr_anon_preflight *pf,
                                       const struct swaps_stats *s1,
                                       int64_t in0, int64_t out0,
                                       int64_t in1, int64_t out1,
+                                      int64_t scope_swap0, int64_t scope_swap1,
                                       int64_t psi1, int64_t window_ms,
                                       int zram_healthy)
 {
@@ -484,6 +513,7 @@ static void fill_preflight_from_reads(struct mr_anon_preflight *pf,
     pf->zram_used_delta_bytes = z1->used - z0->used;
     pf->zram_swap_used_delta_bytes = s1->zram_used - s0->zram_used;
     pf->disk_swap_used_delta_bytes = s1->disk_used - s0->disk_used;
+    pf->scope_swap_current_delta_bytes = scope_swap1 - scope_swap0;
     pf->psi_some_avg10_centi = psi1;
     pf->zram_healthy = zram_healthy;
 }
@@ -508,6 +538,8 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     out->zram_swap_used_delta_bytes = -1;
     out->disk_swap_used_before = out->disk_swap_used_after = -1;
     out->disk_swap_used_delta_bytes = -1;
+    out->scope_swap_current_before = out->scope_swap_current_after = -1;
+    out->scope_swap_current_delta_bytes = -1;
     out->mem_available_before = out->mem_available_after = -1;
     out->mem_available_delta_bytes = -1;
     out->psi_before_centi = out->psi_after_centi = out->psi_peak_centi = -1;
@@ -518,12 +550,14 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     out->preflight_pswpout_pages_per_s = -1;
     out->preflight_disk_swap_delta_bytes = -1;
     out->preflight_zram_delta_bytes = -1;
+    out->preflight_scope_swap_delta_bytes = -1;
     out->preflight_window_ms = -1;
     out->backend_observed = MR_ANON_BACKEND_UNKNOWN;
     out->backend_risk = MR_ANON_RISK_UNKNOWN;
     out->zram_receiving = 0;
     out->disk_swap_receiving = 0;
-    out->zram_only_claim = 0;
+    out->scope_swap_observed = 0;
+    out->zram_only_observed = 0;
 
     struct mr_anon_config local;
     if (!cfg) {
@@ -571,6 +605,12 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     out->scope_anon_before = s0.anon;
     out->scope_file_before = s0.file;
     out->scope_inactive_anon_before = s0.inactive_anon;
+    int64_t scope_swap_before = -1;
+    if (read_scope_swap_current(scope_fd, &scope_swap_before) != 0) {
+        set_refused(out, MR_ANON_STOP_SWAP_MEASUREMENT);
+        return 0;
+    }
+    out->scope_swap_current_before = scope_swap_before;
     if (s0.anon < (int64_t)cfg->min_scope_anon_bytes) {
         set_refused(out, MR_ANON_STOP_NO_ANON);
         return 0;
@@ -709,17 +749,18 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         int64_t t1 = now_ms();
         struct zram_stats z1;
         struct swaps_stats sw1;
-        int64_t in1 = -1, out1 = -1;
+        int64_t in1 = -1, out1 = -1, scope_swap1 = -1;
         int64_t psi1 = parse_psi_some_centi(psi_path);
         if (parse_zram(zram_path, &z1) != 0 ||
             parse_swaps(swaps_path, &sw1) != 0 ||
-            parse_vmstat_swap(vmstat_path, &in1, &out1) != 0 || psi1 < 0) {
+            parse_vmstat_swap(vmstat_path, &in1, &out1) != 0 || psi1 < 0 ||
+            read_scope_swap_current(scope_fd, &scope_swap1) != 0) {
             set_refused(out, MR_ANON_STOP_SWAP_MEASUREMENT);
             return 0;
         }
         fill_preflight_from_reads(&pf, &z0, &z1, &sw0, &sw1, swap_in0,
-                                  swap_out0, in1, out1, psi1, t1 - t0,
-                                  zram_healthy);
+                                  swap_out0, in1, out1, scope_swap_before,
+                                  scope_swap1, psi1, t1 - t0, zram_healthy);
         if (mr_anon_preflight_evaluate(&pf, cfg) != 0) {
             set_refused(out, MR_ANON_STOP_SWAP_MEASUREMENT);
             return 0;
@@ -728,6 +769,8 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     out->preflight_pswpout_pages_per_s = pf.pswpout_pages_per_s;
     out->preflight_disk_swap_delta_bytes = pf.disk_swap_used_delta_bytes;
     out->preflight_zram_delta_bytes = pf.zram_orig_delta_bytes;
+    out->preflight_scope_swap_delta_bytes =
+        pf.scope_swap_current_delta_bytes;
     out->preflight_window_ms = pf.window_ms;
     out->backend_observed = pf.backend_observed;
     out->backend_risk = pf.risk;
@@ -772,6 +815,8 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     int saw_zram = out->zram_receiving;
     int saw_disk = out->disk_swap_receiving;
     int worst_risk = pf.risk;
+    int64_t scope_swap_total = 0;
+    int scope_swap_measured = 0;
 
     while (requested < request && attempted < max_batches) {
         if (check_scope_identity(scope_fd) != 0) {
@@ -801,9 +846,14 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         struct zram_stats zb, za;
         struct swaps_stats swb, swa;
         int64_t in_b = -1, out_b = -1, in_a = -1, out_a = -1;
+        int64_t scope_swap_b = -1, scope_swap_a = -1;
         if (read_scope_stats(scope_fd, &sb) != 0 ||
             parse_zram(zram_path, &zb) != 0) {
             stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
+            break;
+        }
+        if (read_scope_swap_current(scope_fd, &scope_swap_b) != 0) {
+            stop = MR_ANON_STOP_SWAP_MEASUREMENT;
             break;
         }
         if (parse_swaps(swaps_path, &swb) != 0) {
@@ -838,6 +888,10 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
             stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
             break;
         }
+        if (read_scope_swap_current(scope_fd, &scope_swap_a) != 0) {
+            stop = MR_ANON_STOP_SWAP_MEASUREMENT;
+            break;
+        }
         if (parse_swaps(swaps_path, &swa) != 0) {
             stop = MR_ANON_STOP_SWAP_MEASUREMENT;
             break;
@@ -870,6 +924,8 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         swap_in_total += in_a - in_b;
         int64_t out_delta = out_a - out_b;
         swap_out_total += out_delta;
+        scope_swap_total += scope_swap_a - scope_swap_b;
+        scope_swap_measured = 1;
         int64_t dt = t1 - t0;
         if (dt < 1) dt = 1;
         int64_t expected_pages = (int64_t)(bytes / PAGE_BYTES);
@@ -956,6 +1012,9 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     int have_final = read_scope_stats(scope_fd, &sf) == 0;
     int have_zfinal = parse_zram(zram_path, &zf) == 0;
     int have_swfinal = parse_swaps(swaps_path, &swf) == 0;
+    int64_t scope_swap_after = -1;
+    int have_scope_swap_final =
+        read_scope_swap_current(scope_fd, &scope_swap_after) == 0;
     int64_t mem_after = parse_meminfo_bytes(meminfo_path, "MemAvailable");
     if (have_final) {
         out->scope_anon_after = sf.anon;
@@ -974,6 +1033,13 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     if (have_swfinal) {
         out->zram_swap_used_after = swf.zram_used;
         out->disk_swap_used_after = swf.disk_used;
+    }
+    if (have_scope_swap_final) {
+        out->scope_swap_current_after = scope_swap_after;
+        if (out->scope_swap_current_before >= 0)
+            out->scope_swap_current_delta_bytes =
+                out->scope_swap_current_after -
+                out->scope_swap_current_before;
     }
     if (mem_after >= 0) out->mem_available_after = mem_after;
     int64_t psi_final = parse_psi_some_centi(psi_path);
@@ -1033,9 +1099,16 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     out->zram_receiving = saw_zram;
     out->disk_swap_receiving = saw_disk;
     out->backend_risk = worst_risk;
-    out->zram_only_claim = out->backend_observed == MR_ANON_BACKEND_ZRAM &&
-                           saw_zram && !saw_disk &&
-                           worst_risk == MR_ANON_RISK_LOW && zram_healthy;
+    out->scope_swap_observed =
+        (out->scope_swap_current_delta_bytes > 0) ||
+        (scope_swap_measured && scope_swap_total > 0);
+    /* Observation semantics only: ZRAM received new swap, disk swap did not
+     * grow, zram is healthy, risk stayed LOW, and the target scope's own
+     * memory.swap.current grew.  This is still not a causal guarantee. */
+    out->zram_only_observed =
+        out->backend_observed == MR_ANON_BACKEND_ZRAM &&
+        saw_zram && !saw_disk && worst_risk == MR_ANON_RISK_LOW &&
+        zram_healthy && out->scope_swap_observed;
     if (accepted == 0) {
         out->status = (stop == MR_ANON_STOP_NONE) ? MR_ANON_STOPPED
                                                   : MR_ANON_REFUSED;

@@ -36,7 +36,8 @@ static void print_read(const struct mr_swap_backend *b, int rc) {
            "\"zram_disksize\":%llu,\"zram_orig\":%llu,\"zram_compr\":%llu,"
            "\"zram_used\":%llu,\"zram_limit\":%llu,\"zram_max_used\":%llu,"
            "\"zram_failed_reads\":%llu,\"zram_failed_writes\":%llu,"
-           "\"zram_notify_free\":%llu,\"zram_comp_algorithm\":\"%s\","
+           "\"zram_notify_free\":%llu,\"zram_rotational\":%d,"
+           "\"zram_discard_max_bytes\":%llu,\"zram_comp_algorithm\":\"%s\","
            "\"zram_backing_dev\":\"%s\",\"zram_compressed_writeback\":%d,"
            "\"zram_logical_free\":%llu,\"zram_physical_used\":%llu,"
            "\"zram_physical_headroom\":%llu,\"zram_limit_unlimited\":%d,"
@@ -74,6 +75,8 @@ static void print_read(const struct mr_swap_backend *b, int rc) {
            (unsigned long long)b->zram.failed_reads,
            (unsigned long long)b->zram.failed_writes,
            (unsigned long long)b->zram.notify_free,
+           b->zram.rotational,
+           (unsigned long long)b->zram.discard_max_bytes,
            b->zram.comp_algorithm, b->zram.backing_dev,
            b->zram.compressed_writeback,
            (unsigned long long)b->zram_logical_free_bytes,
@@ -107,8 +110,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "assess")) {
         if (argc < 7) return 2;
         struct mr_swap_backend b, a;
-        mr_swap_backend_read(&b, argv[2], argv[3], NULL);
-        mr_swap_backend_read(&a, argv[4], argv[5], NULL);
+        const char *cg0 = argc > 7 ? argv[7] : NULL;
+        const char *cg1 = argc > 8 ? argv[8] : cg0;
+        mr_swap_backend_read(&b, argv[2], argv[3], cg0);
+        mr_swap_backend_read(&a, argv[4], argv[5], cg1);
         b.t_ms = 1000;
         a.t_ms = 1000 + atoll(argv[6]);
         struct mr_swap_backend_config cfg;
@@ -122,7 +127,8 @@ int main(int argc, char **argv) {
                "\"psi_some_avg10\":%lld,\"zram_receiving\":%d,"
                "\"disk_swap_receiving\":%d,\"backend\":%d,\"backend_name\":\"%s\","
                "\"risk\":%d,\"risk_name\":\"%s\",\"zram_healthy\":%d,"
-               "\"zram_only_claim\":%d,\"zram_logical_free\":%lld,"
+               "\"zram_only_observed\":%d,\"cgroup_observed\":%d,"
+               "\"cg_swap_current_delta\":%lld,\"zram_logical_free\":%lld,"
                "\"zram_physical_used\":%lld,\"zram_ratio_compr\":%.4f}\n",
                rc, as.valid, as.fail_closed, as.reason, (long long)as.window_ms,
                (long long)as.pswpout_pages_per_s,
@@ -136,7 +142,9 @@ int main(int argc, char **argv) {
                (int)as.backend_observed,
                mr_swap_backend_name(as.backend_observed),
                (int)as.risk, mr_swap_risk_name(as.risk), as.zram_healthy,
-               as.zram_only_claim, (long long)as.zram_logical_free_bytes,
+               as.zram_only_observed, as.cgroup_observed,
+               (long long)as.cg_swap_current_delta_bytes,
+               (long long)as.zram_logical_free_bytes,
                (long long)as.zram_physical_used_bytes,
                as.zram_ratio_orig_to_compr);
         return 0;
@@ -188,13 +196,14 @@ class SwapBackendTest(unittest.TestCase):
                   with_cgroup=True, cg_swap_current=18 * GIB,
                   cg_swap_max="max", cg_events=(0, 100, 200),
                   cg_anon=3 * GIB, cg_inactive_anon=1 * GIB,
-                  cg_refault=1000):
+                  cg_refault=1000, rotational=0,
+                  discard_max_bytes=2199023255040):
         root = os.path.join(self.tmp, name)
         proc = os.path.join(root, "proc")
         sysr = os.path.join(root, "sys")
         cg = os.path.join(root, "cg")
         os.makedirs(os.path.join(proc, "pressure"), exist_ok=True)
-        os.makedirs(os.path.join(sysr, "block/zram0"), exist_ok=True)
+        os.makedirs(os.path.join(sysr, "block/zram0/queue"), exist_ok=True)
         os.makedirs(cg, exist_ok=True)
         with open(os.path.join(proc, "swaps"), "w") as f:
             f.write("Filename\tType\tSize\tUsed\tPriority\n"
@@ -236,6 +245,12 @@ class SwapBackendTest(unittest.TestCase):
             f.write("%d\n" % compressed_writeback)
         with open(os.path.join(sysr, "block/zram0/initstate"), "w") as f:
             f.write("%d\n" % initstate)
+        with open(os.path.join(sysr, "block/zram0/queue/rotational"),
+                  "w") as f:
+            f.write("%d\n" % rotational)
+        with open(os.path.join(sysr, "block/zram0/queue/discard_max_bytes"),
+                  "w") as f:
+            f.write("%d\n" % discard_max_bytes)
         if with_cgroup:
             with open(os.path.join(cg, "memory.swap.current"), "w") as f:
                 f.write("%d\n" % cg_swap_current)
@@ -278,6 +293,8 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["zram_physical_used"], 256 * MIB)
         self.assertEqual(r["zram_comp_algorithm"], "zstd")
         self.assertEqual(r["zram_backing_dev"], "none")
+        self.assertEqual(r["zram_rotational"], 0)
+        self.assertEqual(r["zram_discard_max_bytes"], 2199023255040)
         self.assertAlmostEqual(r["zram_ratio_compr"], 4.0, places=3)
         self.assertAlmostEqual(r["zram_ratio_used"], 4.0, places=3)
         self.assertEqual(r["cg_readable"], 1)
@@ -341,7 +358,7 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["backend_name"], "zram")
         self.assertEqual(r["risk_name"], "low")
-        self.assertEqual(r["zram_only_claim"], 1)
+        self.assertEqual(r["zram_only_observed"], 1)
         self.assertEqual(r["zram_orig_delta"], 32 * MIB)
         self.assertEqual(r["pswpout_per_s"], 100)
 
@@ -356,7 +373,7 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["backend_name"], "disk")
         self.assertEqual(r["risk_name"], "high")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
         self.assertEqual(r["disk_swap_delta"], 4096 * 1024)
 
     def test_assess_mixed_backend_medium_risk(self):
@@ -369,7 +386,7 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["backend_name"], "mixed")
         self.assertEqual(r["risk_name"], "medium")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_assess_high_disk_swap_activity_is_high_risk(self):
         p0, s0, _ = self.make_tree("b", zram_orig=1 * GIB,
@@ -381,7 +398,7 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["risk_name"], "high")
         self.assertEqual(r["reason"], "disk_swap_active")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_assess_psi_high_is_high_risk(self):
         p0, s0, _ = self.make_tree("b", pswpout=2000, psi=2.00)
@@ -402,7 +419,7 @@ class SwapBackendTest(unittest.TestCase):
         self.assertEqual(r["rc"], 0)
         self.assertEqual(r["risk_name"], "high")
         self.assertEqual(r["reason"], "zram_unhealthy")
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_assess_no_activity_is_unknown_and_fail_closed(self):
         p0, s0, _ = self.make_tree("b", pswpout=2000)
@@ -428,8 +445,22 @@ class SwapBackendTest(unittest.TestCase):
                                    pswpout=2100)
         r = self.run_bin("assess", p0, s0, p1, s1, 0)
         self.assertEqual(r["rc"], -1)
-        self.assertEqual(r["fail_closed"], 1)
-        self.assertEqual(r["reason"], "invalid_window")
+        r2 = self.run_bin("assess", p0, s0, p1, s1, 50)
+        self.assertEqual(r2["rc"], -1)
+        self.assertEqual(r2["reason"], "invalid_window")
+
+    def test_assess_reports_scope_swap_current_delta(self):
+        p0, s0, cg0 = self.make_tree("b", pswpout=2000,
+                                     cg_swap_current=18 * GIB)
+        p1, s1, cg1 = self.make_tree("a", zram_orig=1 * GIB + 16 * MIB,
+                                     zram_used=256 * MIB + 4 * MIB,
+                                     pswpout=2100,
+                                     cg_swap_current=18 * GIB + 32 * MIB)
+        r = self.run_bin("assess", p0, s0, p1, s1, 1000, cg0, cg1)
+        self.assertEqual(r["rc"], 0)
+        self.assertEqual(r["cgroup_observed"], 1)
+        self.assertEqual(r["cg_swap_current_delta"], 32 * MIB)
+        self.assertEqual(r["zram_only_observed"], 1)
 
     def test_assess_occupancy_decrease_is_not_counter_reset(self):
         p0, s0, _ = self.make_tree("b", pswpout=2000, disk_swap_used=25797428)

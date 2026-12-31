@@ -94,6 +94,55 @@ struct mr_cold_anon_evidence {
     int candidate_allowed;
 };
 
+/* R14: multi-window capacity model.  All fields are estimates or bounds, not
+ * a per-page coldness oracle.  Accounting is deliberately non-additive:
+ *   resident_anon_bytes is the latest cgroup anon counter;
+ *   active_anon_lower_bound_bytes is the max active_anon across windows
+ *     (an LRU-based lower bound, not an exact working set);
+ *   cold_candidate_bytes is the conservative min estimated_cold across
+ *     windows, and is 0 unless every window is SUFFICIENT;
+ *   unclassified_anon_bytes = max(0, resident - active_lower_bound -
+ *     cold_candidate); it is not claimed as cold;
+ *   swapcached_bytes is reported separately and never added to anon;
+ *   compression_cost_bytes = cold_candidate / zram_ratio (physical cost);
+ *   cold_candidate_net_bytes = cold_candidate * (1 - 1/ratio) (theoretical
+ *     net physical freed if the candidate were swapped to zram);
+ *   theoretical_gross_ceiling_bytes = latest inactive_anon (upper bound if
+ *     every inactive page were cold, which is not claimed);
+ *   theoretical_net_ceiling_bytes = gross ceiling * (1 - 1/ratio).
+ */
+struct mr_cold_anon_capacity {
+    int valid;
+    size_t windows;
+    size_t sufficient_windows;
+    int all_windows_sufficient;
+    int candidate_allowed;
+    enum mr_cold_confidence confidence;
+    enum mr_cold_reason reason;
+    int64_t resident_anon_bytes;
+    int64_t active_anon_lower_bound_bytes;
+    int64_t inactive_anon_latest_bytes;
+    int64_t inactive_anon_min_bytes;
+    int64_t inactive_anon_max_bytes;
+    int64_t swapcached_bytes;
+    int64_t cold_candidate_bytes;
+    int64_t cold_candidate_low_bytes;
+    int64_t cold_candidate_high_bytes;
+    int64_t unclassified_anon_bytes;
+    int64_t accounting_residual_bytes;
+    int64_t compression_cost_bytes;
+    int64_t cold_candidate_net_bytes;
+    int64_t theoretical_gross_ceiling_bytes;
+    int64_t theoretical_net_ceiling_bytes;
+    double zram_ratio_orig_to_compr;
+    int inactive_fraction_min_percent;
+    int inactive_fraction_max_percent;
+    int64_t refault_pages_per_s_max;
+    int64_t activate_pages_per_s_max;
+    int64_t psi_some_avg10_centi_max;
+    char note[160];
+};
+
 void mr_cold_anon_config_default(struct mr_cold_anon_config *cfg);
 
 /* Read one sample from a cgroup directory (memory.stat) and PSI file. */
@@ -111,6 +160,15 @@ int mr_cold_anon_sample(const char *cgroup_dir, const char *psi_path,
                         uint32_t window_ms,
                         const struct mr_cold_anon_config *cfg,
                         struct mr_cold_anon_evidence *out);
+
+/* Aggregate already-evaluated windows into a conservative capacity model.
+ * Pure/deterministic; no I/O.  Returns 0 when all windows are valid, -1 when
+ * any window is invalid/missing (out is still zeroed and fail-closed). */
+int mr_cold_anon_capacity_evaluate(
+    const struct mr_cold_anon_evidence *windows, size_t n,
+    const struct mr_cold_anon_config *cfg,
+    double zram_ratio_orig_to_compr,
+    struct mr_cold_anon_capacity *out);
 
 const char *mr_cold_confidence_name(enum mr_cold_confidence confidence);
 const char *mr_cold_reason_name(enum mr_cold_reason reason);

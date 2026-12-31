@@ -95,6 +95,7 @@ static void print_snapshot(const struct mr_swap_backend *b) {
            "\"failed_reads\":%llu,\"failed_writes\":%llu,"
            "\"invalid_io\":%llu,\"notify_free\":%llu,"
            "\"bd_count\":%llu,\"bd_reads\":%llu,\"bd_writes\":%llu,"
+           "\"rotational\":%d,\"discard_max_bytes\":%llu,"
            "\"comp_algorithm\":\"%s\",\"backing_dev\":\"%s\"},"
            "\"zram_logical_free_bytes\":%llu,"
            "\"zram_physical_used_bytes\":%llu,"
@@ -163,6 +164,8 @@ static void print_snapshot(const struct mr_swap_backend *b) {
            (unsigned long long)b->zram.bd_count,
            (unsigned long long)b->zram.bd_reads,
            (unsigned long long)b->zram.bd_writes,
+           b->zram.rotational,
+           (unsigned long long)b->zram.discard_max_bytes,
            alg, bdev,
            (unsigned long long)b->zram_logical_free_bytes,
            (unsigned long long)b->zram_physical_used_bytes,
@@ -240,7 +243,9 @@ int main(int argc, char **argv) {
                "\"zram_receiving\":%d,\"disk_swap_receiving\":%d,"
                "\"backend_observed\":%d,\"backend_name\":\"%s\","
                "\"risk\":%d,\"risk_name\":\"%s\",\"zram_healthy\":%d,"
-               "\"zram_only_claim\":%d,"
+               "\"zram_only_observed\":%d,"
+               "\"cgroup_observed\":%d,"
+               "\"cg_swap_current_delta_bytes\":%lld,"
                "\"zram_logical_free_bytes\":%lld,"
                "\"zram_physical_used_bytes\":%lld,"
                "\"zram_physical_headroom_bytes\":%lld,"
@@ -263,7 +268,9 @@ int main(int argc, char **argv) {
                (int)as.backend_observed,
                mr_swap_backend_name(as.backend_observed),
                (int)as.risk, mr_swap_risk_name(as.risk), as.zram_healthy,
-               as.zram_only_claim,
+               as.zram_only_observed,
+               as.cgroup_observed,
+               (long long)as.cg_swap_current_delta_bytes,
                (long long)as.zram_logical_free_bytes,
                (long long)as.zram_physical_used_bytes,
                (long long)as.zram_physical_headroom_bytes,
@@ -310,6 +317,13 @@ def interpret(diag):
             "During the sampling window zram0 counters stayed flat while "
             "disk swap usage grew; the observed backend for new swap-out "
             "activity is disk.")
+    if (a.get("cgroup_observed") and
+            a.get("cg_swap_current_delta_bytes", 0) > 0 and disk_growing):
+        notes.append(
+            "The target cgroup's memory.swap.current grew by %d bytes in "
+            "the same window, tracking disk swap growth; this is "
+            "scope-specific swap-out evidence, not only global noise." %
+            a["cg_swap_current_delta_bytes"])
     elif a["zram_receiving"] and not a["disk_swap_receiving"]:
         notes.append(
             "During the sampling window zram0 counters grew and disk swap "
@@ -353,7 +367,13 @@ def interpret(diag):
         "deltas and kernel source (mm/swapfile.c: swap_alloc_fast uses the "
         "per-CPU percpu_swap_cluster; swap_alloc_slow rotates by "
         "swap_avail_head; SWP_SOLIDSTATE devices populate the per-CPU "
-        "cluster).")
+        "cluster).  It is not a proven root cause without kernel tracing or "
+        "a controlled isolated-VM experiment.")
+    notes.append(
+        "zram_only_observed is an observation label only: ZRAM received new "
+        "swap, disk swap did not grow, zram is healthy and risk is LOW.  It "
+        "is not a causal guarantee that a particular scope's pages went to "
+        "ZRAM; the cgroup swap-current delta is reported separately.")
     notes.append(
         "inactive_anon under MGLRU may be 0 even when pages are cold; it is "
         "not an exact cold capacity.")
@@ -378,7 +398,7 @@ def interpret(diag):
         "zram_mem_limit_readable": bool(zram.get("mem_limit_readable")),
         "backend_observed": a["backend_name"],
         "risk": a["risk_name"],
-        "zram_only_claim": bool(a["zram_only_claim"]),
+        "zram_only_observed": bool(a["zram_only_observed"]),
         "caveats": notes,
     }
 
@@ -427,6 +447,9 @@ def main():
                     a["zram_swap_used_delta_bytes"],
                 "disk_swap_used_delta_bytes":
                     a["disk_swap_used_delta_bytes"],
+                "cg_swap_current_delta_bytes":
+                    a.get("cg_swap_current_delta_bytes", 0),
+                "cgroup_observed": a.get("cgroup_observed", 0),
                 "mem_available_delta_bytes":
                     a["mem_available_delta_bytes"],
                 "psi_some_avg10_centi": a["psi_some_avg10_centi"],

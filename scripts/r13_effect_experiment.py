@@ -67,9 +67,14 @@ T_CRIT = {
 METRICS = (
     "scope_anon_delta",
     "scope_file_delta",
+    "scope_swap_current_delta",
+    "major_faults_delta",
     "mem_available_delta",
     "zram_orig_delta",
     "zram_used_delta",
+    "zram_physical_delta",
+    "zram_logical_delta",
+    "zram_compr_delta",
     "zram_swap_used_delta",
     "disk_swap_used_delta",
     "psi_some_avg10",
@@ -79,6 +84,19 @@ METRICS = (
 )
 
 LABELS = ("immediate", "30", "60", "300")
+
+STAGES = {
+    1: {"label": "small", "anon_mib": 64, "file_mib": 32,
+        "budget_mib": 32, "batch_mib": 16},
+    2: {"label": "medium", "anon_mib": 192, "file_mib": 64,
+        "budget_mib": 128, "batch_mib": 32},
+    3: {"label": "large", "anon_mib": 384, "file_mib": 128,
+        "budget_mib": 256, "batch_mib": 32},
+}
+ESCALATION_RULE = (
+    "start at stage 1 (small); stage N+1 is allowed only after stage N "
+    "passes safety checks and resources are sufficient; every real run "
+    "requires explicit Owner approval")
 
 
 def merge_cfg(cfg=None):
@@ -90,7 +108,15 @@ def merge_cfg(cfg=None):
 
 def make_plan(seed=20261227, blocks=3, arms=("control", "file", "anon"),
               samples_s=(0, 30, 60, 300), anon_mib=384, file_mib=128,
-              budget_mib=256, batch_mib=32):
+              budget_mib=256, batch_mib=32, stage=None):
+    if stage is not None:
+        if stage not in STAGES:
+            raise ValueError("stage must be 1, 2 or 3")
+        st = STAGES[stage]
+        anon_mib = st["anon_mib"]
+        file_mib = st["file_mib"]
+        budget_mib = st["budget_mib"]
+        batch_mib = st["batch_mib"]
     arms = list(arms)
     rng = random.Random(seed)
     order = []
@@ -109,6 +135,9 @@ def make_plan(seed=20261227, blocks=3, arms=("control", "file", "anon"),
         "fixture": {"anon_mib": anon_mib, "file_mib": file_mib},
         "budget_mib": budget_mib,
         "batch_mib": batch_mib,
+        "stage": stage,
+        "stages": STAGES,
+        "escalation_rule": ESCALATION_RULE,
         "verify_after_last_sample": True,
         "single_experiment_claims": {
             "sustained_benefit": False,
@@ -188,6 +217,14 @@ def metric_value(rec, label, metric):
         return s.get("scope", {}).get("anon", 0) - b.get("scope", {}).get("anon", 0)
     if metric == "scope_file_delta":
         return s.get("scope", {}).get("file", 0) - b.get("scope", {}).get("file", 0)
+    if metric == "scope_swap_current_delta":
+        sv = s.get("scope", {}).get("swap_current")
+        bv = b.get("scope", {}).get("swap_current")
+        return None if sv is None or bv is None else sv - bv
+    if metric == "major_faults_delta":
+        sv = s.get("scope", {}).get("pgmajfault")
+        bv = b.get("scope", {}).get("pgmajfault")
+        return None if sv is None or bv is None else sv - bv
     if metric == "mem_available_delta":
         return (s.get("meminfo", {}).get("MemAvailable", 0) -
                 b.get("meminfo", {}).get("MemAvailable", 0))
@@ -195,6 +232,12 @@ def metric_value(rec, label, metric):
         return s.get("zram", {}).get("orig", 0) - b.get("zram", {}).get("orig", 0)
     if metric == "zram_used_delta":
         return s.get("zram", {}).get("used", 0) - b.get("zram", {}).get("used", 0)
+    if metric == "zram_physical_delta":
+        return s.get("zram", {}).get("used", 0) - b.get("zram", {}).get("used", 0)
+    if metric == "zram_logical_delta":
+        return s.get("zram", {}).get("orig", 0) - b.get("zram", {}).get("orig", 0)
+    if metric == "zram_compr_delta":
+        return s.get("zram", {}).get("compr", 0) - b.get("zram", {}).get("compr", 0)
     if metric == "zram_swap_used_delta":
         return zram_swap_used_bytes(s) - zram_swap_used_bytes(b)
     if metric == "disk_swap_used_delta":
@@ -306,8 +349,12 @@ def analyze(records, cfg=None):
         verify[arm] = {
             "n": len(recs),
             "ok_count": sum(1 for x in oks if x),
+            "integrity_ok_count": sum(1 for x in oks if x),
+            "integrity_ok_all": bool(recs) and all(bool(x) for x in oks),
             "anon_ms_mean": (sum(anon_ms) / len(anon_ms)) if anon_ms else None,
             "file_ms_mean": (sum(file_ms) / len(file_ms)) if file_ms else None,
+            "anon_ms_max": max(anon_ms) if anon_ms else None,
+            "file_ms_max": max(file_ms) if file_ms else None,
         }
     invalid = [e for e in per_block if not e["valid"]]
     return {
@@ -388,6 +435,11 @@ def preflight(cfg=None, window_ms=200, cgroup=None):
     if not cold["candidate_allowed"]:
         reasons.append("cold_evidence_" + confidence)
     ok = comp["comparable"] and cold["candidate_allowed"]
+    scope_swap_delta = None
+    if ("swap_current" in scope and
+            "swap_current" in before.get("scope", {})):
+        scope_swap_delta = (scope.get("swap_current", 0) -
+                            before.get("scope", {}).get("swap_current", 0))
     return {
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "kernel_release": os.uname().release,
@@ -397,6 +449,7 @@ def preflight(cfg=None, window_ms=200, cgroup=None):
         "comparability": comp,
         "cold": cold,
         "zram": zram,
+        "scope_swap_current_delta_bytes": scope_swap_delta,
         "recommendation": ("conditions_acceptable_for_owner_review" if ok
                            else "do_not_run_anon_arm"),
         "reasons": reasons,
@@ -525,7 +578,7 @@ def run_experiment(args, cfg):
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      samples_s=(0, 30, 60, 300), anon_mib=args.anon_mib,
                      file_mib=args.file_mib, budget_mib=args.budget_mib,
-                     batch_mib=args.batch_mib)
+                     batch_mib=args.batch_mib, stage=args.stage)
     build_dir = tempfile.mkdtemp(prefix="r13-build-")
     anon_bin, file_bin = build_harnesses(build_dir)
     result = {
@@ -533,6 +586,8 @@ def run_experiment(args, cfg):
             "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "kernel": os.uname().release,
             "owner_approved": True,
+            "stage": args.stage,
+            "previous_stage_passed": bool(args.previous_stage_passed),
             "plan": plan,
         },
         "records": [],
@@ -562,10 +617,12 @@ def main():
     ap.add_argument("--owner-approved", action="store_true")
     ap.add_argument("--seed", type=int, default=20261227)
     ap.add_argument("--blocks", type=int, default=3)
-    ap.add_argument("--anon-mib", type=int, default=384)
-    ap.add_argument("--file-mib", type=int, default=128)
-    ap.add_argument("--budget-mib", type=int, default=256)
-    ap.add_argument("--batch-mib", type=int, default=32)
+    ap.add_argument("--stage", type=int, choices=(1, 2, 3), default=1)
+    ap.add_argument("--previous-stage-passed", action="store_true")
+    ap.add_argument("--anon-mib", type=int, default=None)
+    ap.add_argument("--file-mib", type=int, default=None)
+    ap.add_argument("--budget-mib", type=int, default=None)
+    ap.add_argument("--batch-mib", type=int, default=None)
     ap.add_argument("--age", type=int, default=12)
     ap.add_argument("--settle", type=int, default=300)
     ap.add_argument("--window-ms", type=int, default=200)
@@ -575,12 +632,22 @@ def main():
                                          "r13-effect-experiment.json"))
     args = ap.parse_args()
     cfg = merge_cfg()
+    st = STAGES[args.stage]
+    args.anon_mib = (args.anon_mib if args.anon_mib is not None
+                     else st["anon_mib"])
+    args.file_mib = (args.file_mib if args.file_mib is not None
+                     else st["file_mib"])
+    args.budget_mib = (args.budget_mib if args.budget_mib is not None
+                       else st["budget_mib"])
+    args.batch_mib = (args.batch_mib if args.batch_mib is not None
+                      else st["batch_mib"])
     if args.plan:
         print(json.dumps(make_plan(seed=args.seed, blocks=args.blocks,
                                    anon_mib=args.anon_mib,
                                    file_mib=args.file_mib,
                                    budget_mib=args.budget_mib,
-                                   batch_mib=args.batch_mib), indent=1))
+                                   batch_mib=args.batch_mib,
+                                   stage=args.stage), indent=1))
         return 0
     if args.preflight:
         print(json.dumps(preflight(cfg, args.window_ms), indent=1))
@@ -593,15 +660,21 @@ def main():
         return 0
     if args.run:
         if not args.owner_approved:
-            print("refusing to run: R13 requires an approved experiment "
+            print("refusing to run: R13/R14 requires an approved experiment "
                   "plan and --owner-approved before any real anonymous-swap "
                   "experiment", file=sys.stderr)
+            return 2
+        if args.stage > 1 and not args.previous_stage_passed:
+            print("refusing to run: stage %d requires --previous-stage-passed "
+                  "(previous stage safety passed and resources sufficient)"
+                  % args.stage, file=sys.stderr)
             return 2
         run_experiment(args, cfg)
         return 0
     plan = make_plan(seed=args.seed, blocks=args.blocks,
                      anon_mib=args.anon_mib, file_mib=args.file_mib,
-                     budget_mib=args.budget_mib, batch_mib=args.batch_mib)
+                     budget_mib=args.budget_mib, batch_mib=args.batch_mib,
+                     stage=args.stage)
     print(json.dumps({
         "dry_run": True,
         "read_only": True,

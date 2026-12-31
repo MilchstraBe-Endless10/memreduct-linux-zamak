@@ -237,6 +237,142 @@ int mr_cold_anon_sample(const char *cgroup_dir, const char *psi_path,
     return mr_cold_anon_evaluate(&before, &after, cfg, out);
 }
 
+static int64_t min_i64(int64_t a, int64_t b) { return a < b ? a : b; }
+static int64_t max_i64(int64_t a, int64_t b) { return a > b ? a : b; }
+
+int mr_cold_anon_capacity_evaluate(
+    const struct mr_cold_anon_evidence *windows, size_t n,
+    const struct mr_cold_anon_config *cfg,
+    double zram_ratio_orig_to_compr,
+    struct mr_cold_anon_capacity *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    out->confidence = MR_COLD_UNKNOWN;
+    out->reason = MR_COLD_REASON_MISSING_TELEMETRY;
+    out->psi_some_avg10_centi_max = -1;
+    out->compression_cost_bytes = -1;
+    out->zram_ratio_orig_to_compr = zram_ratio_orig_to_compr;
+    snprintf(out->note, sizeof out->note,
+             "estimates only; inactive_anon is not a per-page coldness "
+             "oracle; swapcached is not added to anon");
+    struct mr_cold_anon_config local;
+    if (!cfg) {
+        mr_cold_anon_config_default(&local);
+        cfg = &local;
+    }
+    if (!windows || n == 0) return -1;
+    for (size_t i = 0; i < n; i++) {
+        if (!windows[i].valid) {
+            out->windows = n;
+            out->confidence = MR_COLD_UNKNOWN;
+            out->reason = MR_COLD_REASON_MISSING_TELEMETRY;
+            return -1;
+        }
+    }
+    out->valid = 1;
+    out->windows = n;
+    out->inactive_anon_min_bytes = INT64_MAX;
+    out->inactive_anon_max_bytes = INT64_MIN;
+    out->inactive_fraction_min_percent = 101;
+    out->inactive_fraction_max_percent = -1;
+    int first_none_reason = 0;
+    int first_weak_reason = 0;
+    int any_none = 0, any_weak = 0;
+    int64_t cold_min = INT64_MAX, cold_max = 0;
+    for (size_t i = 0; i < n; i++) {
+        const struct mr_cold_anon_evidence *e = &windows[i];
+        out->resident_anon_bytes = e->anon_bytes;
+        out->active_anon_lower_bound_bytes =
+            max_i64(out->active_anon_lower_bound_bytes, e->active_anon_bytes);
+        out->inactive_anon_latest_bytes = e->inactive_anon_bytes;
+        out->inactive_anon_min_bytes =
+            min_i64(out->inactive_anon_min_bytes, e->inactive_anon_bytes);
+        out->inactive_anon_max_bytes =
+            max_i64(out->inactive_anon_max_bytes, e->inactive_anon_bytes);
+        out->swapcached_bytes = e->swapcached_bytes;
+        out->inactive_fraction_min_percent =
+            e->inactive_fraction_percent < out->inactive_fraction_min_percent
+                ? e->inactive_fraction_percent
+                : out->inactive_fraction_min_percent;
+        out->inactive_fraction_max_percent =
+            e->inactive_fraction_percent > out->inactive_fraction_max_percent
+                ? e->inactive_fraction_percent
+                : out->inactive_fraction_max_percent;
+        out->refault_pages_per_s_max =
+            max_i64(out->refault_pages_per_s_max,
+                    e->refault_anon_pages_per_s);
+        out->activate_pages_per_s_max =
+            max_i64(out->activate_pages_per_s_max,
+                    e->activate_anon_pages_per_s);
+        out->psi_some_avg10_centi_max =
+            max_i64(out->psi_some_avg10_centi_max,
+                    e->psi_some_avg10_centi);
+        if (e->confidence == MR_COLD_SUFFICIENT) {
+            out->sufficient_windows++;
+            cold_min = min_i64(cold_min, e->estimated_cold_bytes);
+            cold_max = max_i64(cold_max, e->estimated_cold_bytes);
+        } else if (e->confidence == MR_COLD_NONE) {
+            any_none = 1;
+            if (!first_none_reason) first_none_reason = e->reason;
+        } else if (e->confidence == MR_COLD_WEAK) {
+            any_weak = 1;
+            if (!first_weak_reason) first_weak_reason = e->reason;
+        }
+    }
+    if (out->inactive_anon_min_bytes == INT64_MAX)
+        out->inactive_anon_min_bytes = 0;
+    if (out->inactive_anon_max_bytes == INT64_MIN)
+        out->inactive_anon_max_bytes = 0;
+    if (out->inactive_fraction_min_percent == 101)
+        out->inactive_fraction_min_percent = 0;
+    if (out->inactive_fraction_max_percent < 0)
+        out->inactive_fraction_max_percent = 0;
+    out->all_windows_sufficient =
+        out->sufficient_windows == n && n > 0;
+    if (out->all_windows_sufficient) {
+        out->confidence = MR_COLD_SUFFICIENT;
+        out->reason = MR_COLD_REASON_SUFFICIENT;
+        out->cold_candidate_low_bytes = cold_min;
+        out->cold_candidate_high_bytes = cold_max;
+        out->cold_candidate_bytes = cold_min;
+        out->candidate_allowed =
+            cold_min >= (int64_t)cfg->min_candidate_bytes;
+    } else if (any_none) {
+        out->confidence = MR_COLD_NONE;
+        out->reason = (enum mr_cold_reason)first_none_reason;
+    } else if (any_weak) {
+        out->confidence = MR_COLD_WEAK;
+        out->reason = (enum mr_cold_reason)first_weak_reason;
+    } else {
+        out->confidence = MR_COLD_UNKNOWN;
+        out->reason = MR_COLD_REASON_MISSING_TELEMETRY;
+    }
+    out->accounting_residual_bytes =
+        out->resident_anon_bytes - out->active_anon_lower_bound_bytes -
+        out->cold_candidate_bytes;
+    out->unclassified_anon_bytes =
+        out->accounting_residual_bytes > 0 ? out->accounting_residual_bytes : 0;
+    out->theoretical_gross_ceiling_bytes = out->inactive_anon_latest_bytes;
+    if (zram_ratio_orig_to_compr > 0.0) {
+        out->compression_cost_bytes =
+            (int64_t)((double)out->cold_candidate_bytes /
+                          zram_ratio_orig_to_compr +
+                      0.5);
+        if (zram_ratio_orig_to_compr > 1.0) {
+            double net_factor = 1.0 - 1.0 / zram_ratio_orig_to_compr;
+            out->cold_candidate_net_bytes =
+                (int64_t)((double)out->cold_candidate_bytes * net_factor +
+                          0.5);
+            out->theoretical_net_ceiling_bytes =
+                (int64_t)((double)out->theoretical_gross_ceiling_bytes *
+                              net_factor +
+                          0.5);
+        }
+    }
+    return 0;
+}
+
 const char *mr_cold_confidence_name(enum mr_cold_confidence confidence)
 {
     switch (confidence) {

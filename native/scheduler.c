@@ -341,12 +341,14 @@ int64_t mr_sched_execute_scope_anon_ex2(const struct mr_sched_scope *s,
         out_report->anon_stop = ar.stop;
         out_report->backend_observed = ar.backend_observed;
         out_report->backend_risk = ar.backend_risk;
-        out_report->zram_only_claim = ar.zram_only_claim;
+        out_report->zram_only_observed = ar.zram_only_observed;
         out_report->scope_anon_drop_bytes = ar.scope_anon_drop_bytes;
         out_report->mem_available_delta_bytes = ar.mem_available_delta_bytes;
         out_report->zram_used_delta_bytes = ar.zram_used_delta_bytes;
         out_report->disk_swap_used_delta_bytes =
             ar.disk_swap_used_delta_bytes;
+        out_report->scope_swap_current_delta_bytes =
+            ar.scope_swap_current_delta_bytes;
     }
     if (rc != 0 || ar.accepted_bytes == 0) return -1;
     return (int64_t)ar.accepted_bytes;
@@ -710,13 +712,15 @@ void mr_sched_round_with_state(const struct mr_sched_config *cfg,
         out->anon_stop = report.anon_stop;
         out->anon_backend = report.backend_observed;
         out->anon_backend_risk = report.backend_risk;
-        out->anon_zram_only_claim = report.zram_only_claim;
+        out->anon_zram_only_observed = report.zram_only_observed;
         out->anon_scope_anon_drop_bytes = report.scope_anon_drop_bytes;
         out->anon_mem_available_delta_bytes =
             report.mem_available_delta_bytes;
         out->anon_zram_used_delta_bytes = report.zram_used_delta_bytes;
         out->anon_disk_swap_used_delta_bytes =
             report.disk_swap_used_delta_bytes;
+        out->anon_scope_swap_current_delta_bytes =
+            report.scope_swap_current_delta_bytes;
     } else
         r = mr_sched_execute_scope_slab(&scopes[best_idx], cfg,
                                         requested, &accepted);

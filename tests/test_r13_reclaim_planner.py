@@ -27,7 +27,7 @@ HARNESS = r'''
 static void print_plan(const struct mr_plan *p, int rc) {
     printf("{\"rc\":%d,\"selected_layer\":%d,\"layer_name\":\"%s\","
            "\"stop\":%d,\"stop_name\":\"%s\",\"reason\":\"%s\","
-           "\"zram_only_claim\":%d,"
+           "\"zram_only_observed\":%d,"
            "\"file\":{\"reclaimable\":%lld,\"budget\":%llu,"
            "\"stop\":%d,\"stop_name\":\"%s\",\"reason\":\"%s\"},"
            "\"anon\":{\"reclaimable\":%lld,\"confidence\":%d,"
@@ -35,10 +35,10 @@ static void print_plan(const struct mr_plan *p, int rc) {
            "\"risk_name\":\"%s\",\"compression_cost\":%lld,"
            "\"reaccess_ms\":%lld,\"budget\":%llu,\"stop\":%d,"
            "\"stop_name\":\"%s\",\"reason\":\"%s\","
-           "\"zram_only_claim\":%d}}\n",
+           "\"zram_only_observed\":%d}}\n",
            rc, (int)p->selected_layer, mr_plan_layer_name(p->selected_layer),
            (int)p->stop, mr_plan_stop_name(p->stop), p->reason,
-           p->zram_only_claim,
+           p->zram_only_observed,
            (long long)p->file_first.reclaimable_bytes,
            (unsigned long long)p->file_first.request_budget_bytes,
            (int)p->file_first.stop, mr_plan_stop_name(p->file_first.stop),
@@ -51,7 +51,7 @@ static void print_plan(const struct mr_plan *p, int rc) {
            (long long)p->anon.reaccess_cost_ms,
            (unsigned long long)p->anon.request_budget_bytes,
            (int)p->anon.stop, mr_plan_stop_name(p->anon.stop),
-           p->anon.reason, p->anon.zram_only_claim);
+           p->anon.reason, p->anon.zram_only_observed);
 }
 
 int main(int argc, char **argv) {
@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
         swap.backend_observed = (enum mr_swap_backend_observed)atoi(argv[18]);
         snprintf(swap.reason, sizeof swap.reason, "%s", argv[19]);
         swap.zram_ratio_orig_to_compr = atof(argv[20]);
-        swap.zram_only_claim = atoi(argv[21]);
+        swap.zram_only_observed = atoi(argv[21]);
         swap.psi_some_avg10_centi = atoll(argv[22]);
         struct mr_plan_config cfg;
         mr_plan_config_default(&cfg);
@@ -197,7 +197,7 @@ class ReclaimPlannerTest(unittest.TestCase):
         self.assertEqual(r["file"]["budget"], 200 * MIB)
         self.assertEqual(r["anon"]["stop_name"], "file_first_preferred")
         self.assertEqual(r["anon"]["budget"], 0)
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_anon_selected_with_sufficient_cold_and_low_risk_zram(self):
         r = self.plan()
@@ -208,8 +208,8 @@ class ReclaimPlannerTest(unittest.TestCase):
         self.assertEqual(r["anon"]["compression_cost"], 350 * MIB * 100 // 300)
         self.assertEqual(r["anon"]["reaccess_ms"],
                          350 * MIB * 1000 // (30 * MIB))
-        self.assertEqual(r["anon"]["zram_only_claim"], 1)
-        self.assertEqual(r["zram_only_claim"], 1)
+        self.assertEqual(r["anon"]["zram_only_observed"], 1)
+        self.assertEqual(r["zram_only_observed"], 1)
 
     def test_anon_disabled_stops(self):
         r = self.plan(anon_enabled=0)
@@ -254,8 +254,8 @@ class ReclaimPlannerTest(unittest.TestCase):
         self.assertEqual(r["layer_name"], "anon")
         self.assertEqual(r["anon"]["budget"], 128 * MIB)
         self.assertEqual(r["anon"]["compression_cost"], 350 * MIB * 100 // 300)
-        self.assertEqual(r["zram_only_claim"], 0)
-        self.assertEqual(r["anon"]["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
+        self.assertEqual(r["anon"]["zram_only_observed"], 0)
 
     def test_medium_risk_disk_backend_has_no_compression_cost(self):
         r = self.plan(swap_risk=2, swap_backend=2,
@@ -263,7 +263,7 @@ class ReclaimPlannerTest(unittest.TestCase):
         self.assertEqual(r["layer_name"], "anon")
         self.assertEqual(r["anon"]["budget"], 128 * MIB)
         self.assertEqual(r["anon"]["compression_cost"], 0)
-        self.assertEqual(r["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
 
     def test_psi_high_stops(self):
         r = self.plan(swap_psi=1200)
@@ -289,11 +289,11 @@ class ReclaimPlannerTest(unittest.TestCase):
         self.assertEqual(r["file"]["stop_name"], "low_yield")
         self.assertEqual(r["layer_name"], "anon")
 
-    def test_zram_only_claim_requires_swap_claim(self):
+    def test_zram_only_observed_requires_swap_claim(self):
         r = self.plan(swap_zram_only=0)
         self.assertEqual(r["layer_name"], "anon")
-        self.assertEqual(r["zram_only_claim"], 0)
-        self.assertEqual(r["anon"]["zram_only_claim"], 0)
+        self.assertEqual(r["zram_only_observed"], 0)
+        self.assertEqual(r["anon"]["zram_only_observed"], 0)
 
 
 if __name__ == "__main__":
