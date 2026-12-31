@@ -33,9 +33,16 @@
 #include <unistd.h>
 
 #include "balance_reclaim.h"
+#include "zram_stats.h"
 #include "balance_policy.h"
 
 #define MIB (1024ull * 1024ull)
+
+static int64_t bal_reclaim_page_size(void)
+{
+    long v = sysconf(_SC_PAGESIZE);
+    return v > 0 ? (int64_t)v : 4096;
+}
 
 /* The exact control-file name. Never built from a caller string. */
 static const char RECLAIM_FILE[] = "memory.reclaim";
@@ -553,7 +560,7 @@ static int scope_refault_file_bytes(int scope_fd, uint64_t *out)
     uint64_t pages = 0;
     if (read_scope_stat(scope_fd, "workingset_refault_file", &pages) != 0)
         return -1;
-    *out = pages * 4096ull;
+    *out = pages * (uint64_t)bal_reclaim_page_size();
     return 0;
 }
 
@@ -992,17 +999,11 @@ int mr_bal_zram_compr_bytes(int64_t *compr_bytes)
     if (zram_reader_override != NULL)
         return zram_reader_override(compr_bytes);
     if (compr_bytes == NULL) return -1;
-    int fd = open("/sys/block/zram0/mm_stat", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char text[512];
-    ssize_t got = read(fd, text, sizeof(text) - 1);
-    (void)close(fd);
-    if (got <= 0) return -1;
-    text[got] = '\0';
-    long long orig = 0, compr = 0, used = 0;
-    if (sscanf(text, "%lld %lld %lld", &orig, &compr, &used) != 3) return -1;
-    if (compr < 0) return -1;
-    *compr_bytes = (int64_t)compr;
+    struct mr_zram_pool pool;
+    if (mr_zram_pool_read("/sys", "/proc/swaps", &pool) != 0 ||
+        !pool.any_readable)
+        return -1;
+    *compr_bytes = pool.total_compr;
     return 0;
 }
 

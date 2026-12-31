@@ -1,5 +1,7 @@
 # RELEASE-READY — 首个公开测试版发布准备与审批检查点
 
+> 注：本文档记录 2026-12-27 的 R11 发布准备基线，不代表当前 R18-R22 集成分支状态。当前 PR 堆叠盘点、未发布 release notes 与 R22 发布前检查清单见 `docs/R22-RELEASE-READINESS.md`；未重新发布或创建新 tag。
+
 - 日期：2026-12-27
 - 状态：**准备完成，等待 Owner 批准**（未转 Ready、未合并、未 tag、未发布 Release、未关闭旧 PR）
 - 候选 PR：https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/pull/56（Draft，base `main` @ `6448a35`，head `capy/r11-final-production-release`）

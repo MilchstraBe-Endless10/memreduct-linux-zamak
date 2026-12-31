@@ -19,7 +19,12 @@
 #include "zram_stats.h"
 
 #define MIB (1024ull * 1024ull)
-#define PAGE_BYTES 4096ull
+
+static int64_t anon_page_size(void)
+{
+    long v = sysconf(_SC_PAGESIZE);
+    return v > 0 ? (int64_t)v : 4096;
+}
 
 static mr_anon_write_hook g_hook;
 static int g_hook_errno;
@@ -201,8 +206,9 @@ static int anon_pool_from_single(const char *mm_path, const char *ds_path,
     d->max_used = z.max_used;
     d->failed_reads = z.failed_reads;
     d->failed_writes = z.failed_writes;
-    d->healthy = (d->disksize > 0 && d->failed_reads == 0 &&
-                  d->failed_writes == 0) ? 1 : 0;
+    d->in_swaps = 1;
+    d->healthy = (d->disksize > 0 && d->failed_reads == 0) ? 1 : 0;
+    d->degraded = (d->failed_reads > 0 || d->failed_writes > 0) ? 1 : 0;
     if (d->orig > 0 && d->compr > 0)
         d->ratio_centi = d->orig * 100 / d->compr;
     pool->count = 1;
@@ -213,6 +219,12 @@ static int anon_pool_from_single(const char *mm_path, const char *ds_path,
 static int anon_pool_read(const struct mr_anon_config *cfg,
                           struct mr_zram_pool *pool)
 {
+    if (cfg->zram_sys_root != NULL && cfg->zram_sys_root[0] != '\0') {
+        if (mr_zram_pool_read(cfg->zram_sys_root, cfg->swaps_path, pool) == 0 &&
+            pool->any_readable)
+            return 0;
+        return -1;
+    }
     const char *mm = cfg->zram_mm_stat_path ? cfg->zram_mm_stat_path
                                             : "/sys/block/zram0/mm_stat";
     const char *ds = cfg->zram_disksize_path ? cfg->zram_disksize_path
@@ -229,7 +241,10 @@ static int anon_pool_read(const struct mr_anon_config *cfg,
             return -1;
         }
     }
-    return anon_pool_from_single(mm, ds, pool);
+    if (anon_pool_from_single(mm, ds, pool) != 0) return -1;
+    (void)mr_zram_pool_parse_swaps(cfg->swaps_path, pool);
+    mr_zram_pool_summarize(pool);
+    return 0;
 }
 
 struct swaps_stats {
@@ -259,7 +274,9 @@ static int parse_swaps(const char *path, struct swaps_stats *out)
         if (sscanf(line, "%127s %15s %llu %llu %d", name, type, &size_kb,
                    &used_kb, &prio) == 5) {
             count++;
-            if (strstr(name, "zram")) {
+            const char *base = strrchr(name, '/');
+            base = base ? base + 1 : name;
+            if (mr_zram_name_is_device(base)) {
                 zram_size += (int64_t)size_kb * 1024;
                 zram_used += (int64_t)used_kb * 1024;
             } else {
@@ -437,6 +454,7 @@ void mr_anon_config_default(struct mr_anon_config *cfg)
     cfg->swaps_path = "/proc/swaps";
     cfg->allow_idle_preflight = 0;
     cfg->use_inactive_anon_cap = 0;
+    cfg->zram_sys_root = NULL;
 }
 
 static void set_refused(struct mr_anon_result *out, int64_t stop)
@@ -709,17 +727,21 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     out->zram_orig_before = z0.total_orig;
     out->zram_compr_before = z0.total_compr;
     out->zram_used_before = z0.total_used;
-    out->zram_healthy_devices = z0.healthy_count;
-    out->zram_unhealthy_devices = z0.unhealthy_count;
-    if (z0.healthy_count == 0) {
+    out->zram_healthy_devices = z0.healthy_swap_count;
+    out->zram_unhealthy_devices = z0.unhealthy_swap_count;
+    if (!z0.swaps_readable) {
+        set_refused(out, MR_ANON_STOP_SWAP_MEASUREMENT);
+        return 0;
+    }
+    if (z0.healthy_swap_count == 0 || z0.unhealthy_swap_count > 0) {
         set_refused(out, MR_ANON_STOP_ZRAM_UNHEALTHY);
         return 0;
     }
-    if (z0.healthy_compr <= 0 || z0.healthy_orig <= 0) {
+    if (z0.healthy_swap_compr <= 0 || z0.healthy_swap_orig <= 0) {
         set_refused(out, MR_ANON_STOP_ZRAM_RATIO_LOW);
         return 0;
     }
-    uint64_t ratio_centi = (uint64_t)z0.healthy_ratio_centi;
+    uint64_t ratio_centi = (uint64_t)z0.healthy_swap_ratio_centi;
     if (ratio_centi < cfg->min_compression_ratio_centi) {
         set_refused(out, MR_ANON_STOP_ZRAM_RATIO_LOW);
         return 0;
@@ -751,6 +773,8 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     }
     if (batch > request) batch = request;
 
+    int64_t last_refault_anon = s0.refault_anon_pages;
+    int refault_anon_chain_ok = s0.refault_anon_pages >= 0;
     int64_t psi_before = parse_psi_some_centi(psi_path);
     if (psi_before < 0) {
         set_refused(out, MR_ANON_STOP_MEASUREMENT_UNAVAILABLE);
@@ -789,7 +813,8 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
     /* Preflight: measure the swap backend before any write. */
     struct mr_anon_preflight pf;
     memset(&pf, 0, sizeof pf);
-    int zram_healthy = z0.healthy_count > 0 &&
+    int zram_healthy = z0.healthy_swap_count > 0 &&
+                       z0.unhealthy_swap_count == 0 &&
                        ratio_centi >= cfg->min_compression_ratio_centi &&
                        room_anon >= batch;
     if (g_preflight_hook) {
@@ -921,9 +946,26 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
             stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
             break;
         }
+        if (cfg->refault_limit_bytes > 0) {
+            if (sb.refault_anon_pages < 0) {
+                refault_anon_chain_ok = 0;
+                stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
+                break;
+            }
+            if (last_refault_anon >= 0 &&
+                sb.refault_anon_pages < last_refault_anon) {
+                refault_anon_chain_ok = 0;
+                stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
+                break;
+            }
+        }
         int64_t t0 = now_ms();
         int werr = 0;
         attempted++;
+        /* requested_bytes counts what was asked of memory.reclaim, including a
+         * write the kernel rejects; accepted_bytes only counts successful
+         * writes.  The execution classifier needs both facts distinct. */
+        requested += bytes;
         if (write_reclaim(scope_fd, bytes, cfg->swappiness, &werr) != 0) {
             rej_batches++;
             last_err = werr;
@@ -934,7 +976,6 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
             else stop = MR_ANON_STOP_WRITE_ERROR;
             break;
         }
-        requested += bytes;
         accepted += bytes;
         acc_batches++;
         if (cfg->batch_pause_ms > 0) sleep_ms((int64_t)cfg->batch_pause_ms);
@@ -942,9 +983,17 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
 
         if (read_scope_stats(scope_fd, &sa) != 0 ||
             anon_pool_read(cfg, &za) != 0) {
+            refault_anon_chain_ok = 0;
             stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
             break;
         }
+        if (sa.refault_anon_pages < 0 ||
+            (last_refault_anon >= 0 &&
+             sa.refault_anon_pages < last_refault_anon)) {
+            refault_anon_chain_ok = 0;
+        }
+        if (sa.refault_anon_pages >= 0)
+            last_refault_anon = sa.refault_anon_pages;
         if (read_scope_swap_current(scope_fd, &scope_swap_a) != 0) {
             stop = MR_ANON_STOP_SWAP_MEASUREMENT;
             break;
@@ -988,7 +1037,7 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         scope_swap_measured = 1;
         int64_t dt = t1 - t0;
         if (dt < 1) dt = 1;
-        int64_t expected_pages = (int64_t)(bytes / PAGE_BYTES);
+        int64_t expected_pages = (int64_t)(bytes / anon_page_size());
         int64_t extra = out_delta > expected_pages ? out_delta - expected_pages
                                                    : 0;
         int64_t rate = extra * 1000 / dt;
@@ -997,8 +1046,7 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         int batch_disk = disk_swap_d > 0;
         if (batch_zram) saw_zram = 1;
         if (batch_disk) saw_disk = 1;
-        if (cfg->allow_idle_preflight && !batch_zram && !batch_disk &&
-            sa.anon >= sb.anon) {
+        if (cfg->allow_idle_preflight && !batch_zram && !batch_disk) {
             stop = MR_ANON_STOP_NO_ANON;
             break;
         }
@@ -1033,13 +1081,17 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
             break;
         }
         if (cfg->refault_limit_bytes > 0) {
-            if (sa.refault_anon_pages < 0 || sb.refault_anon_pages < 0) {
+            if (sa.refault_anon_pages < 0 || sb.refault_anon_pages < 0 ||
+                sa.refault_anon_pages < sb.refault_anon_pages) {
+                refault_anon_chain_ok = 0;
                 stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
                 break;
             }
             int64_t delta_pages = sa.refault_anon_pages - sb.refault_anon_pages;
+            int64_t page_bytes = anon_page_size();
             if (delta_pages > 0 &&
-                (uint64_t)delta_pages * PAGE_BYTES > cfg->refault_limit_bytes) {
+                (uint64_t)delta_pages >
+                    cfg->refault_limit_bytes / (uint64_t)page_bytes) {
                 stop = MR_ANON_STOP_REFAULT;
                 break;
             }
@@ -1085,10 +1137,24 @@ int mr_anon_reclaim_run(int scope_fd, const struct mr_anon_config *cfg,
         out->scope_anon_after = sf.anon;
         out->scope_file_after = sf.file;
         out->scope_inactive_anon_after = sf.inactive_anon;
-        if (s0.refault_anon_pages >= 0 && sf.refault_anon_pages >= 0)
-            out->refault_anon_delta_bytes =
-                (sf.refault_anon_pages - s0.refault_anon_pages) *
-                (int64_t)PAGE_BYTES;
+        if (refault_anon_chain_ok && s0.refault_anon_pages >= 0 &&
+            sf.refault_anon_pages >= 0 &&
+            sf.refault_anon_pages < last_refault_anon) {
+            refault_anon_chain_ok = 0;
+            if (stop == MR_ANON_STOP_NONE ||
+                stop == MR_ANON_STOP_BUDGET_MET)
+                stop = MR_ANON_STOP_MEASUREMENT_UNAVAILABLE;
+        }
+        if (refault_anon_chain_ok && s0.refault_anon_pages >= 0 &&
+            sf.refault_anon_pages >= 0 &&
+            sf.refault_anon_pages >= last_refault_anon &&
+            sf.refault_anon_pages >= s0.refault_anon_pages) {
+            uint64_t diff = (uint64_t)(sf.refault_anon_pages -
+                                       s0.refault_anon_pages);
+            uint64_t page_bytes = (uint64_t)anon_page_size();
+            if (diff <= (uint64_t)INT64_MAX / page_bytes)
+                out->refault_anon_delta_bytes = (int64_t)(diff * page_bytes);
+        }
     }
     if (have_zfinal) {
         out->zram_orig_after = zf.total_orig;

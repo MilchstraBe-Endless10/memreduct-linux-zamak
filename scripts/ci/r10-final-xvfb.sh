@@ -318,7 +318,7 @@ wait_marker 'CI_PREFERENCE_SAVE field=auto_mechanism_mask value=3 status=0'
 ok "auto_controls_mouse 160=15 161=1 162=60 163=5000 164=3"
 
 expected_mouse="$runtime_dir/expected-mouse.conf"
-printf 'schema=2\nlanguage=en\ntheme=light\nauto_hysteresis=15\nauto_interval_enable=1\nauto_interval_min=60\nauto_psi_guard_centi=5000\nauto_mechanism_mask=3\n' >"$expected_mouse"
+printf 'schema=2\nlanguage=zh-CN\ntheme=light\nauto_hysteresis=15\nauto_interval_enable=1\nauto_interval_min=60\nauto_psi_guard_centi=5000\nauto_mechanism_mask=3\n' >"$expected_mouse"
 cmp -s "$expected_mouse" "$config_file" || {
   printf 'Actual preferences:\n' >&2; cat "$config_file" >&2
   fail "mouse-driven preferences bytes are not canonical"
@@ -352,7 +352,7 @@ wait_marker 'CI_PREFERENCE_SAVE field=auto_mechanism_mask value=7 status=0'
 ok "auto_controls_keyboard 160=20 161=0 162=120 163=2500 164=7"
 
 expected_keyboard="$runtime_dir/expected-keyboard.conf"
-printf 'schema=2\nlanguage=en\ntheme=light\nauto_hysteresis=20\nauto_interval_min=120\nauto_psi_guard_centi=2500\nauto_mechanism_mask=7\n' >"$expected_keyboard"
+printf 'schema=2\nlanguage=zh-CN\ntheme=light\nauto_hysteresis=20\nauto_interval_min=120\nauto_psi_guard_centi=2500\nauto_mechanism_mask=7\n' >"$expected_keyboard"
 cmp -s "$expected_keyboard" "$config_file" || {
   printf 'Actual preferences:\n' >&2; cat "$config_file" >&2
   fail "keyboard-driven preferences bytes are not canonical"

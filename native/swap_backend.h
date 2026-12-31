@@ -23,6 +23,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "zram_stats.h"
 
 #define MR_SWAP_MAX_DEVICES 16
 
@@ -150,6 +151,8 @@ struct mr_swap_backend {
     uint64_t disk_swap_free_bytes;
     int fail_closed;
     char reason[160];
+    /* R18 appended: every readable zramN, so totals/health are multi-device. */
+    struct mr_zram_pool pool;
 };
 
 struct mr_swap_backend_config {

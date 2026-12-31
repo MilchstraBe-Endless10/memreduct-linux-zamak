@@ -11,9 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <dirent.h>
 
 #include "zram_status.h"
+#include "zram_stats.h"
 
 /* One /proc/swaps row is a path plus four fields; the kernel's own row is far
  * shorter than this, and read_text() refuses anything it cannot fit rather
@@ -539,11 +541,13 @@ int64_t mr_zram_status_selftest(void)
  * and never cached across ticks by the GUI, so a disksize the kernel reports
  * on this tick is what the panel shows on this tick. */
 static struct mr_zram_report gui_report;
+static struct mr_zram_pool gui_pool;
 static int gui_report_valid = 0;
 
 int64_t mr_zram_gui_refresh(void)
 {
     int64_t rc = mr_zram_read_report(NULL, NULL, &gui_report);
+    (void)mr_zram_pool_read("/sys", "/proc/swaps", &gui_pool);
     gui_report_valid = 1;
     return rc;
 }
@@ -680,26 +684,63 @@ const char *mr_zram_gui_mm_stat_summary(void)
     static char line[256];
     line[0] = '\0';
     (void)mr_zram_gui_refresh();
-    int64_t orig = 0, compr = 0, used = 0, max_used = 0;
+    if (!gui_pool.any_readable) return line;
     int64_t limit = 0;
-    int any = 0, all_limited = 1;
-    for (int64_t i = 0; i < gui_report.device_count; i++) {
-        const struct mr_zram_device *d = &gui_report.devices[i];
-        if (d->ok != MR_ZRAM_OK) continue;
-        if (d->orig_data_bytes > 0) orig += d->orig_data_bytes;
-        if (d->compr_data_bytes > 0) compr += d->compr_data_bytes;
-        if (d->mem_used_bytes > 0) used += d->mem_used_bytes;
-        if (d->mem_used_max_bytes > 0) max_used += d->mem_used_max_bytes;
-        if (d->mem_limit_bytes > 0) limit += d->mem_limit_bytes;
+    int all_limited = 1;
+    for (int i = 0; i < gui_pool.count; i++) {
+        const struct mr_zram_dev *d = &gui_pool.dev[i];
+        if (!d->readable) continue;
+        if (d->limit > 0) limit += d->limit;
         else all_limited = 0;
-        any = 1;
     }
-    if (!any) return line;
     if (!all_limited) limit = 0;
     snprintf(line, sizeof line, "%lld %lld %lld %lld %lld 0 0\n",
-             (long long)orig, (long long)compr, (long long)used,
-             (long long)limit, (long long)max_used);
+             (long long)gui_pool.total_orig,
+             (long long)gui_pool.total_compr,
+             (long long)gui_pool.total_used,
+             (long long)limit,
+             (long long)gui_pool.total_max_used);
     return line;
+}
+
+int64_t mr_system_page_size(void)
+{
+    long v = sysconf(_SC_PAGESIZE);
+    return v > 0 ? (int64_t)v : 4096;
+}
+
+int64_t mr_zram_gui_pool_device_count(void) { return gui_pool.count; }
+int64_t mr_zram_gui_pool_healthy_count(void) { return gui_pool.healthy_count; }
+int64_t mr_zram_gui_pool_unhealthy_count(void) { return gui_pool.unhealthy_count; }
+int64_t mr_zram_gui_pool_disksize(void) { return gui_pool.total_disksize; }
+int64_t mr_zram_gui_pool_orig(void) { return gui_pool.total_orig; }
+int64_t mr_zram_gui_pool_compr(void) { return gui_pool.total_compr; }
+int64_t mr_zram_gui_pool_used(void) { return gui_pool.total_used; }
+int64_t mr_zram_gui_pool_room_anon(void) { return gui_pool.healthy_room_anon; }
+int64_t mr_zram_gui_pool_room_physical(void) { return gui_pool.healthy_room_physical; }
+int64_t mr_zram_gui_pool_room_logical(void) { return gui_pool.healthy_room_logical; }
+int64_t mr_zram_gui_pool_unlimited(void) { return gui_pool.healthy_unlimited; }
+int64_t mr_zram_gui_pool_swap_used_kb(void) { return gui_pool.swap_zram_used_kb; }
+int64_t mr_zram_gui_pool_swap_size_kb(void) { return gui_pool.swap_zram_size_kb; }
+int64_t mr_zram_gui_pool_failed_writes(void) { return gui_pool.total_failed_writes; }
+
+const char *mr_zram_gui_pool_algorithm(void)
+{
+    static char algo[32];
+    algo[0] = '\0';
+    int seen = 0;
+    for (int i = 0; i < gui_pool.count; i++) {
+        const struct mr_zram_dev *d = &gui_pool.dev[i];
+        if (!d->readable || d->algorithm[0] == '\0') continue;
+        if (!seen) {
+            snprintf(algo, sizeof algo, "%s", d->algorithm);
+            seen = 1;
+        } else if (strcmp(algo, d->algorithm) != 0) {
+            snprintf(algo, sizeof algo, "mixed");
+            break;
+        }
+    }
+    return algo;
 }
 
 /* PRD F-06 phase 2 (controlled policy: change disksize / stop a zram device /

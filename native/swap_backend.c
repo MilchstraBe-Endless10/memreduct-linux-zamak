@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "swap_backend.h"
+#include "zram_stats.h"
 
 #define KIB 1024ull
 #define MIB (1024ull * 1024ull)
@@ -102,8 +103,10 @@ static int parse_swaps(const char *path, struct mr_swap_backend *out)
                 memset(d, 0, sizeof *d);
                 snprintf(d->name, sizeof d->name, "%s", name);
                 snprintf(d->type, sizeof d->type, "%s", type);
-                d->kind = strstr(name, "zram") ? MR_SWAP_KIND_ZRAM
-                                               : MR_SWAP_KIND_DISK;
+                const char *base = strrchr(name, '/');
+                base = base ? base + 1 : name;
+                d->kind = mr_zram_name_is_device(base) ? MR_SWAP_KIND_ZRAM
+                                                       : MR_SWAP_KIND_DISK;
                 d->size_bytes = (uint64_t)size_kb * KIB;
                 d->used_bytes = (uint64_t)used_kb * KIB;
                 d->priority = prio;
@@ -208,14 +211,27 @@ static int parse_psi(const char *path, struct mr_swap_backend *out)
     return out->psi_readable ? 0 : -1;
 }
 
-static int parse_zram(const char *sys_root, struct mr_zram_info *z)
+static int parse_zram(const char *sys_root, const char *swaps_path,
+                      struct mr_zram_info *z, struct mr_zram_pool *pool)
 {
     char path[512], text[1024];
     memset(z, 0, sizeof *z);
-    snprintf(path, sizeof path, "%s/block/zram0/disksize", sys_root);
+    memset(pool, 0, sizeof *pool);
+    if (mr_zram_pool_read(sys_root, swaps_path, pool) != 0 ||
+        !pool->any_readable)
+        return -1;
+    const struct mr_zram_dev *dev = mr_zram_pool_find(pool, "zram0");
+    if (dev == NULL || !dev->readable) {
+        for (int i = 0; i < pool->count; i++) {
+            if (pool->dev[i].readable) { dev = &pool->dev[i]; break; }
+        }
+    }
+    if (dev == NULL || !dev->readable) return -1;
+    const char *name = dev->name;
+    snprintf(path, sizeof path, "%s/block/%s/disksize", sys_root, name);
     if (parse_u64_file(path, &z->disksize_bytes) != 0) return -1;
     z->present = 1;
-    snprintf(path, sizeof path, "%s/block/zram0/mm_stat", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/mm_stat", sys_root, name);
     if (read_text(path, text, sizeof text) < 0) return -1;
     unsigned long long orig = 0, compr = 0, used = 0, limit = 0, max_used = 0;
     unsigned long long same = 0, compacted = 0, huge = 0, huge_since = 0;
@@ -232,7 +248,7 @@ static int parse_zram(const char *sys_root, struct mr_zram_info *z)
     z->pages_compacted = compacted;
     z->huge_pages = huge;
     z->huge_pages_since = huge_since;
-    snprintf(path, sizeof path, "%s/block/zram0/io_stat", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/io_stat", sys_root, name);
     if (read_text(path, text, sizeof text) < 0) return -1;
     unsigned long long fr = 0, fw = 0, inv = 0, nf = 0;
     if (sscanf(text, "%llu %llu %llu %llu", &fr, &fw, &inv, &nf) < 4)
@@ -241,7 +257,7 @@ static int parse_zram(const char *sys_root, struct mr_zram_info *z)
     z->failed_writes = fw;
     z->invalid_io = inv;
     z->notify_free = nf;
-    snprintf(path, sizeof path, "%s/block/zram0/bd_stat", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/bd_stat", sys_root, name);
     if (read_text(path, text, sizeof text) >= 0) {
         unsigned long long c = 0, r = 0, w = 0;
         if (sscanf(text, "%llu %llu %llu", &c, &r, &w) == 3) {
@@ -250,7 +266,7 @@ static int parse_zram(const char *sys_root, struct mr_zram_info *z)
             z->bd_writes = w;
         }
     }
-    snprintf(path, sizeof path, "%s/block/zram0/comp_algorithm", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/comp_algorithm", sys_root, name);
     if (read_text(path, text, sizeof text) >= 0) {
         char *lb = strchr(text, '[');
         char *rb = lb ? strchr(lb, ']') : NULL;
@@ -268,7 +284,7 @@ static int parse_zram(const char *sys_root, struct mr_zram_info *z)
             z->comp_algorithm[n] = '\0';
         }
     }
-    snprintf(path, sizeof path, "%s/block/zram0/backing_dev", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/backing_dev", sys_root, name);
     if (read_text(path, text, sizeof text) >= 0) {
         char *nl = strchr(text, '\n');
         if (nl) *nl = '\0';
@@ -277,20 +293,20 @@ static int parse_zram(const char *sys_root, struct mr_zram_info *z)
         memcpy(z->backing_dev, text, n);
         z->backing_dev[n] = '\0';
     }
-    snprintf(path, sizeof path, "%s/block/zram0/compressed_writeback", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/compressed_writeback", sys_root, name);
     uint64_t v = 0;
     if (parse_u64_file(path, &v) == 0) z->compressed_writeback = (int)v;
-    snprintf(path, sizeof path, "%s/block/zram0/initstate", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/initstate", sys_root, name);
     if (parse_u64_file(path, &v) == 0) z->initstate = (int)v;
-    snprintf(path, sizeof path, "%s/block/zram0/mem_limit", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/mem_limit", sys_root, name);
     if (parse_u64_file(path, &v) == 0) {
         z->mem_limit_readable = 1;
         if (z->limit_bytes == 0 && v > 0) z->limit_bytes = v;
     }
-    snprintf(path, sizeof path, "%s/block/zram0/queue/rotational", sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/queue/rotational", sys_root, name);
     if (parse_u64_file(path, &v) == 0) z->rotational = (int)v;
-    snprintf(path, sizeof path, "%s/block/zram0/queue/discard_max_bytes",
-             sys_root);
+    snprintf(path, sizeof path, "%s/block/%s/queue/discard_max_bytes",
+             sys_root, name);
     if (parse_u64_file(path, &v) == 0) z->discard_max_bytes = v;
     z->readable = 1;
     return 0;
@@ -373,37 +389,48 @@ int mr_swap_backend_read(struct mr_swap_backend *out, const char *proc_root,
     out->psi_full_avg10_centi = -1;
     const char *proc = (proc_root && proc_root[0]) ? proc_root : "/proc";
     const char *sys = (sys_root && sys_root[0]) ? sys_root : "/sys";
-    char path[512];
-    snprintf(path, sizeof path, "%s/swaps", proc);
-    parse_swaps(path, out);
+    char path[512], swaps_path[512];
+    snprintf(swaps_path, sizeof swaps_path, "%s/swaps", proc);
+    parse_swaps(swaps_path, out);
     snprintf(path, sizeof path, "%s/meminfo", proc);
     parse_meminfo(path, out);
     snprintf(path, sizeof path, "%s/vmstat", proc);
     parse_vmstat(path, out);
     snprintf(path, sizeof path, "%s/pressure/memory", proc);
     parse_psi(path, out);
-    parse_zram(sys, &out->zram);
+    parse_zram(sys, swaps_path, &out->zram, &out->pool);
     if (cgroup_dir && cgroup_dir[0]) parse_cgroup(cgroup_dir, out);
-    out->zram_logical_free_bytes =
-        out->zram.disksize_bytes > out->zram.orig_bytes
-            ? out->zram.disksize_bytes - out->zram.orig_bytes
-            : 0;
-    out->zram_physical_used_bytes = out->zram.used_bytes;
-    out->zram_limit_unlimited = out->zram.limit_bytes == 0;
-    out->zram_physical_headroom_bytes =
-        out->zram_limit_unlimited
-            ? 0
-            : (out->zram.limit_bytes > out->zram.used_bytes
-                   ? out->zram.limit_bytes - out->zram.used_bytes
-                   : 0);
-    out->zram_ratio_orig_to_compr =
-        out->zram.compr_bytes > 0
-            ? (double)out->zram.orig_bytes / (double)out->zram.compr_bytes
-            : 0.0;
-    out->zram_ratio_orig_to_used =
-        out->zram.used_bytes > 0
-            ? (double)out->zram.orig_bytes / (double)out->zram.used_bytes
-            : 0.0;
+    if (out->pool.healthy_swap_count > 0) {
+        out->zram_logical_free_bytes = (uint64_t)out->pool.healthy_room_logical;
+        out->zram_physical_used_bytes = (uint64_t)out->pool.total_used;
+        out->zram_limit_unlimited = out->pool.healthy_unlimited;
+        out->zram_physical_headroom_bytes =
+            (uint64_t)out->pool.healthy_room_physical;
+        out->zram_ratio_orig_to_compr =
+            out->pool.healthy_swap_compr > 0
+                ? (double)out->pool.healthy_swap_orig / (double)out->pool.healthy_swap_compr
+                : 0.0;
+        out->zram_ratio_orig_to_used =
+            out->pool.healthy_swap_used > 0
+                ? (double)out->pool.healthy_swap_orig / (double)out->pool.healthy_swap_used
+                : 0.0;
+    } else {
+        out->zram_logical_free_bytes =
+            out->zram.disksize_bytes > out->zram.orig_bytes
+                ? out->zram.disksize_bytes - out->zram.orig_bytes : 0;
+        out->zram_physical_used_bytes = out->zram.used_bytes;
+        out->zram_limit_unlimited = out->zram.limit_bytes == 0;
+        out->zram_physical_headroom_bytes =
+            out->zram_limit_unlimited ? 0
+                : (out->zram.limit_bytes > out->zram.used_bytes
+                       ? out->zram.limit_bytes - out->zram.used_bytes : 0);
+        out->zram_ratio_orig_to_compr =
+            out->zram.compr_bytes > 0
+                ? (double)out->zram.orig_bytes / (double)out->zram.compr_bytes : 0.0;
+        out->zram_ratio_orig_to_used =
+            out->zram.used_bytes > 0
+                ? (double)out->zram.orig_bytes / (double)out->zram.used_bytes : 0.0;
+    }
     out->fail_closed = 0;
     if (!out->swaps_readable) {
         out->fail_closed = 1;
@@ -483,12 +510,16 @@ int mr_swap_backend_assess(const struct mr_swap_backend *before,
         (int64_t)(after->pswpin_pages - before->pswpin_pages);
     out->pswpout_pages_per_s = rate_per_s(out->pswpout_delta_pages, window);
     out->pswpin_pages_per_s = rate_per_s(out->pswpin_delta_pages, window);
-    out->zram_orig_delta_bytes =
-        (int64_t)(after->zram.orig_bytes - before->zram.orig_bytes);
-    out->zram_compr_delta_bytes =
-        (int64_t)(after->zram.compr_bytes - before->zram.compr_bytes);
-    out->zram_used_delta_bytes =
-        (int64_t)(after->zram.used_bytes - before->zram.used_bytes);
+    int use_pool = before->pool.any_readable && after->pool.any_readable;
+    out->zram_orig_delta_bytes = use_pool
+        ? (int64_t)(after->pool.total_orig - before->pool.total_orig)
+        : (int64_t)(after->zram.orig_bytes - before->zram.orig_bytes);
+    out->zram_compr_delta_bytes = use_pool
+        ? (int64_t)(after->pool.total_compr - before->pool.total_compr)
+        : (int64_t)(after->zram.compr_bytes - before->zram.compr_bytes);
+    out->zram_used_delta_bytes = use_pool
+        ? (int64_t)(after->pool.total_used - before->pool.total_used)
+        : (int64_t)(after->zram.used_bytes - before->zram.used_bytes);
     out->zram_swap_used_delta_bytes =
         (int64_t)(after->zram_swap_used_bytes - before->zram_swap_used_bytes);
     out->disk_swap_used_delta_bytes =
@@ -529,9 +560,12 @@ int mr_swap_backend_assess(const struct mr_swap_backend *before,
         out->zram_marginal_ratio_orig_to_compr =
             (double)out->zram_orig_delta_bytes /
             (double)out->zram_compr_delta_bytes;
+    int zram_failed_grew =
+        after->pool.total_failed_writes > before->pool.total_failed_writes ||
+        after->pool.total_failed_reads > before->pool.total_failed_reads;
     out->zram_healthy =
-        after->zram.readable && after->zram.initstate == 1 &&
-        after->zram.failed_reads == 0 && after->zram.failed_writes == 0 &&
+        !zram_failed_grew &&
+        after->pool.healthy_swap_count > 0 && after->pool.unhealthy_swap_count == 0 &&
         after->zram_ratio_orig_to_compr * 100.0 >=
             (double)cfg->min_compression_ratio_centi &&
         (after->zram_limit_unlimited ||

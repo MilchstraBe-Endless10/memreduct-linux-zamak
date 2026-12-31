@@ -60,6 +60,9 @@ class ProductionReleasePreflightTest(InstallSandbox):
         self.assertIn("profile=production-release", r.stdout)
         self.assertIn("pagecache_gate=enabled", r.stdout)
         self.assertIn("crossproc_gate=disabled", r.stdout)
+        self.assertIn("anon_policy=opt_in", r.stdout)
+        self.assertIn("anon_default=off", r.stdout)
+        self.assertIn("anon_runtime_ready=", r.stdout)
         self.assertIn("no_test_hooks=true", r.stdout)
         self.assertIn("install=not_run", r.stdout)
 

@@ -36,6 +36,7 @@ pub const STRATEGY_FILE_FIRST_SCOPED: string = "file_first_scoped"
 # are KiB/s; -1 means "not measured" and is NEVER merged into 0.
 pub struct SysSummary:
     timestamp_unix: i64
+    page_bytes: i64
     memtotal_kib: i64
     memavailable_kib: i64
     anon_kib: i64
@@ -376,7 +377,8 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
     if known(sys.pgrefault_kib_per_s):
         # Honest extrapolation of the CURRENT refault rate over a 60 s
         # window: "if nothing changes, this is what page reuse costs".
-        predicted_refault = sys.pgrefault_kib_per_s * 1024 // 4096 * 60
+        let page_bytes = if sys.page_bytes > 0: sys.page_bytes else: 4096
+        predicted_refault = sys.pgrefault_kib_per_s * 1024 // page_bytes * 60
         r.push(f"predicted refault (60 s at the current rate): {predicted_refault} pages")
     else:
         r.push("predicted refault: no model (pgrefault rate unknown; executor guards measure the real cost)")
@@ -403,7 +405,7 @@ pub fn plan(sys: &SysSummary, scopes: [ScopeSummary], cfg: &Config) -> Plan:
 
 fn fixture_sys() -> SysSummary:
     SysSummary(
-        timestamp_unix: 0, memtotal_kib: 8192000, memavailable_kib: 409600,
+        timestamp_unix: 0, page_bytes: 4096, memtotal_kib: 8192000, memavailable_kib: 409600,
         anon_kib: 3200000, cached_file_kib: 2400000, shmem_kib: 100000,
         active_file_kib: 900000, inactive_file_kib: 1500000,
         active_anon_kib: 3000000, inactive_anon_kib: 200000,

@@ -540,3 +540,71 @@
 - 未执行/红线：无真实 PAGEOUT、无全局 drop_caches、无 Swap/ZRAM/swapoff、不杀用户应用、
   不改 Polkit/PAM、不覆盖系统安装文件、M1 不默认启用；合并需 Owner 批准（R11 批准项见
   `docs/R10-FINAL-ACCEPTANCE.md` §5）。
+
+## 2026-12-29 R19-B.1 修正 refault 累积计数误用（fix/issue-68-refault-window，a0070f8）
+
+- 基线 `feat/r18-product-completeness` @ `147760b`；实现提交 `a0070f85a134fcf1c58b1154f639db4cca1321a4`（tree `36cd76a2...`）。
+- 候选评分改为 250ms 单调时钟窗口内每 scope before/after `workingset_refault_file` 差值；记录窗口时长、before/after/delta，并按近期速率字节/秒与当前 `file_bytes` 比较（默认 10%/s 阈值）；生命周期计数只保留为审计快照。
+- 新增 scope 目录 `(dev,ino)` 身份校验；计数器下降/重置、scope 消失/替换、缺字段、采样截断或窗口无效时 `refault_delta_pages=-1`，候选理由 `refault_unknown` 失败关闭；`active_file<0` 归 `telemetry_missing`；比例运算改为逐位精确除法避免 `part*10000` 溢出；执行阶段 before/after refault guard 对 unknown 以 stop `refault` 失败关闭。
+- 候选审计 JSON/CLI/GUI 增加 `refault_before_pages`/`after_pages`/`delta_pages`/`window_ms`/`rate_bytes_per_s`/`ratio_centi` 与可读摘要；未改冻结的 `mr_pc_result`/`mr_pc_result_v2` ABI，未放宽任何保护或 PSI/Swap I/O/取消门。
+- 定向验证（当前提交）：`test_r19b_reclaim_engine`+`test_r19b_product_fixtures`+`test_r19_result_attribution`+`test_r19_execution_accounting`+`test_publication_hygiene` 52 OK；`test_smart_clean_ui` 45 OK（含 zam test 202/202）；`zam check`/`zam test`/`zam build` OK；shell syntax、diff check OK。完整 Python 全量与远端 CI 绑定最终 head 执行（结果记录于 PR）。
+- 未执行：真实 Hyprland 输入；R19-C 效果实验按 Issue #69 的当前真实主机受控模式推进。
+
+## 2026-12-29 R19-C 协议/分析/workload 准备（Issue #69，feat/issue-69-r19c-protocol）
+
+- 新增 `scripts/r19c_effect_experiment.py`（`--plan`/`--preflight`/`--dry-run`/`--analyze`/受保护 `--run`；Control/Quick/Smart 至少 10 组随机平衡 block，T0/T1/+30/+60/+300，difference-in-differences 与 PSI/refault/Swap I/O/延迟安全门，PASS/FAIL/INCONCLUSIVE/NOT_RUN）、`scripts/r19c_workload.py`（冷 file fixture + 热文件延迟探针 + 进度/final JSON 与 SHA-256）、`docs/R19-C-EFFECT-EXPERIMENT.md`、`tests/test_r19c_effect_experiment.py`（24 tests）。
+- 后续 2026-12-30 已按 Owner 指示切换为当前真实主机受控模式：`--preflight` 输出 `blocked=false`、`reasons=[]`、`execution_environment=real_host`，`--dry-run` 通过；`--run` 需 `--owner-approved`、未阻塞 preflight、`--out`/`--workroot`/`--commit`，`--pilot` 可做小规模真实主机验证；未启动 workload、未写 cgroup、未修改 Swap/ZRAM。
+- 验证：`test_r19c_effect_experiment` 30 OK；`test_publication_hygiene` 3 OK；`py_compile`/`git diff --check` OK；详见 `docs/R19-C-EFFECT-EXPERIMENT.md`。
+
+## 2026-12-30 R20：anon/ZRAM fail-closed 已合并；Issue #75 收尾
+
+- R20（Issue #73）已合并到 `feat/r18-product-completeness`：PR #74，head `28aaeaa90ab620068a8cf6a3c176c9afcb5d761a`，merge commit `c668e9bcb41ed3ab17be2f97bcfa1954400d9190`；Issue #73 已评论并关闭。实现包含 250ms 近期 `workingset_refault_anon` 窗口、unknown/重置/缺失 fail-closed、ZRAM 健康/空间与磁盘 Swap/PSI/Swap I/O 守卫，以及候选/结果审计字段。
+- R20 合并前验证：定向 86 tests OK；全量 1559 tests OK（skipped=6、expected failures=1、589.609s）；publication hygiene 3 OK；`verify_project.py` PASS；`zam check/test/build` OK（`zam test` 202 passed，build 产物 `a1a444a8dc0a8b473873187d5e73a6bc52759be025baa4cdc4f0cf3073c5562c`）；`git diff --check` OK；远端 CI 6 success/1 skipped/0 failure。
+- R20 收尾（Issue #75，分支 `fix/issue-75-r20-handoff`，PR #76）：`refault_high`/`refault_unknown` 加入结果归因拒绝分类；产品 finished-result 对 `refault_high` 归类 `refused`、对 `refault_unknown` 归类 `telemetry_missing`；CLI/GUI 中英文停止原因与结果卡显式覆盖两个 token；合法空 anon scope（`inactive_anon=active_anon=anon_bytes=0`）判 `no_anon` 而非 `telemetry_missing`；补充纯评分、产品 fixture、归因和 UI 回归测试。
+- R20 收尾本地验证：`test_r20_anon_zram` 25 OK、`test_r13_anon_safety` 40 OK、`test_r12_anon_reclaim` 23 OK、`test_r19_result_attribution` 19 OK、`test_r19b_product_fixtures` 16 OK、`test_r19b_reclaim_engine` 13 OK、`test_publication_hygiene` 3 OK、`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed）；`zam check` OK、`zam build` OK（产物 `6769fabefc6480fe45d16c7ab36b8a3b643995f738cd83bfb6ae6c8bb5c23af8`）；`verify_project.py` PASS；`git diff --check` OK。
+- 当前真实主机受控验证按 Issue #69 与 R20 安全门推进；未取得原始数据前不宣称净收益；未操作宿主机 Swap/ZRAM、PAGEOUT 或 `/proc/sys/vm/drop_caches`。
+
+## 2026-12-30 R21 产品化（Issue #77，feat/issue-77-r21-productization）
+
+- 基线 `feat/r18-product-completeness` @ `8ce5cf5648dd118886a02061b3e25286449f2e6d`（PR #76 merge commit）。默认策略改为显式 opt-in：`mr_pc_begin()` 对 `allow_anon < 0` 解析为 0、Quick 始终强制 0；CLI 默认关闭、新增 `--allow-anon`（与 `--no-anon` 冲突返回 2）；GUI Smart/Deep 确认页明确 opt-in 文案，由 `product_begin_round()` 在确认路径显式启用，Quick/自动保持 file-only。
+- CLI 报告/JSON/文本增加 `anon_policy=opt_in`、`allow_anon` 与可读 `stop_reason`（覆盖 `refault_high`/`refault_unknown`/`no_anon`/`telemetry_missing` 等）；GUI 菜单/确认页文案与 R20 停止原因保持一致；未知遥测继续 -1/失败关闭，冻结 ABI 不变。
+- 新增只读 `scripts/check-anon-preflight.sh`（fake root 测试；检查 cgroup v2、Swap、ZRAM 健康/空间并输出 `anon_runtime_ready`，缺失/未知 fail-closed，不写系统）；`scripts/install-arch.sh` production-release preflight 摘要增加 `anon_policy=opt_in anon_default=off anon_runtime_ready=...`，不改变安装 gate/不执行安装。
+- 文档：新增 `docs/R21-PRODUCTIZATION.md` 与 `docs/release-notes/UNRELEASED.{en,zh-CN}.md` 草案（明确未发布），更新 `docs/PRODUCT-STATUS.md`、`docs/R20-ANON-ZRAM.md`。
+- Review Round 1 修复：Deep 菜单/F10 两步确认 worker 显式携带 `cfg.allow_anon = 1`；CLI 先归一化有效策略（Quick 永远关闭）再用于执行/报告/文本；preflight 按原生 `mr_zram_pool_room()` 语义校验 mm_stat/io_stat 字段、压缩比、256 MiB reserve 与至少 16 MiB 可用空间，畸形/满池 fail-closed。
+- 验证：`test_r21_productization` 15 OK、`test_r20_anon_zram` 26 OK、`test_r11_install_release` 11 OK、`test_policy_bridge` 13 OK、`test_r19_result_attribution` 19 OK、`test_r19_execution_accounting` 2 OK、`test_r19b_product_fixtures` 16 OK、`test_r19b_reclaim_engine` 13 OK、`test_r12_anon_reclaim` 23 OK、`test_r13_anon_safety` 40 OK、`test_release_packaging` 4 OK、`test_publication_hygiene` 3 OK、`test_smart_clean_ui` 47 OK；`zam check`/`zam test`（202 passed）/`zam build` OK（最终 head 产物 `58e3b388caaf2e6598c4c29923be2f38809bf04cf72c2b968b2d71b507dba6b1`）；`verify_project.py` PASS；shell syntax/diff check OK；最终 head `1eb1f66` 全量 Python 测试 1579 tests OK（skipped=6、expected failures=1、880.127s）；PR #78 已合并（merge commit `a9b5b2838f6446897aed340c636e26c6824c2143`），Issue #77 已关闭。
+- 当前真实主机受控验证按 Issue #69 与 R20 安全门推进；未取得原始数据前不宣称净收益；未操作宿主机 Swap/ZRAM、PAGEOUT 或 `/proc/sys/vm/drop_caches`；未修改 PR #63。
+
+## 2026-12-30 R22：R19 遗留收口与发布准备（Issue #79，feat/issue-79-r22-readiness）
+
+- 基线 `feat/r18-product-completeness` @ `a9b5b2838f6446897aed340c636e26c6824c2143`（PR #78 merge commit）。随后按 Owner 指示切换为当前真实主机受控模式：`--preflight` 输出 `blocked=false`、`reasons=[]`、`execution_environment=real_host`，`--dry-run` 通过；未触碰宿主 Swap/ZRAM/PAGEOUT/drop_caches。
+- R19-A：`pc_finish_v2` 的 OK 条件要求 `accepted_bytes > 0` 且 scope 实测观测 > 0；零实测减少保持 PARTIAL，执行接受与实测减少分离；file 写入成功但 `memory.current` 不可读时最终 `telemetry_missing`（不补 0），`test_r19_execution_accounting` 新增 fixture 覆盖。
+- R19-B：`no_progress` 加入 `stop_early`；`test_r19b_product_fixtures` 新增两 scope 零进展 fixture（stop=no_progress、status=PARTIAL），单 scope 零实测减少也断言 PARTIAL。
+- R19-C：`analyze` 新增 `evaluate_control_host_io()`，Control 自身 host refault/swap 速率超限时标记 `control_host_io_violation` 并使 block invalid（从收益统计排除），但 treatment 自身可检查的安全限值（绝对 PSI/延迟/错误等）仍独立评估并进入整体 FAIL；新增分析测试并同步协议文档。
+- 文档：新增 `docs/R22-RELEASE-READINESS.md`（PR #56-#63 堆叠盘点、R11 产物/未发布 notes 状态、发布前检查清单、Owner 决策项）；`docs/PRODUCT-STATUS.md` 澄清旧 R8 能力表（用户委托 per-scope cgroup v2 `memory.reclaim` 已实现，特权 helper/Architecture B 未实现）；`docs/RELEASE-READY.md` 加历史注记；更新 `docs/R20-ANON-ZRAM.md`、`docs/release-notes/UNRELEASED.{en,zh-CN}.md`。
+- 验证：定向 144 tests OK（R19 会计/fixture/引擎/归因/R19-C 分析、R20/R21、R18、发布打包、publication hygiene）；`test_smart_clean_ui` 47 OK（含 `zam test` 202 passed）；`zam check`/`zam test`（202 passed）/`zam build` OK（产物 `16737994e4240fe0123817bdb04c3eeae8dfdf81adc5f3464938e0d6431f00af`）；`verify_project.py` PASS；shell syntax、`git diff --check` OK；最终 head 全量测试/CI 结果见 PR/Issue #79。
+- R19-C/R20 真实主机受控测量按 `docs/R19-C-EFFECT-EXPERIMENT.md` 与 R20 安全门推进；未合并 PR #63 或历史堆叠 PR，未创建版本号/tag/Release/安装包；未修改 PR #63。
+
+
+## 2026-12-30 R19-C 真实主机受控模式转换（Issue #69，feat/issue-69-real-host-validation）
+
+- 按 Owner 指示改为当前真实主机受控模式：`scripts/r19c_effect_experiment.py` 只读检查本地 meminfo/PSI/磁盘与用户委托 cgroup v2 `app.slice`，`preflight()` 输出 `execution_environment=real_host`；`--run` 需 `--owner-approved`、未阻塞 preflight、`--out`/`--workroot`/`--commit`；`--pilot` 支持真实主机小规模验证且分析仍按 10 blocks 判定、不宣称收益。
+- 当前真实主机预检通过：cgroup v2 可用、`app.slice` 暴露 `cpu memory pids` 且可写、`systemd-run`/`systemctl` 可用、MemTotal 15.44 GiB、MemAvailable 约 1.18 GB、磁盘约 119 GB、PSI some avg10=0.71；`--dry-run` 通过，未启动 workload、未写 cgroup、未修改 Swap/ZRAM。
+- 修复真实主机 staging：workload fixture 改到非 tmpfs 临时目录（安全 `--workroot` 或 `/var/tmp/r19c-arm-*`），避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem、CLI 报 `no_cold_pages`；真实 pilot 中 quick 成功 `accepted_bytes=32237568`、2 batches，并命中 workload scope 候选。
+- 保留 treatment 原始 host refault/swap 实时安全门与 PSI/MemAvailable/窗口 P95/错误门；真实主机 pilot A（`0c8b5e5`，64/8/16/32 MiB）Quick 真实 accepted 32,237,568 B / 2 batches 后因 host-wide refault/swap 实时门在 T1 停止；pilot B（`85c3f92`，16/4/4/8 MiB）Control 采集到 +60s 后在 during_300 因 PSI 相对增加停止，Quick/Smart 因 8 MiB 预算小于宿主波动返回 `no_target` 且 T1 触发 live host refault 门；两者 verdict FAIL、pilot=true、`net_benefit_claimed=false`。
+- Review Round 1 修复（`85c3f92`）：恢复 treatment 实时 host I/O 安全门；staging 容量按实际文件系统在 preflight 校验 2 GiB 与启动时 fixture+512 MiB reserve，并支持回退路径；`--pilot` 拒绝 >=10 blocks、`analyze` 传播 pilot 并抑制净收益声明；修复 workload duration 从 ready 后循环起算，避免慢启动时零请求。
+- R20 真实 opt-in 入口验证：`memreduct-cli --clean --mode smart --allow-anon` 在有界 `app-r19c-r20-*` scope 返回 `anon_policy=opt_in`/`allow_anon=1`，因新鲜匿名页 `inactive_anon=0` 按 `no_anon`/`no_target` fail-closed，未写 Swap/ZRAM、未执行 PAGEOUT。
+- 文档/记忆清理：更新 `docs/R19-C-EFFECT-EXPERIMENT.md`、`docs/R20-ANON-ZRAM.md`、`docs/R21-PRODUCTIZATION.md`、`docs/PRODUCT-STATUS.md`、`docs/R22-RELEASE-READINESS.md`、未发布中英文 release notes 与 active memory；真实主机受控测量随后记录在 Issue #69 与结果目录。
+
+## 2026-12-30 R19-C/R20 真实主机完整窗口 pilot 与真实 anon 执行（Issue #69，feat/issue-69-real-host-full）
+
+- R19-C 真实主机模式（`15a54b2`）：`preflight()` 仅能力/容量/工具缺失阻断，宿主 MemAvailable/PSI 偏高记入 `warnings`；`run_experiment` 默认 `real_host=true`；`_safety_gate` 不再因宿主 PSI 停止，保留 MemAvailable 硬下限；`_runtime_gate` 跳过宿主全局 refault/swap 门，treatment 实时检查 scope-local `workingset_refault_file/anon`（`delta/max(window,1s)` ≤64 pages/s）与 workload P95/错误；`evaluate_safety`/`evaluate_control_host_io` 在 real_host 跳过宿主背景门，保留 Control 校正后的描述性指标。
+- 完整窗口 pilot C（`d54994f`，fixture 256/16/64 MiB、budget 128 MiB、1 block）：三 arm 全部 T0/T1/+30/+60/+300 窗口完成，`real_host=true`、0 anomalies/invalid/global safety stops；Quick `accepted=132,087,808`、4 batches、scope file `285,241,344→153,128,960`；Smart `accepted=134,152,192`、4 batches、scope file `285,253,632→151,040,000`；Control 校正 T1 MemAvailable Quick `+10,715,136 B`、Smart `+27,308,032 B`；pilot 判定 `INCONCLUSIVE`（1/10 blocks）、`net_benefit_claimed=false`；原始输出 `~/.capy/work/r19c-real-full-pilot-out`，manifest 见 `docs/R19-C-EFFECT-EXPERIMENT.md`。
+- R20 真实 anon 执行（`r20-real-2`）：自有有界 `app-r19c-r20-live.scope` 64 MiB 匿名缓冲，仅对该 scope 写入/重置 `memory.high=48 MiB→max` 产生约 49.8 MiB `inactive_anon`；`memreduct-cli --clean --mode smart --allow-anon --target-available <MemAvailable+32MiB> --max-request 32M --max-batches 1 --json` 命中候选（`reason=ok`）并真实执行 1 批：`requested=accepted=12,446,720`、`observed_anon=12,668,928`、`scope_anon_delta=-12,668,928`、`scope_swap_delta=+12,668,928`、`scope_refault_anon_pages=0`、`stop=budget_spent`；宿主 `mem_available_delta=+15,233,024`、`zram_orig_delta=+12,529,664`、`zram_compr_delta=+96,974`、`disk_swap_used_delta=-106,496`；未改宿主 Swap/ZRAM、未系统 PAGEOUT；单批不宣称净收益；原始 JSON `~/.capy/work/r20-real-2/cli.json`。
+- 测试/文档：R19-C 40 tests OK；更新 R19-C/R20/R21/R22/PRODUCT-STATUS、未发布中英文 release notes 与本文档；下一步执行完整 10-block R19-C 协议（需约 2.8h）并在 Issue #69 记录原始 JSON/CSV 与 SHA-256。
+
+## 2026-12-31 完整 10-block R19-C 与 R20 多批真机结果（Issue #69，feat/issue-69-full-results）
+
+- PR #83（`feat/issue-69-scope-refault-window`，head `2ba26d4`，merge `ccb40694832bc898fd0ad2d76ad6a62300aebe26`）修复 scope-local refault 亚秒误报：改为从 T1 累计 `delta / elapsed`，elapsed ≥5s 才评估；缺失/下降仍 fail-closed 并保留 probe。R19-C 43 tests、全量 1595 tests OK；CI 全绿；Review 因 credits 不足未完成（无 findings）。
+- 完整 10-block（commit `ccb4069`，fixture 256/16/64 MiB、budget 128 MiB、8918s）：verdict `FAIL`、`complete=false`、`complete_blocks=8/10`、`net_benefit_claimed=false`。Smart 10/10 有效无安全违规，T1 校正均值 `+32,897,843 B`、95% CI `[-37,905,167, +103,700,853]`（INCONCLUSIVE）；Quick 8/10 有效 FAIL：block 9 during_30 `scope_refault_file_rate=284.31>64`（`accepted=78,942,208`、3 batches、scope file `142,073,856→62,746,624`、T1 refault 448→5s 探针 1875），block 6 CLI `target_met` 零动作（宿主 MemAvailable 0.34s 内 `1,657,237,504→2,216,239,104`，+559,001,600 B）。原始输出 `~/.capy/work/r19c-real-full-10block-out`，manifest 见 `docs/R19-C-EFFECT-EXPERIMENT.md`。
+- R20 多批真机验证（`r20-real-multi-1`）：自有有界 `app-r19c-r20-multi.scope` 96 MiB anon、仅该 scope `memory.high=64 MiB→max` 生成约 66.7 MiB `inactive_anon`；`memreduct-cli --clean --mode smart --allow-anon --target-available <MemAvailable+64 MiB> --max-request 64M --max-batches 3 --json` 真实执行 3 批：`requested=accepted=33,718,784`、`observed_anon=33,542,144`、`scope_anon_delta=-33,542,144`、`scope_swap_delta=+33,542,144`、`scope_refault_anon_pages=0`、`stop=budget_spent`；宿主 `disk_swap_used_delta=+32,219,136`、`zram_orig_delta=+1,445,888`、`zram_compr_delta=-11,633`、`zram_used_delta=+45,056`、`swap_out_pages=8333`、`refault_anon_pages=343`、`psi_peak_centi=7`；未改宿主 Swap/ZRAM、未系统 PAGEOUT；不宣称净收益；原始 JSON `~/.capy/work/r20-real-multi-1/cli.json`。
+- 下一步：分析/修订 R19-C block 9 热页 refault 与 block 6 target_met 处理；R20 多批已通过；发布链/PR 堆叠合并与版本号仍待 Owner 宏观决策。

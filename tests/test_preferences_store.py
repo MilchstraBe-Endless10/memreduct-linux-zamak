@@ -12,7 +12,7 @@ import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULTS = b'schema=1\nlanguage=en\ntheme=light\n'
+DEFAULTS = b'schema=1\nlanguage=zh-CN\ntheme=light\n'
 
 ABSENT = 0
 VALID = 1
@@ -126,9 +126,9 @@ class TestPreferencesStore(unittest.TestCase):
         if self.app.exists():
             self.assertEqual(list(self.app.glob('.preferences.tmp.*')), [])
 
-    def test_absent_uses_en_light_without_creating_config(self):
+    def test_absent_uses_zh_cn_light_without_creating_config(self):
         self.assertEqual(self.lib.mr_preferences_load(), ABSENT)
-        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 0))
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (1, 0))
         self.assertEqual(self.lib.mr_preferences_values_known(), 1)
         self.assertEqual(self.lib.mr_preferences_can_save(), 1)
         self.assertFalse(self.app.exists())
@@ -143,23 +143,23 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_set_language(1), NO_CHANGE)
 
     def test_schema2_extension_is_sparse_and_keeps_canonical_default_bytes(self):
-        expected_default = b'schema=1\nlanguage=en\ntheme=light\n'
+        expected_default = b'schema=1\nlanguage=zh-CN\ntheme=light\n'
         self.assertEqual(hashlib.sha256(expected_default).hexdigest(),
-                         'a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d')
+                         '96f987215740804c91cf5b1f685b6e53cc43a863f5bfb479ce8b72840c5809e8')
         self.assertEqual(self.lib.mr_preferences_load(), ABSENT)
         self.assertEqual((self.lib.mr_preferences_always_on_top(), self.lib.mr_preferences_confirm_clear()), (0, 1))
         # Creating a default file must stay byte-identical to schema 1: the
         # extension is written only when it carries a non-default value.
         self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(), expected_default)
-        self.assertEqual(len(self.config.read_bytes()), 33)
+        self.assertEqual(len(self.config.read_bytes()), 36)
         # A real extension upgrades to schema 2 and appends only that line.
         self.assertEqual(self.lib.mr_preferences_set_always_on_top(1), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(),
-                         b'schema=2\nlanguage=en\ntheme=light\nalways_on_top=1\n')
+                         b'schema=2\nlanguage=zh-CN\ntheme=light\nalways_on_top=1\n')
         self.assertEqual(self.lib.mr_preferences_set_confirm_clear(0), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(),
-                         b'schema=2\nlanguage=en\ntheme=light\nalways_on_top=1\nconfirm_clear=0\n')
+                         b'schema=2\nlanguage=zh-CN\ntheme=light\nalways_on_top=1\nconfirm_clear=0\n')
         # A schema 2 file must survive a fresh in-process load.
         self.assertEqual(self.lib.mr_preferences_load(), VALID)
         self.assertEqual((self.lib.mr_preferences_always_on_top(), self.lib.mr_preferences_confirm_clear()), (1, 0))
@@ -174,7 +174,7 @@ class TestPreferencesStore(unittest.TestCase):
     # ------------------------------------------------------------------
     # F-05 automatic mode: defaults, sparse round trip, invalid fallback.
     # ------------------------------------------------------------------
-    DEFAULT_SHA = 'a641d3ad04aa4ea8d79abf8cd159c07cdb0e48026c1da60419609fb543d18e5d'
+    DEFAULT_SHA = '96f987215740804c91cf5b1f685b6e53cc43a863f5bfb479ce8b72840c5809e8'
 
     def test_auto_mode_defaults_are_off_and_never_written(self):
         self.assertEqual(self.lib.mr_preferences_load(), ABSENT)
@@ -184,7 +184,7 @@ class TestPreferencesStore(unittest.TestCase):
         # Creating the file keeps the canonical 33 bytes: the defaults are the
         # sparse rule, so nothing about F-05 appears on disk.
         self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
-        self.assertEqual(len(self.config.read_bytes()), 33)
+        self.assertEqual(len(self.config.read_bytes()), 36)
         self.assertEqual(hashlib.sha256(self.config.read_bytes()).hexdigest(), self.DEFAULT_SHA)
         self.assertNotIn(b'auto_', self.config.read_bytes())
 
@@ -193,7 +193,7 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_load(), VALID)
         self.assertEqual(self.lib.mr_preferences_set_auto_enabled(1), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(),
-                         b'schema=2\nlanguage=en\ntheme=light\nauto_enabled=1\n')
+                         b'schema=2\nlanguage=zh-CN\ntheme=light\nauto_enabled=1\n')
         # A fresh load (new in-process state) reads the same three values back.
         self.assertEqual(self.lib.mr_preferences_load(), VALID)
         self.assertEqual((self.lib.mr_preferences_auto_enabled(),
@@ -202,7 +202,7 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_set_auto_threshold(80), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_set_auto_cooldown_min(5), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(),
-                         b'schema=2\nlanguage=en\ntheme=light\nauto_enabled=1\n'
+                         b'schema=2\nlanguage=zh-CN\ntheme=light\nauto_enabled=1\n'
                          b'auto_threshold=80\nauto_cooldown_min=5\n')
         self.assertEqual(self.lib.mr_preferences_set_auto_cooldown_min(1440), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_set_auto_threshold(98), COMMITTED_DURABLE)
@@ -217,7 +217,7 @@ class TestPreferencesStore(unittest.TestCase):
                               (self.lib.mr_preferences_set_auto_enabled, 0)):
             self.assertEqual(setter(value), COMMITTED_DURABLE)
         self.assertEqual(self.config.read_bytes(), DEFAULTS)
-        self.assertEqual(len(self.config.read_bytes()), 33)
+        self.assertEqual(len(self.config.read_bytes()), 36)
         self.assertEqual(hashlib.sha256(self.config.read_bytes()).hexdigest(), self.DEFAULT_SHA)
 
     def test_auto_mode_coexists_with_the_earlier_schema2_keys(self):
@@ -294,7 +294,7 @@ class TestPreferencesStore(unittest.TestCase):
         original = b'schema=3\nlanguage=ja\ntheme=dim\nnew_setting=keep\n'
         self.write_config(original)
         self.assertEqual(self.lib.mr_preferences_load(), UNSUPPORTED_SCHEMA)
-        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 0))
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (1, 0))
         self.assertEqual(self.lib.mr_preferences_can_save(), 0)
         self.assertEqual(self.lib.mr_preferences_set_theme(1), BLOCKED_RELOAD)
         self.assertEqual(self.lib.mr_preferences_reset(), BLOCKED_RELOAD)
@@ -361,7 +361,7 @@ class TestPreferencesStore(unittest.TestCase):
         first = self.lock.stat()
         self.assertEqual(stat.S_IMODE(first.st_mode), 0o600)
         self.assertEqual(first.st_nlink, 1)
-        self.assertEqual(self.lib.mr_preferences_set_language(1), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_language(0), COMMITTED_DURABLE)
         second = self.lock.stat()
         self.assertEqual((first.st_dev, first.st_ino), (second.st_dev, second.st_ino))
         self.assertEqual(stat.S_IMODE(second.st_mode), 0o600)
@@ -399,7 +399,7 @@ class TestPreferencesStore(unittest.TestCase):
             'pathlib.Path(sys.argv[4]).touch(); sys.stdin.buffer.read(1); print(fn(int(sys.argv[3])))'
         )
         jobs = (
-            ('mr_preferences_set_language', 1, self.work / 'language.started'),
+            ('mr_preferences_set_language', 0, self.work / 'language.started'),
             ('mr_preferences_set_theme', 1, self.work / 'theme.started'),
         )
         children = []
@@ -427,13 +427,13 @@ class TestPreferencesStore(unittest.TestCase):
             self.assertEqual(child.returncode, 0, stderr)
             self.assertEqual(int(stdout.strip()), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_load(), VALID)
-        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (1, 1))
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 1))
 
     def test_reset_is_a_persisted_transaction(self):
-        self.assertEqual(self.lib.mr_preferences_set_language(1), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_language(0), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_set_theme(1), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
-        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 0))
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (1, 0))
         self.assertEqual(self.config.read_bytes(), DEFAULTS)
 
     def test_reset_from_absent_creates_defaults_only_when_requested(self):
@@ -468,7 +468,7 @@ class TestPreferencesStore(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.fault(fault)
                 self.assertEqual(self.lib.mr_preferences_set_theme(1), COMMITTED_DURABLE)
-                self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=en\ntheme=dark\n')
+                self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=zh-CN\ntheme=dark\n')
                 self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
 
     def test_write_and_file_fsync_failures_keep_old_file_and_clean_owned_temp(self):
@@ -497,24 +497,24 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_last_stage(), STAGE_RENAME)
         self.assertEqual(self.lib.mr_preferences_last_rename_succeeded(), -1)
         self.assertEqual(self.lib.mr_preferences_last_readback_status(), VALID)
-        expected = b'schema=1\nlanguage=en\ntheme=dark\n'
+        expected = b'schema=1\nlanguage=zh-CN\ntheme=dark\n'
         self.assertEqual(self.config.read_bytes(), expected)
-        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 1))
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (1, 1))
         self.assertEqual(self.lib.mr_preferences_values_known(), 1)
         self.no_temp_files()
 
     def test_directory_fsync_failure_reads_back_visible_value(self):
         self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
         self.fault('dir_fsync_fail')
-        self.assertEqual(self.lib.mr_preferences_set_language(1), VISIBLE_DURABILITY_UNCERTAIN)
+        self.assertEqual(self.lib.mr_preferences_set_language(0), VISIBLE_DURABILITY_UNCERTAIN)
         self.assertEqual(self.lib.mr_preferences_last_stage(), STAGE_DIRECTORY_FSYNC)
         self.assertEqual(self.lib.mr_preferences_last_rename_succeeded(), 1)
         self.assertEqual(self.lib.mr_preferences_last_readback_status(), VALID)
-        self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=zh-CN\ntheme=light\n')
-        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (1, 0))
+        self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=en\ntheme=light\n')
+        self.assertEqual((self.lib.mr_preferences_language(), self.lib.mr_preferences_theme()), (0, 0))
         self.assertEqual(self.lib.mr_preferences_values_known(), 1)
         uncertain_inode = (self.config.stat().st_dev, self.config.stat().st_ino)
-        self.assertEqual(self.lib.mr_preferences_set_language(1), COMMITTED_DURABLE)
+        self.assertEqual(self.lib.mr_preferences_set_language(0), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_last_stage(), STAGE_COMPLETE)
         self.assertEqual(self.lib.mr_preferences_last_rename_succeeded(), 1)
         self.assertEqual((self.config.stat().st_dev, self.config.stat().st_ino), uncertain_inode)
@@ -623,7 +623,7 @@ class TestPreferencesStore(unittest.TestCase):
         self.assertEqual(self.lib.mr_preferences_reset(), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_set_theme(1), COMMITTED_DURABLE)
         self.assertEqual(self.lib.mr_preferences_recover(), NO_CHANGE)
-        self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=en\ntheme=dark\n')
+        self.assertEqual(self.config.read_bytes(), b'schema=1\nlanguage=zh-CN\ntheme=dark\n')
         self.assertEqual(self.backups(), [])
 
     def test_recover_backup_io_failure_keeps_original_and_cleans_up(self):
@@ -655,7 +655,7 @@ class TestPreferencesStore(unittest.TestCase):
         )
         result = subprocess.run([sys.executable, '-c', probe, str(self.library_path)],
                                 check=True, capture_output=True, text=True)
-        self.assertEqual(result.stdout.strip(), '1 0 0')
+        self.assertEqual(result.stdout.strip(), '1 1 0')
 
     # ------------------------------------------------------------------
     # ADR-0004 sections 1.3/6: test-only synthetic schema 0 migration.

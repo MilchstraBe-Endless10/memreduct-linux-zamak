@@ -56,6 +56,11 @@ export GDK_BACKEND=x11 GTK_THEME=Adwaita:light GDK_SCALE=1 GDK_DPI_SCALE=1 LANG=
 export GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR="$runtime_dir"
 mkdir -m 0700 "$runtime_dir/home" "$runtime_dir/config"
 export HOME="$runtime_dir/home" XDG_CONFIG_HOME="$runtime_dir/config"
+# P2C pins the English menu/settings captures first; the product default is
+# now zh-CN, so seed the isolated test store with English explicitly.
+mkdir -m 0700 "$runtime_dir/config/memreduct-zamak"
+printf 'schema=2\nlanguage=en\ntheme=light\n' >"$runtime_dir/config/memreduct-zamak/preferences.conf"
+chmod 0600 "$runtime_dir/config/memreduct-zamak/preferences.conf"
 if [[ "$font_candidate" == liberation ]]; then
   [[ -r /usr/share/doc/fonts-liberation2/copyright ]] || {
     printf 'Liberation font package copyright record is missing.\n' >&2
@@ -388,7 +393,7 @@ wait_marker_re 'CI_SMART_RESULT outcome=declined'
 adv_before="$(grep -Fc -- 'CI_SMART_ADV open=true' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Return
 wait_marker 'CI_SMART_FOLD state=expanded'
-click "$window_id" 80 252
+click "$window_id" 80 310
 wait_new_marker 'CI_SMART_ADV open=true enabled=0' "$adv_before"
 capture "$window_id" 'production-clean-flow-advanced-en.png' "337x${main_h}"
 xdotool key --clearmodifiers Escape
@@ -548,12 +553,12 @@ wait_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105'
 xdotool key --clearmodifiers Return
 wait_marker 'CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=keyboard'
 xdotool key --clearmodifiers Up
-# The reset above restored the default session locale (en), so the keyboard-
-# opened combo starts at 801 (English) and Up moves to 802 (Simplified Chinese).
-wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=802'
+# Reset restored the product default zh-CN, so the keyboard-opened combo
+# starts at 802 (Simplified Chinese) and Up moves to 801 (English).
+wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=801'
 xdotool key --clearmodifiers Return
-wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Enter selected=802'
-wait_marker 'CI_PREFERENCE_SAVE field=language value=1 status=0'
+wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Enter selected=801'
+wait_marker 'CI_PREFERENCE_SAVE field=language value=0 status=0'
 combo_open_marker='CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=Home focus=801'
 combo_open_before="$(grep -Fc -- "$combo_open_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Home
@@ -570,47 +575,29 @@ combo_pagedown_marker='CI_SETTINGS_LANGUAGE_KEY name=PageDown focus=802'
 combo_pagedown_before="$(grep -Fc -- "$combo_pagedown_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Page_Down
 wait_new_marker "$combo_pagedown_marker" "$combo_pagedown_before"
-zh_locale_marker='CI_PREFERENCE_SAVE field=language value=1 status=0'
-zh_locale_before="$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)"
+en_locale_marker='CI_PREFERENCE_SAVE field=language value=0 status=0'
+en_locale_before="$(grep -Fc -- "$en_locale_marker" "$artifact_dir/p2c-client.log" || true)"
 cancel_marker='CI_SETTINGS_LANGUAGE_CANCEL reason=Escape'
 cancel_before="$(grep -Fc -- "$cancel_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Escape
 wait_new_marker "$cancel_marker" "$cancel_before"
-[[ "$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)" == "$zh_locale_before" ]]
+[[ "$(grep -Fc -- "$en_locale_marker" "$artifact_dir/p2c-client.log" || true)" == "$en_locale_before" ]]
 combo_end_open_marker='CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=End focus=802'
 combo_end_open_before="$(grep -Fc -- "$combo_end_open_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers End
 wait_new_marker "$combo_end_open_marker" "$combo_end_open_before"
-# End opens on 802 (zh, already the stored value), so step back to 801 and
-# select English: a real store change, not an idempotent no-op.
-en_locale_marker='CI_PREFERENCE_SAVE field=language value=0 status=0'
-en_locale_before="$(grep -Fc -- "$en_locale_marker" "$artifact_dir/p2c-client.log" || true)"
-xdotool key --clearmodifiers Up
-wait_marker 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=801'
+# End opens on 802 (zh) while the stored value is English, so Return is a
+# real store change to Chinese.
+zh_locale_marker='CI_PREFERENCE_SAVE field=language value=1 status=0'
+zh_locale_before="$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Return
-wait_new_marker "$en_locale_marker" "$en_locale_before"
+wait_new_marker "$zh_locale_marker" "$zh_locale_before"
 combo_home_again_before="$(grep -Fc -- "$combo_open_marker" "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Home
 wait_new_marker "$combo_open_marker" "$combo_home_again_before"
-# Home opens on 801 (en, already stored), so move to 802 and select Chinese.
-zh_locale_marker='CI_PREFERENCE_SAVE field=language value=1 status=0'
-zh_locale_before="$(grep -Fc -- "$zh_locale_marker" "$artifact_dir/p2c-client.log" || true)"
-xdotool key --clearmodifiers Up
-# Exactly one earlier occurrence exists (the first keyboard selection), so
-# wait for the count to reach two; a strict before/after diff would race the
-# key event already processed above.
-wait_marker_count 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=802' 2
-xdotool key --clearmodifiers Return
-wait_new_marker "$zh_locale_marker" "$zh_locale_before"
-# Close the loop with a fourth real change: reopen on 802, step back to 801
-# and select English, so the session and the store end on the default locale
-# the remaining sections expect.
-combo_end_open_before="$(grep -Fc -- "$combo_end_open_marker" "$artifact_dir/p2c-client.log" || true)"
-xdotool key --clearmodifiers End
-wait_new_marker "$combo_end_open_marker" "$combo_end_open_before"
+# Home opens on 801 (en) while the stored value is Chinese, so Return is a
+# real store change back to English for the remaining sections.
 en_locale_before="$(grep -Fc -- "$en_locale_marker" "$artifact_dir/p2c-client.log" || true)"
-xdotool key --clearmodifiers Up
-wait_marker_count 'CI_SETTINGS_LANGUAGE_KEY name=Up focus=801' 2
 xdotool key --clearmodifiers Return
 wait_new_marker "$en_locale_marker" "$en_locale_before"
 xdotool key --clearmodifiers Tab
@@ -632,6 +619,7 @@ xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers F2
 wait_marker 'CI_SETTINGS_WINDOW mode=settings visible=true native_toplevel=true'
 window_id="$(window_by_title 'Settings - Mem Reduct')"
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers Escape
 wait_marker 'CI_SETTINGS_ESCAPE action=return_to_main'
 window_id="$(window_by_title 'Mem Reduct')"
@@ -790,7 +778,7 @@ capture "$window_id" 'production-settings-focus-close-zh-dark.png' "558x${settin
 click "$window_id" 507 310
 wait_marker 'CI_SETTINGS_CLOSE resource=106 action=return_to_main'
 window_id="$(window_by_title 'Mem Reduct')"
-
+xdotool windowactivate --sync "$window_id"
 xdotool key --clearmodifiers Alt+F4
 wait_marker 'CI_WINDOW_CLOSE'
 for _ in {1..100}; do
@@ -823,12 +811,15 @@ printf 'PASS both production X11 windows released after app exit.\n' | tee "$art
 # Exercise the production Canvas/event path with one explicitly transient
 # checkbox preview. Normal launches and screenshots keep native settings disabled.
 # The dark section persisted language=zh into the shared store; this preview is
-# a separate production process, so give it a fresh isolated config to start
-# from factory defaults (English, light) that the captures below label.
+# a separate production process, so give it a fresh isolated config seeded with
+# English/light, the state the captures below label.
 widget_log="$artifact_dir/p2c-widget-preview-client.log"
 widget_home="$runtime_dir/widget-home"
 widget_config="$runtime_dir/widget-config"
 mkdir -m 0700 -p "$widget_home" "$widget_config"
+mkdir -m 0700 "$widget_config/memreduct-zamak"
+printf 'schema=2\nlanguage=en\ntheme=light\n' >"$widget_config/memreduct-zamak/preferences.conf"
+chmod 0600 "$widget_config/memreduct-zamak/preferences.conf"
 HOME="$widget_home" XDG_CONFIG_HOME="$widget_config" \
   MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=600000 MEMREDUCT_CI_START_SETTINGS=1 \
   MEMREDUCT_CI_WIDGET_PREVIEW=checkbox-116 stdbuf -oL "$app" >"$widget_log" 2>&1 &
@@ -886,6 +877,15 @@ capture "$widget_window" 'production-checkbox-preview-keyboard-en.png' "558x${se
 xdotool key --clearmodifiers Return
 grep -Fq 'CI_SETTINGS_KEY_EVENT name=Enter' "$widget_log"
 grep -Fq 'CI_WIDGET_PREVIEW resource=116 checked=false source=keyboard-space persistence=none side_effects=none' "$widget_log"
+xdotool windowactivate --sync "$widget_window"
+xdotool key --clearmodifiers Alt+F4
+for _ in {1..100}; do
+  grep -Fq 'CI_SETTINGS_CLOSE_REQUEST_HANDLED' "$widget_log" && break
+  sleep 0.1
+done
+grep -Fq 'CI_SETTINGS_CLOSE_REQUEST_HANDLED' "$widget_log"
+widget_main="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$widget_main"
 xdotool key --clearmodifiers Alt+F4
 for _ in {1..100}; do
   kill -0 "$app_pid" 2>/dev/null || break
@@ -907,11 +907,14 @@ printf 'PASS checkbox resource 116 hover/down/up/focus/Space/Enter/Alt+F4; previ
 # Appearance page. Its transient toggle cannot alter tray behavior or settings.
 # The earlier sections persisted language=zh and theme=dark into the shared
 # store, and this preview is a separate production process: give it its own
-# fresh isolated config so it starts from factory defaults (English, light),
-# which is the state the assertions below pin.
+# fresh isolated config seeded with English/light, which is the state the
+# assertions below pin.
 appearance_home="$runtime_dir/appearance-home"
 appearance_config="$runtime_dir/appearance-config"
 mkdir -m 0700 -p "$appearance_home" "$appearance_config"
+mkdir -m 0700 "$appearance_config/memreduct-zamak"
+printf 'schema=2\nlanguage=en\ntheme=light\n' >"$appearance_config/memreduct-zamak/preferences.conf"
+chmod 0600 "$appearance_config/memreduct-zamak/preferences.conf"
 appearance_log="$artifact_dir/p2c-appearance-checkbox-preview-client.log"
 HOME="$appearance_home" XDG_CONFIG_HOME="$appearance_config" \
   MEMREDUCT_CI=1 MEMREDUCT_CI_EXIT_MS=600000 MEMREDUCT_CI_START_SETTINGS=1 \
@@ -1047,6 +1050,15 @@ wait_appearance_marker 'CI_WIDGET_PREVIEW resource=136 checked=true source=keybo
 capture "$appearance_window" 'production-checkbox-136-keyboard-en.png' "558x${settings_h}" light en
 crop_appearance_checkbox 'production-checkbox-136-keyboard-en.png' 'checkbox-136-keyboard-crop.png'
 assert_changed 'checkbox-136-focus-crop.png' 'checkbox-136-keyboard-crop.png' 'checkbox-136-space-pixel-diff.txt'
+xdotool windowactivate --sync "$appearance_window"
+xdotool key --clearmodifiers Alt+F4
+for _ in {1..100}; do
+  grep -Fq 'CI_SETTINGS_CLOSE_REQUEST_HANDLED' "$appearance_log" && break
+  sleep 0.1
+done
+grep -Fq 'CI_SETTINGS_CLOSE_REQUEST_HANDLED' "$appearance_log"
+appearance_main="$(window_by_title 'Mem Reduct')"
+xdotool windowactivate --sync "$appearance_main"
 xdotool key --clearmodifiers Alt+F4
 for _ in {1..100}; do
   kill -0 "$app_pid" 2>/dev/null || break

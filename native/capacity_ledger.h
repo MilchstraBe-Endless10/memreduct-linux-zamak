@@ -106,6 +106,26 @@ struct mr_cap_ledger {
      * the risk: a pool that peaked near disksize may currently be small, but
      * it has already proven it can grow back to that size. */
     uint64_t zram_max_used;
+    /* R18 appended multi-device ZRAM fields.  zram_disksize/orig/compr/
+     * mem_used/max_used above stay the zram0 (or first readable) view for
+     * existing callers; these aggregate every readable zramN and keep
+     * physical occupancy separate from /proc/swaps slot accounting. */
+    uint32_t zram_device_count;
+    uint32_t zram_healthy_count;
+    uint32_t zram_unhealthy_count;
+    uint32_t zram_swap_healthy_count;
+    uint32_t zram_swap_unhealthy_count;
+    uint64_t zram_total_disksize;
+    uint64_t zram_total_orig;
+    uint64_t zram_total_compr;
+    uint64_t zram_total_used;
+    uint64_t zram_total_max_used;
+    uint64_t zram_swap_size;
+    uint64_t zram_swap_used;
+    uint64_t zram_room_anon;
+    uint64_t zram_room_physical;
+    uint64_t zram_room_logical;
+    uint32_t zram_unlimited;
 };
 
 enum mr_cap_missing {
@@ -160,7 +180,10 @@ enum mr_cap_bottleneck {
     /* R8-R1 (B1): /proc/swaps unreadable or corrupt — swap telemetry is
      * UNKNOWN, which is not evidence of safety. Refuses the anonymous
      * budget; file-page reclaim never lands on swap and stays eligible. */
-    MR_CAP_BN_SWAP_TELEMETRY = 1u << 7
+    MR_CAP_BN_SWAP_TELEMETRY = 1u << 7,
+    /* R18: at least one zram device is unhealthy/unreadable; the anonymous
+     * budget is refused, file-page reclaim stays eligible. */
+    MR_CAP_BN_ZRAM_UNHEALTHY = 1u << 8
 };
 
 enum mr_cap_refuse_reason {
@@ -194,6 +217,10 @@ struct mr_cap_budget {
      * used/size ratio among NON-zram swap devices (0 when there are none). */
     uint32_t zram_high_water_centi;
     uint32_t disk_swap_full_centi;
+    /* R18 appended: conservative single-device anonymous room (never a sum
+     * of logical free space across devices) and unhealthy device count. */
+    uint64_t zram_room_anon_bytes;
+    uint32_t zram_unhealthy_devices;
 };
 
 /* Read-only sweep of every ledger source under `root` (NULL = "/"). Returns 0

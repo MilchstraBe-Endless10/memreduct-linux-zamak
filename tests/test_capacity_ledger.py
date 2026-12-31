@@ -104,6 +104,23 @@ class Ledger(ctypes.Structure):
         ("missing", ctypes.c_uint32),
         # R8 (B4), append-only: mm_stat column 5 (mem_used_max, bytes).
         ("zram_max_used", ctypes.c_uint64),
+        # R18 appended multi-device ZRAM fields.
+        ("zram_device_count", ctypes.c_uint32),
+        ("zram_healthy_count", ctypes.c_uint32),
+        ("zram_unhealthy_count", ctypes.c_uint32),
+        ("zram_swap_healthy_count", ctypes.c_uint32),
+        ("zram_swap_unhealthy_count", ctypes.c_uint32),
+        ("zram_total_disksize", ctypes.c_uint64),
+        ("zram_total_orig", ctypes.c_uint64),
+        ("zram_total_compr", ctypes.c_uint64),
+        ("zram_total_used", ctypes.c_uint64),
+        ("zram_total_max_used", ctypes.c_uint64),
+        ("zram_swap_size", ctypes.c_uint64),
+        ("zram_swap_used", ctypes.c_uint64),
+        ("zram_room_anon", ctypes.c_uint64),
+        ("zram_room_physical", ctypes.c_uint64),
+        ("zram_room_logical", ctypes.c_uint64),
+        ("zram_unlimited", ctypes.c_uint32),
     ]
 
 
@@ -141,6 +158,9 @@ class Budget(ctypes.Structure):
         # R8 (B4), append-only.
         ("zram_high_water_centi", ctypes.c_uint32),
         ("disk_swap_full_centi", ctypes.c_uint32),
+        # R18 appended.
+        ("zram_room_anon_bytes", ctypes.c_uint64),
+        ("zram_unhealthy_devices", ctypes.c_uint32),
     ]
 
 

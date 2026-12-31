@@ -621,8 +621,8 @@ class MeasurementWordingTest(unittest.TestCase):
     def test_new_observation_copy_is_present(self):
         with open(os.path.join(ROOT, "src", "main.zm"), encoding="utf-8") as fh:
             src = fh.read()
-        self.assertIn("No measurable gain this round.", src)
-        self.assertIn("本轮未观察到明显可用内存增量。", src)
+        self.assertIn("No clear host MemAvailable increase this round.", src)
+        self.assertIn("本轮未观察到明显的整机可用内存增加。", src)
 
 
 if __name__ == "__main__":

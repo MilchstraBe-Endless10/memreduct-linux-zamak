@@ -192,7 +192,7 @@ pub fn language_menu_item_rect(popup: &ui.Rect, row: i64) -> ui.Rect:
 # Ten rows now, not nine: the balanced-clean entry is appended after the
 # existing nine so no previously documented row index moves. Every caller that
 # iterates the popup must use this constant instead of a literal.
-pub const CLEAN_MENU_ROWS: i64 = 10
+pub const CLEAN_MENU_ROWS: i64 = 11
 
 pub fn clean_menu_item_rect(popup: &ui.Rect, row: i64) -> ui.Rect:
     let inset = popup_inset_px()
@@ -427,6 +427,23 @@ pub fn pulse_panel_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
 
 pub fn pulse_line_y(panel: &ui.Rect, row: i64) -> f64:
     panel.y + 9.0 + f64(row) * 13.0
+
+# R18 result window: the result is a full-canvas card so the headline, target
+# rows, progress bar, stop reason and buttons have room and never collide.
+pub fn result_panel_rect(canvas_width: f64, canvas_height: f64) -> ui.Rect:
+    ui.rect(0.0, 0.0, canvas_width, canvas_height)
+
+pub fn result_top_close_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.right() - 34.0, 4.0, 24.0, 24.0)
+
+pub fn result_close_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.right() - 78.0, panel.bottom() - 34.0, 64.0, 24.0)
+
+pub fn result_details_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 14.0, panel.bottom() - 34.0, 110.0, 24.0)
+
+pub fn result_adv_entry_rect(panel: &ui.Rect) -> ui.Rect:
+    ui.rect(panel.x + 14.0, panel.bottom() - 58.0, panel.w - 28.0, 18.0)
 
 pub fn pulse_close_rect(panel: &ui.Rect) -> ui.Rect:
     ui.rect(panel.right() - popup_inset_px() - 62.0, panel.bottom() - 24.0, 54.0, 18.0)

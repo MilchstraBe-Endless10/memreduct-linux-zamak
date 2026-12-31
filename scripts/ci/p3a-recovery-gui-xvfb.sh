@@ -11,7 +11,7 @@
 #   Scenario A — corrupt preferences.conf: confirming Reset runs the
 #     mr_preferences_recover transaction (CI_PREFERENCES_RECOVERED status=0),
 #     leaves a .preferences.bak.* backup, and restores the canonical defaults
-#     (schema=1, language=en, theme=light).
+#     (schema=1, language=zh-CN, theme=light).
 #   Scenario B — future-schema file (schema=3): the first Reset confirmation
 #     must open a DEDICATED second confirmation (CI_RECOVER_SECOND_CONFIRMATION),
 #     cancelling it must touch nothing (CI_RECOVER_CANCELLED), and confirming
@@ -204,7 +204,7 @@ backup_path="$(find "$config_dir/memreduct-zamak" -maxdepth 1 -name '.preference
 [[ -n "$backup_path" ]] || { printf 'FAIL: no .preferences.bak.* backup after successful recovery\n' >&2; exit 1; }
 [[ "$(stat -c '%a' "$backup_path")" == "600" ]] || { printf 'FAIL: backup mode is not 0600\n' >&2; exit 1; }
 grep -q '^schema=1$' "$config_dir/memreduct-zamak/preferences.conf" || { printf 'FAIL: recovered file is not canonical defaults\n' >&2; exit 1; }
-grep -q '^language=en$' "$config_dir/memreduct-zamak/preferences.conf" || { printf 'FAIL: recovered language is not the default\n' >&2; exit 1; }
+grep -q '^language=zh-CN$' "$config_dir/memreduct-zamak/preferences.conf" || { printf 'FAIL: recovered language is not the default\n' >&2; exit 1; }
 grep -q '^theme=light$' "$config_dir/memreduct-zamak/preferences.conf" || { printf 'FAIL: recovered theme is not the default\n' >&2; exit 1; }
 cp "$config_dir/memreduct-zamak/preferences.conf" "$artifact_dir/a-recovered-preferences.conf"
 printf 'scenario A PASS: corrupt file backed up (0600) and defaults restored (status=0, backup=%s)\n' "$backup_path" \

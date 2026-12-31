@@ -67,8 +67,8 @@ enum mr_preferences_store_error {
     MR_PREFERENCES_ERROR_CONFLICT = 8
 };
 
-/* Scalar FFI. Values are en/zh-CN = 0/1, light/dark = 0/1, and the schema 2
-   booleans off/on = 0/1 (defaults: off, on).
+/* Scalar FFI. Values are en/zh-CN = 0/1 (default zh-CN), light/dark = 0/1,
+   and the schema 2 booleans off/on = 0/1 (defaults: off, on).
 
    F-05 automatic mode (schema 2, sparse like the rest): auto_enabled is 0/1
    and defaults to 0, auto_threshold is a percent in 75..98 and defaults to 90,
@@ -113,6 +113,11 @@ int64_t mr_preferences_set_auto_interval_enable(int64_t enabled);
 int64_t mr_preferences_set_auto_interval_min(int64_t minutes);
 int64_t mr_preferences_set_auto_psi_guard_centi(int64_t centi);
 int64_t mr_preferences_set_auto_mechanism_mask(int64_t mask);
+/* R18 clean target: tenths of a GiB for the used-memory target. 0 keeps the
+   mode default (smart 9.0 GiB, deep 8.0 GiB); 40..160 selects 4.0..16.0 GiB.
+   Sparse like the other schema 2 fields, so a default file stays 36 bytes. */
+int64_t mr_preferences_clean_target_tenths(void);
+int64_t mr_preferences_set_clean_target_tenths(int64_t tenths);
 int64_t mr_preferences_reset(void);
 /* ADR-0004 section 3: explicit "back up and restore defaults" recovery.
    Only a readable corrupt file or a future-schema file can be recovered: the

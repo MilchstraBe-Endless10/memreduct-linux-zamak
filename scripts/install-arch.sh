@@ -198,7 +198,7 @@ release_gui_sha=''
 release_helper_sha=''
 release_policy_sha=''
 production_release_preflight() {
-    local gui="$1" dir helper policy manifest symbols sym
+    local gui="$1" dir helper policy manifest symbols sym anon_output anon_ready
     [[ -f "$gui" && ! -L "$gui" && -x "$gui" ]] || {
         echo 'Production-release GUI must be an executable regular non-symlink file.' >&2
         return 1
@@ -280,8 +280,14 @@ production_release_preflight() {
         echo 'Production-release policy SHA-256 does not match the accepted manifest.' >&2
         return 1
     }
-    printf 'Production-release preflight passed: profile=production-release pagecache_gate=enabled crossproc_gate=disabled advise_gate=disabled workingset_gate=disabled no_test_hooks=true gui_sha256=%s helper_sha256=%s policy_sha256=%s install=not_run\n' \
-        "$release_gui_sha" "$release_helper_sha" "$release_policy_sha"
+    anon_ready=unknown
+    if [[ -f "$root/scripts/check-anon-preflight.sh" ]]; then
+        anon_output="$(bash "$root/scripts/check-anon-preflight.sh" 2>/dev/null || true)"
+        anon_ready="$(printf '%s\n' "$anon_output" | sed -n 's/^anon_runtime_ready=//p' | tail -1)"
+        [[ -n "$anon_ready" ]] || anon_ready=unknown
+    fi
+    printf 'Production-release preflight passed: profile=production-release pagecache_gate=enabled crossproc_gate=disabled advise_gate=disabled workingset_gate=disabled anon_policy=opt_in anon_default=off anon_runtime_ready=%s no_test_hooks=true gui_sha256=%s helper_sha256=%s policy_sha256=%s install=not_run\n' \
+        "$anon_ready" "$release_gui_sha" "$release_helper_sha" "$release_policy_sha"
     return 0
 }
 if ((release_mode)); then

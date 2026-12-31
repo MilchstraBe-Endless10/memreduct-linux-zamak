@@ -635,13 +635,18 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["stop_name"], "measurement_unavailable")
         self.assertEqual(r["writes"], 0)
 
-    def test_zram_failed_writes_refused(self):
+    def test_historical_zram_failed_writes_are_reported_not_refused(self):
+        # R18: historical failed_writes no longer mark a device permanently
+        # unhealthy; a NEW failed write is caught by the per-batch delta
+        # (test_per_batch_zram_failed_write_stops below).
         with open(self.zram_io, "w") as f:
             f.write("0 1 0 12345\n")
         r = self.run_anon()
-        self.assertEqual(r["status"], 3)
-        self.assertEqual(r["stop_name"], "zram_unhealthy")
-        self.assertEqual(r["writes"], 0)
+        self.assertEqual(r["status"], 0)
+        self.assertEqual(r["stop_name"], "budget_met")
+        self.assertEqual(r["accepted"], 128 * MIB)
+        self.assertEqual(r["acc_batches"], 4)
+        self.assertEqual(r["writes"], 4)
 
     def test_per_batch_zram_failed_write_stops(self):
         r = self.run_anon(
@@ -746,6 +751,44 @@ class AnonSafetyTest(unittest.TestCase):
         self.assertEqual(r["backend_name"], "zram")
         self.assertEqual(r["risk_name"], "low")
         self.assertEqual(r["zram_only_observed"], 1)
+
+    def test_per_batch_refault_anon_reset_stops_and_final_delta_unknown(self):
+        r = self.run_anon(
+            mutate_path=os.path.join(self.scope, "memory.stat"),
+            mutate_content="anon %d\nfile 0\ninactive_anon %d\n"
+                           "active_anon %d\nworkingset_refault_anon 50\n"
+                           "pgmajfault 10\n" % (
+                               512 * MIB, 256 * MIB, 256 * MIB))
+        self.assertEqual(r["status"], 1)
+        self.assertEqual(r["stop_name"], "measurement_unavailable")
+        self.assertEqual(r["accepted"], 32 * MIB)
+        self.assertEqual(r["acc_batches"], 1)
+        self.assertEqual(r["refault_delta"], -1)
+
+    def test_per_batch_refault_anon_decrease_stops(self):
+        r = self.run_anon(
+            mutate_path=os.path.join(self.scope, "memory.stat"),
+            mutate_content="anon %d\nfile 0\ninactive_anon %d\n"
+                           "active_anon %d\nworkingset_refault_anon 99\n"
+                           "pgmajfault 10\n" % (
+                               512 * MIB, 256 * MIB, 256 * MIB))
+        self.assertEqual(r["status"], 1)
+        self.assertEqual(r["stop_name"], "measurement_unavailable")
+        self.assertEqual(r["accepted"], 32 * MIB)
+        self.assertEqual(r["acc_batches"], 1)
+        self.assertEqual(r["refault_delta"], -1)
+
+    def test_per_batch_refault_anon_missing_field_stops(self):
+        r = self.run_anon(
+            mutate_path=os.path.join(self.scope, "memory.stat"),
+            mutate_content="anon %d\nfile 0\ninactive_anon %d\n"
+                           "active_anon %d\npgmajfault 10\n" % (
+                               512 * MIB, 256 * MIB, 256 * MIB))
+        self.assertEqual(r["status"], 1)
+        self.assertEqual(r["stop_name"], "measurement_unavailable")
+        self.assertEqual(r["accepted"], 32 * MIB)
+        self.assertEqual(r["acc_batches"], 1)
+        self.assertEqual(r["refault_delta"], -1)
 
     def test_identity_change_stops_stickily(self):
         r = self.run_anon(behaviour="symlink_reclaim")

@@ -52,6 +52,7 @@ struct preferences {
     int64_t auto_interval_min;
     int64_t auto_psi_guard_centi;
     int64_t auto_mechanism_mask;
+    int64_t clean_target_tenths;
 };
 
 #define MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT 0
@@ -60,7 +61,7 @@ struct preferences {
 /* F-05 optional automatic mode. The defaults are the whole point of the
    feature: it is off, it runs at a high threshold, and it never runs more
    often than every 30 minutes. A file holding only these values carries no
-   extension line, which is why the canonical 33-byte file is unchanged. */
+   extension line, which is why the canonical 36-byte file is unchanged. */
 #define MR_AUTO_ENABLED_DEFAULT 0
 #define MR_AUTO_THRESHOLD_DEFAULT 90
 #define MR_AUTO_COOLDOWN_MIN_DEFAULT 30
@@ -82,10 +83,13 @@ struct preferences {
 #define MR_AUTO_PSI_GUARD_CENTI_MAX 10000
 #define MR_AUTO_MECHANISM_MASK_DEFAULT 1 /* scope-file reclaim only */
 #define MR_AUTO_MECHANISM_MASK_MAX 15
+#define MR_CLEAN_TARGET_TENTHS_DEFAULT 0
+#define MR_CLEAN_TARGET_TENTHS_MIN 40
+#define MR_CLEAN_TARGET_TENTHS_MAX 160
 
 /* R10 system tray opt-in. The default is off so that a file holding only
-   default values still serializes byte-identical to schema 1 (33 bytes,
-   a641d3ad...), the same invariant the F-05 fields carry. */
+   default values still serializes byte-identical to schema 1 (36 bytes,
+   96f98721...), the same invariant the F-05 fields carry. */
 #define MR_TRAY_ENABLED_DEFAULT 0
 
 struct config_snapshot {
@@ -107,12 +111,12 @@ struct store_state {
 };
 
 static struct store_state state = {
-    .value = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+    .value = {MR_PREFERENCES_ZH_CN, MR_PREFERENCES_LIGHT,
               MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT, MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
               MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT, MR_AUTO_COOLDOWN_MIN_DEFAULT,
               MR_TRAY_ENABLED_DEFAULT, MR_AUTO_HYSTERESIS_DEFAULT, MR_AUTO_INTERVAL_ENABLE_DEFAULT,
               MR_AUTO_INTERVAL_MIN_DEFAULT, MR_AUTO_PSI_GUARD_CENTI_DEFAULT,
-              MR_AUTO_MECHANISM_MASK_DEFAULT},
+              MR_AUTO_MECHANISM_MASK_DEFAULT, MR_CLEAN_TARGET_TENTHS_DEFAULT},
     .values_known = 1,
     .can_save = 1
 };
@@ -555,9 +559,10 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_auto_interval_min = 0;
     int seen_auto_psi_guard_centi = 0;
     int seen_auto_mechanism_mask = 0;
+    int seen_clean_target_tenths = 0;
     int future_schema = 0;
     int invalid_known_fields = 0;
-    int64_t language = MR_PREFERENCES_EN;
+    int64_t language = MR_PREFERENCES_ZH_CN;
     int64_t theme = MR_PREFERENCES_LIGHT;
     int64_t always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
     int64_t confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -570,6 +575,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int64_t auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
     int64_t auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
     int64_t auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
+    int64_t clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
 
     for (size_t i = 0; i < length; i++) {
         unsigned char c = bytes[i];
@@ -746,6 +752,20 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                     auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
                 }
             }
+        } else if (key_length == 19 && memcmp(field, "clean_target_tenths", 19) == 0) {
+            if (seen_clean_target_tenths) {
+                invalid_known_fields = 1;
+            } else {
+                seen_clean_target_tenths = 1;
+                int64_t parsed = 0;
+                if (parse_bounded_decimal(field_value, value_length, 0,
+                                          MR_CLEAN_TARGET_TENTHS_MAX, &parsed) == 0 &&
+                    (parsed == 0 || parsed >= MR_CLEAN_TARGET_TENTHS_MIN)) {
+                    clean_target_tenths = parsed;
+                } else {
+                    clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
+                }
+            }
         }
 
         position = end < length ? end + 1 : length;
@@ -767,6 +787,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     value->auto_interval_min = auto_interval_min;
     value->auto_psi_guard_centi = auto_psi_guard_centi;
     value->auto_mechanism_mask = auto_mechanism_mask;
+    value->clean_target_tenths = clean_target_tenths;
     return MR_PREFERENCES_VALID;
 }
 
@@ -850,7 +871,7 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
     const char *theme = value->theme == MR_PREFERENCES_DARK ? "dark" : "light";
     /* Sparse write: extension lines appear only when they differ from the
        upstream default. A file holding only default values therefore stays
-       byte-identical to schema 1 (33 bytes, a641d3ad...), which is what the
+       byte-identical to schema 1 (36 bytes, 96f98721...), which is what the
        ABI leg asserts. Schema 2 is emitted only when it actually carries an
        extension, so an older build reading a default file sees nothing new. */
     int extended = value->always_on_top != MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT ||
@@ -863,7 +884,8 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
                    value->auto_interval_enable != MR_AUTO_INTERVAL_ENABLE_DEFAULT ||
                    value->auto_interval_min != MR_AUTO_INTERVAL_MIN_DEFAULT ||
                    value->auto_psi_guard_centi != MR_AUTO_PSI_GUARD_CENTI_DEFAULT ||
-                   value->auto_mechanism_mask != MR_AUTO_MECHANISM_MASK_DEFAULT;
+                   value->auto_mechanism_mask != MR_AUTO_MECHANISM_MASK_DEFAULT ||
+                   value->clean_target_tenths != MR_CLEAN_TARGET_TENTHS_DEFAULT;
     int count = snprintf((char *)buffer, capacity, "schema=%d\nlanguage=%s\ntheme=%s\n",
                          extended ? 2 : 1, language, theme);
     if (count <= 0 || (size_t)count >= capacity) return 0;
@@ -931,6 +953,12 @@ if (value->tray_enabled != MR_TRAY_ENABLED_DEFAULT) {
     if (value->auto_mechanism_mask != MR_AUTO_MECHANISM_MASK_DEFAULT) {
         count = snprintf((char *)buffer + used, capacity - used, "auto_mechanism_mask=%d\n",
                          (int)value->auto_mechanism_mask);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->clean_target_tenths != MR_CLEAN_TARGET_TENTHS_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "clean_target_tenths=%d\n",
+                         (int)value->clean_target_tenths);
         if (count <= 0 || (size_t)count >= capacity - used) return 0;
         used += (size_t)count;
     }
@@ -1060,7 +1088,7 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.values_known = 1;
         state.can_save = allow_save;
     } else if (snapshot->status == MR_PREFERENCES_ABSENT) {
-        state.value.language = MR_PREFERENCES_EN;
+        state.value.language = MR_PREFERENCES_ZH_CN;
         state.value.theme = MR_PREFERENCES_LIGHT;
         state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
         state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -1073,6 +1101,7 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.value.auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
         state.value.auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
         state.value.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
+        state.value.clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
         state.values_known = 1;
         state.can_save = allow_save;
     } else {
@@ -1122,7 +1151,10 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                                     requested_value > MR_AUTO_PSI_GUARD_CENTI_MAX)) ||
                    (field == 11 && (requested_value < 1 ||
                                     requested_value > MR_AUTO_MECHANISM_MASK_MAX)) ||
-                   (field == 12 && requested_value != 0 && requested_value != 1))) {
+                   (field == 12 && requested_value != 0 && requested_value != 1) ||
+                   (field == 13 && requested_value != 0 &&
+                    (requested_value < MR_CLEAN_TARGET_TENTHS_MIN ||
+                     requested_value > MR_CLEAN_TARGET_TENTHS_MAX)))) {
         result = MR_PREFERENCES_INVALID_ARGUMENT;
         error = MR_PREFERENCES_ERROR_INVALID_ARGUMENT;
         goto done;
@@ -1163,17 +1195,18 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         goto done;
     }
 
-    struct preferences candidate = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+    struct preferences candidate = {MR_PREFERENCES_ZH_CN, MR_PREFERENCES_LIGHT,
                                     MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                     MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                     MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
                                     MR_AUTO_COOLDOWN_MIN_DEFAULT, MR_TRAY_ENABLED_DEFAULT,
                                     MR_AUTO_HYSTERESIS_DEFAULT,
                                     MR_AUTO_INTERVAL_ENABLE_DEFAULT, MR_AUTO_INTERVAL_MIN_DEFAULT,
-                                    MR_AUTO_PSI_GUARD_CENTI_DEFAULT, MR_AUTO_MECHANISM_MASK_DEFAULT};
+                                    MR_AUTO_PSI_GUARD_CENTI_DEFAULT, MR_AUTO_MECHANISM_MASK_DEFAULT,
+                                    MR_CLEAN_TARGET_TENTHS_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
-        candidate.language = MR_PREFERENCES_EN;
+        candidate.language = MR_PREFERENCES_ZH_CN;
         candidate.theme = MR_PREFERENCES_LIGHT;
         candidate.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
         candidate.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -1186,6 +1219,7 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
         candidate.auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
         candidate.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
+        candidate.clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
     } else if (field == 0) {
         candidate.language = requested_value;
     } else if (field == 1) {
@@ -1212,6 +1246,8 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_mechanism_mask = requested_value;
     } else if (field == 12) {
         candidate.tray_enabled = requested_value;
+    } else if (field == 13) {
+        candidate.clean_target_tenths = requested_value;
     } else {
         candidate.tray_enabled = requested_value;
     }
@@ -1371,7 +1407,7 @@ done:
 }
 
 static void adopt_absent_defaults(int allow_save) {
-    state.value.language = MR_PREFERENCES_EN;
+    state.value.language = MR_PREFERENCES_ZH_CN;
     state.value.theme = MR_PREFERENCES_LIGHT;
     state.value.always_on_top = MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT;
     state.value.confirm_clear = MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT;
@@ -1384,6 +1420,7 @@ static void adopt_absent_defaults(int allow_save) {
     state.value.auto_interval_min = MR_AUTO_INTERVAL_MIN_DEFAULT;
     state.value.auto_psi_guard_centi = MR_AUTO_PSI_GUARD_CENTI_DEFAULT;
     state.value.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
+    state.value.clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
     state.values_known = 1;
     state.can_save = allow_save;
 }
@@ -1622,7 +1659,7 @@ int64_t mr_preferences_recover(void) {
     }
 
     /* Defaults transaction: same primitives and ordering as a normal save. */
-    struct preferences defaults = {MR_PREFERENCES_EN, MR_PREFERENCES_LIGHT,
+    struct preferences defaults = {MR_PREFERENCES_ZH_CN, MR_PREFERENCES_LIGHT,
                                    MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT,
                                    MR_PREFERENCES_CONFIRM_CLEAR_DEFAULT,
                                    MR_AUTO_ENABLED_DEFAULT, MR_AUTO_THRESHOLD_DEFAULT,
@@ -1630,7 +1667,8 @@ int64_t mr_preferences_recover(void) {
                                    MR_TRAY_ENABLED_DEFAULT,
                                    MR_AUTO_HYSTERESIS_DEFAULT, MR_AUTO_INTERVAL_ENABLE_DEFAULT,
                                    MR_AUTO_INTERVAL_MIN_DEFAULT, MR_AUTO_PSI_GUARD_CENTI_DEFAULT,
-                                   MR_AUTO_MECHANISM_MASK_DEFAULT};
+                                   MR_AUTO_MECHANISM_MASK_DEFAULT,
+                                   MR_CLEAN_TARGET_TENTHS_DEFAULT};
     unsigned char canonical[MAX_CONFIG_BYTES];
     size_t canonical_length = serialize_preferences(&defaults, canonical, sizeof(canonical));
     if (canonical_length == 0) {
@@ -1897,6 +1935,14 @@ int64_t mr_preferences_set_auto_psi_guard_centi(int64_t centi) {
 
 int64_t mr_preferences_set_auto_mechanism_mask(int64_t mask) {
     return store_transaction(11, mask, 0);
+}
+
+int64_t mr_preferences_clean_target_tenths(void) {
+    return state.values_known ? state.value.clean_target_tenths : -1;
+}
+
+int64_t mr_preferences_set_clean_target_tenths(int64_t tenths) {
+    return store_transaction(13, tenths, 0);
 }
 
 /* F-05 acceptance hook. The production build carries no CI_* markers, so the

@@ -99,7 +99,7 @@ struct mr_auto_state {
 /* One round's machine evidence, measured by the caller. */
 struct mr_auto_input {
     uint64_t now_ms;
-    uint32_t mem_available_centi; /* 0..10000 (100.00%); clamped */
+    uint32_t mem_used_centi;      /* memory used percent, 0..10000; clamped */
     uint32_t psi_some_centi;      /* machine some-stall; clamped */
     int32_t trigger_source;       /* 0 = pressure, 1 = timer tick */
 };

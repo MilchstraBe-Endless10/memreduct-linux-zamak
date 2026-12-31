@@ -80,6 +80,112 @@ int64_t mr_bal_bridge_product_scopes_used(void);
 int64_t mr_bal_bridge_product_scopes_scanned(void);
 const char *mr_bal_bridge_product_stop_name(void);
 
+/* R18 product result surface.  Every getter returns -1 when the value was not
+ * measured; names never return NULL. */
+void mr_bal_bridge_set_product_target(int64_t kind, int64_t bytes);
+int64_t mr_bal_bridge_product_target_kind(void);
+int64_t mr_bal_bridge_product_target_bytes(void);
+int64_t mr_bal_bridge_product_target_met(void);
+/* Legacy R17/R18 outcome API (enum mr_pc_outcome).  Deprecated; new code
+ * must use mr_bal_bridge_product_execution_outcome_code/name(). */
+int64_t mr_bal_bridge_product_outcome_code(void);
+const char *mr_bal_bridge_product_outcome_name(void);
+int64_t mr_bal_bridge_product_telemetry_valid(void);
+int64_t mr_bal_bridge_product_requested_bytes(void);
+int64_t mr_bal_bridge_product_partial_observed_bytes(void);
+int64_t mr_bal_bridge_product_mem_available_before(void);
+int64_t mr_bal_bridge_product_mem_available_after(void);
+int64_t mr_bal_bridge_product_mem_used_before(void);
+int64_t mr_bal_bridge_product_mem_used_after(void);
+int64_t mr_bal_bridge_product_mem_used_settled(void);
+int64_t mr_bal_bridge_product_mem_used_30s(void);
+int64_t mr_bal_bridge_product_mem_used_60s(void);
+int64_t mr_bal_bridge_product_mem_used_300s(void);
+int64_t mr_bal_bridge_product_target_gap_before(void);
+int64_t mr_bal_bridge_product_target_gap_after(void);
+int64_t mr_bal_bridge_product_swap_cached_before(void);
+int64_t mr_bal_bridge_product_swap_cached_after(void);
+int64_t mr_bal_bridge_product_swap_cached_delta(void);
+int64_t mr_bal_bridge_product_scope_swapcached_before(void);
+int64_t mr_bal_bridge_product_scope_swapcached_after(void);
+int64_t mr_bal_bridge_product_zram_room_anon_bytes(void);
+int64_t mr_bal_bridge_product_zram_room_physical_bytes(void);
+int64_t mr_bal_bridge_product_zram_room_logical_bytes(void);
+int64_t mr_bal_bridge_product_zram_unlimited(void);
+int64_t mr_bal_bridge_product_zram_ratio_centi(void);
+int64_t mr_bal_bridge_product_zram_swap_used_before(void);
+int64_t mr_bal_bridge_product_zram_swap_used_after(void);
+int64_t mr_bal_bridge_product_zram_swap_used_delta(void);
+int64_t mr_bal_bridge_product_dynamic_budget_bytes(void);
+int64_t mr_bal_bridge_product_candidate_file_bytes(void);
+int64_t mr_bal_bridge_product_candidate_anon_bytes(void);
+int64_t mr_bal_bridge_product_protected_foreground_scopes(void);
+int64_t mr_bal_bridge_product_protected_user_scopes(void);
+int64_t mr_bal_bridge_product_protected_desktop_scopes(void);
+int64_t mr_bal_bridge_product_protected_writing_scopes(void);
+int64_t mr_bal_bridge_product_protected_unknown_scopes(void);
+int64_t mr_bal_bridge_product_batches_rejected(void);
+int64_t mr_bal_bridge_product_duration_ms(void);
+int64_t mr_bal_bridge_product_self_cgroup_skipped(void);
+
+/* R19-A attribution surface: execution outcome, scope before/after
+ * observation, host concurrent observation, and per-device ZRAM.  Unknown
+ * values are -1; names never return NULL. */
+int64_t mr_bal_bridge_product_execution_outcome_code(void);
+const char *mr_bal_bridge_product_execution_outcome_name(void);
+int64_t mr_bal_bridge_product_scope_observation_valid(void);
+int64_t mr_bal_bridge_product_scope_file_before_bytes(void);
+int64_t mr_bal_bridge_product_scope_file_after_bytes(void);
+int64_t mr_bal_bridge_product_scope_file_delta_bytes(void);
+int64_t mr_bal_bridge_product_scope_anon_before_bytes(void);
+int64_t mr_bal_bridge_product_scope_anon_after_bytes(void);
+int64_t mr_bal_bridge_product_scope_anon_delta_bytes(void);
+int64_t mr_bal_bridge_product_scope_swap_before_bytes(void);
+int64_t mr_bal_bridge_product_scope_swap_after_bytes(void);
+int64_t mr_bal_bridge_product_scope_swap_delta_bytes(void);
+int64_t mr_bal_bridge_product_scope_refault_file_pages(void);
+int64_t mr_bal_bridge_product_scope_refault_anon_pages(void);
+const char *mr_bal_bridge_product_scope_observation_source(void);
+const char *mr_bal_bridge_product_scope_observation_window(void);
+int64_t mr_bal_bridge_product_host_observation_valid(void);
+int64_t mr_bal_bridge_product_host_mem_free_before(void);
+int64_t mr_bal_bridge_product_host_mem_free_after(void);
+int64_t mr_bal_bridge_product_host_mem_free_delta(void);
+int64_t mr_bal_bridge_product_host_psi_before_centi(void);
+int64_t mr_bal_bridge_product_host_psi_after_centi(void);
+int64_t mr_bal_bridge_product_host_psi_peak_centi(void);
+int64_t mr_bal_bridge_product_host_swap_in_pages(void);
+int64_t mr_bal_bridge_product_host_swap_out_pages(void);
+int64_t mr_bal_bridge_product_host_refault_anon_pages(void);
+int64_t mr_bal_bridge_product_host_refault_file_pages(void);
+const char *mr_bal_bridge_product_host_observation_source(void);
+const char *mr_bal_bridge_product_host_observation_window(void);
+const char *mr_bal_bridge_product_host_counter_window(void);
+int64_t mr_bal_bridge_product_host_counter_samples(void);
+int64_t mr_bal_bridge_product_causal_attribution_possible(void);
+int64_t mr_bal_bridge_product_zram_device_count(void);
+const char *mr_bal_bridge_product_zram_devices_json(void);
+const char *mr_bal_bridge_product_zram_devices_text(void);
+int64_t mr_bal_bridge_product_batch_count(void);
+const char *mr_bal_bridge_product_batch_records_json(void);
+const char *mr_bal_bridge_product_candidate_reason(void);
+int64_t mr_bal_bridge_product_candidate_score(void);
+int64_t mr_bal_bridge_product_candidate_count(void);
+const char *mr_bal_bridge_product_candidate_audit_json(void);
+const char *mr_bal_bridge_product_candidate_audit_text(void);
+const char *mr_bal_bridge_product_kernel_release(void);
+int64_t mr_bal_bridge_product_cgroup_v2_capable(void);
+
+/* R18 automatic cleanup: one low-risk quick round through the unified
+ * product_clean engine, paced by the GUI tick.  start returns 0 started,
+ * -1 failed, -2 busy.  step executes one batch and returns 1 while more
+ * work remains, 0 when the round finished.  poll returns 1 finished,
+ * 0 running, -1 never started. */
+int64_t mr_bal_bridge_auto_start(void);
+int64_t mr_bal_bridge_auto_step(void);
+int64_t mr_bal_bridge_auto_poll(void);
+int64_t mr_bal_bridge_auto_cancel(void);
+
 /* Cancel the current product round (the GUI's cancel button).  Legacy mode
  * keeps its existing cancel path; product mode forwards to mr_pc_cancel(). */
 void mr_bal_bridge_policy_cancel(void);

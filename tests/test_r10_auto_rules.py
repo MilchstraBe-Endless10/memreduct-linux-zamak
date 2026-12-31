@@ -69,7 +69,7 @@ static int run_steps(long long enabled, long long thr, long long hys,
         }
         struct mr_auto_input in;
         in.now_ms = 1000000ULL + elapsed;
-        in.mem_available_centi = (uint32_t)mem;
+        in.mem_used_centi = (uint32_t)mem;
         in.psi_some_centi = (uint32_t)psi;
         in.trigger_source = (int32_t)src;
         struct mr_auto_decision_out out;
@@ -282,7 +282,7 @@ class AutoRulesTest(unittest.TestCase):
 
     def test_disabled_engine_never_triggers(self):
         steps = self.run_steps(0, 90, 10, 30, 1, 30, 4000, 1,
-                               "5000,100,0,0", "5000,100,1,600000")
+                               "9500,100,0,0", "9500,100,1,600000")
         self.assertEqual(steps[0]["decision"], 5)  # DISABLED
         self.assertEqual(steps[1]["decision"], 5)
         self.assertEqual(steps[0]["mask"], 0)
@@ -292,23 +292,29 @@ class AutoRulesTest(unittest.TestCase):
 
     def test_pressure_trigger_sets_whitelist_and_phase(self):
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 3,
-                               "5000,100,0,0")
+                               "9500,100,0,0")
         self.assertEqual(steps[0]["decision"], 1)  # TRIGGER
         self.assertEqual(steps[0]["mask"], 3)      # scope+coop whitelist
         self.assertEqual(steps[0]["phase"], 1)
         self.assertEqual(steps[0]["last_trigger"], 1000000)
 
-    def test_pressure_at_threshold_is_idle(self):
+    def test_pressure_at_threshold_triggers(self):
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
                                "9000,100,0,0")
+        self.assertEqual(steps[0]["decision"], 1)  # TRIGGER at the threshold
+        self.assertEqual(steps[0]["last_trigger"], 1000000)
+
+    def test_pressure_below_threshold_is_idle(self):
+        steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
+                               "8999,100,0,0")
         self.assertEqual(steps[0]["decision"], 0)  # IDLE
         self.assertEqual(steps[0]["last_trigger"], 0)
 
-    def test_hysteresis_holds_while_memory_stays_low(self):
+    def test_hysteresis_holds_while_memory_stays_high(self):
         # During an active episode the hysteresis guard keeps the engine
         # quiet even when the pressure path is re-evaluated.
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,100,0,0", "5000,100,0,60000")
+                               "9500,100,0,0", "9500,100,0,60000")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 2)  # WAIT_HYSTERESIS
         self.assertEqual(steps[1]["last_trigger"], 1000000)
@@ -316,8 +322,8 @@ class AutoRulesTest(unittest.TestCase):
     def test_cooldown_blocks_new_pressure_trigger_after_recovery(self):
         # trigger -> recover (episode ends) -> drop again inside cooldown.
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,100,0,0", "10000,100,0,600000",
-                               "5000,100,0,900000")
+                               "9500,100,0,0", "7000,100,0,600000",
+                               "9500,100,0,900000")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 0)  # recovered
         self.assertEqual(steps[1]["recovered"], 1)
@@ -327,8 +333,8 @@ class AutoRulesTest(unittest.TestCase):
     def test_pressure_after_cooldown_triggers_again(self):
         # trigger -> recover -> drop again AFTER the cooldown window.
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,100,0,0", "10000,100,0,600000",
-                               "5000,100,0,1800001")
+                               "9500,100,0,0", "7000,100,0,600000",
+                               "9500,100,0,1800001")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 0)
         self.assertEqual(steps[2]["decision"], 1)  # cooldown expired
@@ -337,10 +343,10 @@ class AutoRulesTest(unittest.TestCase):
     # ---- hysteresis -------------------------------------------------------
 
     def test_hysteresis_holds_until_recovery(self):
-        # threshold 90, hysteresis 10 -> recover requires mem >= 100%.
+        # threshold 90, hysteresis 10 -> recover requires used <= 80%.
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,100,0,0", "9500,100,0,600000",
-                               "10000,100,0,700000")
+                               "9500,100,0,0", "8500,100,0,600000",
+                               "8000,100,0,700000")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 2)  # WAIT_HYSTERESIS
         self.assertEqual(steps[1]["recovered"], 0)
@@ -348,16 +354,16 @@ class AutoRulesTest(unittest.TestCase):
         self.assertEqual(steps[2]["recovered"], 1)
         self.assertEqual(steps[2]["phase"], 0)
 
-    def test_boundary_recovery_exactly_at_threshold_plus_hysteresis(self):
+    def test_boundary_recovery_exactly_at_threshold_minus_hysteresis(self):
         steps = self.run_steps(1, 80, 10, 30, 0, 30, 4000, 1,
-                               "5000,100,0,0", "9000,100,0,600000")
+                               "9500,100,0,0", "7000,100,0,600000")
         self.assertEqual(steps[0]["decision"], 1)
-        self.assertEqual(steps[1]["decision"], 0)  # == 90% recovers
+        self.assertEqual(steps[1]["decision"], 0)  # == 70% recovers
         self.assertEqual(steps[1]["recovered"], 1)
 
     def test_active_episode_blocks_timer_tick(self):
         steps = self.run_steps(1, 90, 10, 30, 1, 30, 4000, 1,
-                               "5000,100,0,0", "5000,100,1,6000000")
+                               "9500,100,0,0", "9500,100,1,6000000")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 2)  # hysteresis wins over timer
 
@@ -365,20 +371,20 @@ class AutoRulesTest(unittest.TestCase):
 
     def test_psi_guard_refuses_under_pressure(self):
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,4500,0,0")
+                               "9500,4500,0,0")
         self.assertEqual(steps[0]["decision"], 4)  # REFUSED_PSI
         self.assertEqual(steps[0]["mask"], 0)
         self.assertEqual(steps[0]["last_trigger"], 0)
 
     def test_psi_guard_boundary_allows(self):
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,4000,0,0")
+                               "9500,4000,0,0")
         self.assertEqual(steps[0]["decision"], 1)  # == ceiling is allowed
 
     def test_psi_guard_precedes_cooldown_and_phase(self):
         # Even inside an active episode, an extreme PSI stall refuses.
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "5000,100,0,0", "5000,9900,0,60000")
+                               "9500,100,0,0", "9500,9900,0,60000")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 4)
 
@@ -386,21 +392,21 @@ class AutoRulesTest(unittest.TestCase):
 
     def test_timer_disabled_by_default_even_when_told_to_tick(self):
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 1,
-                               "9000,100,1,0")
+                               "9500,100,1,0")
         self.assertEqual(steps[0]["decision"], 0)  # IDLE, no trigger
         self.assertEqual(steps[0]["last_trigger"], 0)
 
     def test_timer_triggers_only_when_enabled(self):
         steps = self.run_steps(1, 90, 10, 30, 1, 30, 4000, 1,
-                               "9000,100,1,0")
+                               "5000,100,1,0")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[0]["mask"], 1)
         self.assertEqual(steps[0]["last_trigger"], 1000000)
 
     def test_timer_waits_out_interval(self):
         steps = self.run_steps(1, 90, 10, 30, 1, 30, 4000, 1,
-                               "9000,100,1,0", "9000,100,1,600000",
-                               "9000,100,1,1800001")
+                               "5000,100,1,0", "5000,100,1,600000",
+                               "5000,100,1,1800001")
         self.assertEqual(steps[0]["decision"], 1)
         self.assertEqual(steps[1]["decision"], 7)  # WAIT_TIMER
         self.assertEqual(steps[1]["last_trigger"], 1000000)
@@ -411,7 +417,7 @@ class AutoRulesTest(unittest.TestCase):
 
     def test_empty_whitelist_refuses(self):
         steps = self.run_steps(1, 90, 10, 30, 0, 30, 4000, 0,
-                               "5000,100,0,0")
+                               "9500,100,0,0")
         self.assertEqual(steps[0]["decision"], 6)  # NO_MECHANISM
         self.assertEqual(steps[0]["mask"], 0)
 

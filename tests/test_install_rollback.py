@@ -91,6 +91,8 @@ class InstallSandbox(unittest.TestCase):
                      repo / "scripts/lib/install_transaction.sh")
         shutil.copy2(ROOT / "scripts/ci/verify-gate-disassembly.sh",
                      repo / "scripts/ci/verify-gate-disassembly.sh")
+        shutil.copy2(ROOT / "scripts/check-anon-preflight.sh",
+                     repo / "scripts/check-anon-preflight.sh")
         for name in ("crossproc_helper.h", "workingset_helper.h"):
             shutil.copy2(ROOT / "native" / name, repo / "native" / name)
         for name in ("io.github.milchstrasse_endless10.memreduct.zamak.policy",

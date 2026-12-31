@@ -1,0 +1,112 @@
+# R19-C — 当前真实主机上的受控回收效果、持续性与安全验证
+
+状态：**协议、分析脚本、workload 脚本与受保护运行入口已实现；在当前真实主机上预检与 dry-run 已通过，真实受控测量按本协议执行并记录原始数据。** 不再要求隔离 VM 或专用测试机；R19-C 在当前用户委托的 cgroup v2 `app.slice` 内运行有界 workload scope，不修改系统 Swap/ZRAM，不执行全局 `drop_caches` 或系统 PAGEOUT。
+
+基线：R19-B.1（Issue #68，PR #71，head `7b77014da785befdd4b2663d9c4acac6c07857f1`）合并后的 `feat/r18-product-completeness`；运行元数据记录 commit SHA、真实主机 kernel release、cgroup 路径与测试标识，Issue #69 记录预检与实测结果。
+
+## 1. 运行环境要求
+
+R19-C 在当前真实主机上执行，要求：
+
+- cgroup v2 可用，当前用户委托的 `user-<uid>.slice/user@<uid>.service/app.slice` 暴露 `memory` controller 且 `cgroup.subtree_control` 可写（由 `systemd-run --user --scope` 创建 workload scope）；
+- 当前真实主机 `MemTotal >= 2 GiB`、磁盘可用 >= 2 GiB；宿主 `MemAvailable` 低于 1 GiB 或 PSI 偏高只作为记录/警告，不因后台负载阻断预检或运行（由 Control 校正与事后分析处理）；但保留 512 MiB 宿主 `MemAvailable` 硬下限，并在启动前按 fixture（cold+hot+anon）预留 headroom、初始化期间持续检查，低于硬下限或 headroom 时拒绝启动；
+- `systemd-run` 与 `systemctl` 可用；
+- 预先记录 kernel release、cgroup v2 委托信息、最终 commit SHA、测试标识、workload 版本与原始日志 SHA-256。
+
+`scripts/r19c_effect_experiment.py --preflight` 只读检查上述条件并记录宿主背景压力警告（`warnings`）；`--dry-run` 只读输出计划和预检。`--run` 需要 `--owner-approved`、未阻塞的 preflight（仅能力/容量/工具缺失会阻断，宿主 ZRAM 满、Swap 活跃或后台负载不阻断）、显式 `--out`/`--workroot`/`--commit`；`--pilot` 可在真实主机上以少于 10 个 block 做受控验证，但分析仍要求 10 个 block，不会宣称收益。
+
+禁止：全局 `drop_caches`、`swapoff`、创建/删除/调整 ZRAM、修改 swappiness/priority/mem_limit、系统 PAGEOUT、扩大匿名页回收、kill/freeze/inject、root helper/daemon、覆盖已安装的 `/usr/bin/memreduct-zamak`。任何安全门触发必须停止；不得为 8–9 GiB used 目标扩大预算或绕过保护。
+
+## 2. 预先定义的协议（`R19-C-v1`）
+
+`python3 scripts/r19c_effect_experiment.py --plan` 输出完整计划。
+
+- **三种模式**：
+  1. `control`：不执行清理，只运行同一 workload 与观测计划；
+  2. `quick`：`memreduct-cli --clean --mode quick --no-anon --scope <workload-scope> --target-available <t0_mem_available + budget_bytes> --max-request <budget> --max-batches <max-batches> --json`；
+  3. `smart`：同 Quick 但 `--mode smart`（使用 R19-B.1 修正后的近期 refault 窗口评分、自适应批次与既有安全停止）。
+- **显式容量适配目标**：`--target-available` 取 `max(T0 MemAvailable, action 时 MemAvailable) + budget_bytes`；若 CLI 因宿主背景 MemAvailable 瞬时跳变返回零动作 `target_met`，记录该次尝试并重试一次（重新采样当前 MemAvailable 计算目标），避免宿主背景波动把有效 treatment 误判为无效 trial；不增加预算、不提高负载、不放宽任何保护或停止门。CLI 返回 `refused`/`no_action`/零批次/零 accepted 时标记为无效 trial，不计作已执行 treatment，不参与 Quick/Smart 与 Control 的效果比较。
+- **配对设计**：至少 10 个 block；每个 block 三种模式各执行一次，block 内顺序由记录的随机种子洗牌（随机平衡区组设计），block 间顺序独立；所有模式使用相同 fixture 大小、内核、cgroup 限额与观测时长。
+- **fixture/workload**（`scripts/r19c_workload.py`）：
+  - 冷 file-backed fixture（默认 256 MiB，mmap + `MADV_COLD`），供 file-first 路径观测与回收；
+  - 热点小文件（默认 16 MiB），供请求延迟探针随机读取，记录 P50/P95/P99 与错误数；
+  - 常驻匿名缓冲（默认 64 MiB）保持不被 R19-C 回收（Quick/Smart 显式 `--no-anon`）；
+  - 所有文件仅写入 `--workdir`，不触碰 cgroup/swap/ZRAM；输出 ready/progress/final JSON 与内容 SHA-256 校验；
+  - **中性 staging**：实验 harness 把 workload 脚本复制到不含受保护进程 token 的非 tmpfs 临时目录（优先安全的 `--workroot`，否则 `/var/tmp/r19c-arm-*`）的 `probe.py`；preflight 校验实际 staging 文件系统可用空间 >= 2 GiB，启动前按 fixture 大小加 512 MiB reserve 校验并在不足时回退到其它合格路径；使用路径不含受保护进程 token 的 Python 解释器，并在启动前检查 argv 不含受保护 token；避免 `/tmp` 为 tmpfs 时 fixture 变成 shmem 而无法进入 file LRU；不修改或放宽生产 `protected-process` 规则；
+  - **窗口化延迟原始记录**：workload 通过 `--samples-file` 写入逐请求 JSONL（`t` 单调时间戳、`ms`、`ok`），snapshot 按观测窗口过滤并检查新鲜度（`last_monotonic` 必须覆盖窗口末端，否则窗口不完整）；不再使用整个生命周期的 progress 分位数作为窗口延迟。原始 JSONL 复制到结果目录 `latency-block-<block>-<arm>.jsonl`，其 SHA-256 记录在 `records.json` 的 trial 记录中。
+- **时间点**：
+  - T0：action 前稳定基线；
+  - T1：action 结束立即采样；
+  - T+30s、T+60s、T+300s：从 T1 起算的持续观测；
+  - 每个时间窗记录单调时钟起止、采样数与完整性；不完整窗口标记 unknown，不补造。
+- **观测**：
+  - Host：MemAvailable、MemFree、Cached、AnonPages、SwapCached；PSI some/full avg10/avg60/avg300/total；`pswpin/pswpout`、`workingset_refault_file/anon`；ZRAM orig/compr/used 与 Swap used；缺失/reset 保留 unknown。
+  - Scope：memory.stat（file、inactive_file、active_file、file_dirty、file_writeback、workingset_refault_file 窗口 delta）、memory.current、memory.swap.current、memory.events、memory.pressure。
+  - 执行：CLI JSON 的 requested/accepted/observed_file、batches、候选审计、stop reason、duration、scope/host 观测字段。
+  - Workload：按窗口过滤的 P50/P95/P99 延迟、请求数、错误数、内容校验与原始 JSONL 日志哈希；`records.json` 保留窗口样本与原始日志 SHA-256。
+  - 候选资格：对每个 treatment 结果检查 `candidate_audit`/`batch_records`，确认 workload scope 可被选中（或已有针对该 scope 的批次且 accepted > 0）；不可选中的零动作 trial 标记为无效并保留原因，不静默当作有效 treatment。
+- **安全门**（默认值见 `DEFAULT_CFG`；真实主机模式 `real_host=true` 在运行与分析中默认启用）：
+  - 真实主机模式下，宿主全局 PSI、host refault file/anon、pswpin/pswpout 只记录并作为 Control 校正后的描述性指标，不在运行时或事后分析中因宿主背景活动（ZRAM 满、Swap 活跃、其他进程负载）停止 arm、判 block invalid 或判 FAIL；
+  - 运行时安全门：Host MemAvailable 低于 512 MiB 硬下限时停止；启动前若 `MemAvailable < 512 MiB + fixture_bytes` 直接拒绝启动，workload 初始化期间每 0.2s 监控同一硬下限；workload P95 延迟增量 > max(5 ms, 10% 基线 P95) 或 workload 错误增量 > 0 时停止；treatment arm 额外实时检查 workload scope 自身 `workingset_refault_file/anon` 速率 ≤ 64 pages/s（scope-local refault，从 T1 起累计 `delta / elapsed`，仅在 elapsed ≥ 5s 后评估，以避免动作后正常的短暂热页 refault 触发亚秒误报，同时保留对持续高 refault 的检测；不把宿主其他进程的 refault 算到本 scope）；scope 计数器缺失/不可读或下降（reset）时 fail-closed 停止（`scope_refault_telemetry_missing` / `scope_refault_*_reset`），中间失败探针保留在 `safety_stop.probe` 中；
+  - 事后分析安全门：workload P95/错误限值与运行时相同；不再检查宿主 PSI/refault/swap 绝对或相对限值，也不把 Control 的宿主 I/O 超限标记为 `control_host_io_violation`；Control 校正后的 PSI/refault/swap 仍保留在指标、`samples.csv` 与描述性结果中；
+  - 任一运行时/事后安全门触发即停止该 arm、记录 `safety_stop` 并标记 `FAIL`；T1 立即检查，等待 +30/+60/+300 期间每 0.5s 实时采样并执行运行时门；违规保留在记录中，即使后续恢复也不能洗掉；
+  - 所有三个 arm（包括 `control`）的 `safety_stop` 都进入全局安全失败集合并强制整体 `FAIL`；CLI 结构化结果中的安全停止/错误（如 `refault`、`pressure_worse`、`swap_io`、`psi_rose`、`zram_unhealthy`、`disk_swap_active`、`error`、`cancelled`、`telemetry_missing`、`no_progress`、`zram_cost`、EAGAIN 不可验证等）同样记录为 fatal `safety_stop` 并强制 `FAIL`；`refused`/`no_action`/零 accepted 标记为无效 trial，不当作成功执行；即使 CLI 在 begin 锁忙等拒绝场景返回 rc=1 且带结构化 `status=3`/`stop=busy` JSON，也按 refused 处理而不是 fatal `safety_stop`；
+  - 不完整/缺失观测为 `INCONCLUSIVE`。
+
+## 3. 分析脚本与判定
+
+`python3 scripts/r19c_effect_experiment.py --analyze <records.json>`：
+
+- 主指标：相对于 Control 的 MemAvailable **difference-in-differences**，分别在 T1、30s、60s、300s 报告均值/中位数/stdev/95% CI/min/max；
+- 次要指标：scope file/inactive_file 减少、accepted 与 observed_file 的关系、ZRAM/Swap 变化、workload 延迟/错误；
+- 明确区分 kernel accepted、scope observed change 与 host-level net change，不把 scope 变化等同整机净收益；
+- 保留全部无效/异常 block（缺失 arm、缺失样本、不完整窗口、安全门触发、缺失指标）；
+- 判定：
+  - `PASS`：≥10 个完整配对 block、无安全门违规、Quick 与 Smart 在 T1 的对照校正 MemAvailable 均值 ≥ 8 MiB 且 95% CI 下界 > 0；
+  - `FAIL`：任一安全门违规（包括 Control/Quick/Smart 任一 arm 的 `safety_stop` 或 CLI fatal 停止）或明确协议失败；
+  - `INCONCLUSIVE`：block/窗口/观测不完整，或收益无法与自然漂移区分，或仅单一模式支持；
+  - `NOT_RUN`：无记录。
+- `claims` 中 `sustained_benefit_claimed` 与 `performance_improvement_claimed` 始终为 false；单次实验只提供描述性对照证据，不宣称长期/普适性能提升。
+
+## 4. 受保护运行入口
+
+```bash
+# 只读计划/预检/试运行（不启动 workload、不写 cgroup、不改 swap/ZRAM）
+python3 scripts/r19c_effect_experiment.py --plan
+python3 scripts/r19c_effect_experiment.py --preflight
+python3 scripts/r19c_effect_experiment.py --dry-run
+
+# 真实主机受控运行（Owner 批准后）：
+python3 scripts/r19c_effect_experiment.py --run \
+  --owner-approved \
+  --out <result-dir> --workroot <scratch-dir> \
+  --commit <full-sha> --image <test-image-id> --cli <memreduct-cli>
+
+# 真实主机小规模受控验证（必须 <10 blocks；分析仍按 10 blocks 判定且 pilot=true，不宣称收益）：
+python3 scripts/r19c_effect_experiment.py --run \
+  --owner-approved --pilot --blocks 1 \
+  --out <pilot-result-dir> --workroot <scratch-dir> \
+  --commit <full-sha> --cli <memreduct-cli>
+```
+
+`--run` 在任何写入前拒绝：未传 `--owner-approved`、preflight 仍为 blocked（缺少 cgroup v2 / memory 委托、内存总量或磁盘容量不足、staging 文件系统容量不足、缺少 systemd 工具、MemAvailable 低于 512 MiB 硬下限或低于 512 MiB + fixture headroom）、未传 `--out`/`--workroot`/`--commit`、未传 `--pilot` 时 `--blocks < 10`，或传 `--pilot` 时 `--blocks >= 10`。宿主 `MemAvailable`（在硬下限以上）或 PSI 偏高只记入 `warnings`，不阻断运行。`--image` 可选，默认为 `real-host`。`--analyze` 读取 `records.json` 中的 `meta.pilot`，pilot 分析不会产生 `net_benefit_claimed=true`。
+
+输出目录包含 `plan.json`、`records.json`、`analysis.json`、`samples.csv`、`manifest.sha256`（对上述四个核心文件逐文件 SHA-256）以及各 trial 的原始 `latency-block-<block>-<arm>.jsonl`；原始延迟文件的 SHA-256 写入 `records.json`，因此受 `manifest.sha256` 间接覆盖。
+
+## 5. 当前真实主机预检与 dry-run 证据
+
+- 时间：2026-12-30（本地）；真实主机 kernel `7.3.11-1-omarchy`；
+- `scripts/r19c_effect_experiment.py --preflight`：`blocked=false`、`reasons=[]`、`execution_environment=real_host`；
+- cgroup v2：`/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice` 暴露 `cpu memory pids`，`cgroup.subtree_control` 为 `cpu memory pids` 且可写；`systemd-run`/`systemctl` 可用；
+- 只读观测：`MemTotal = 16,575,193,088 B`（15.44 GiB）、`MemAvailable = 1,182,756,864 B`、磁盘可用 `119,166,631,936 B`、PSI some avg10 = 0.71；
+- `--dry-run`：`dry_run=true`、`would_run=false`、`plan.execution_environment=real_host`、未启动 workload、未写 cgroup、未修改 swap/ZRAM；
+- 历史 pilot A（commit `0c8b5e5`，fixture 64/8/16/32 MiB，1 block）与 pilot B（commit `85c3f92`，fixture 16/4/4/8 MiB，1 block）发生在真实主机模式去除宿主背景阻断之前：pilot A Quick 真实执行 `accepted_bytes=32237568`、2 batches 后在 T1 被 host-wide refault/swap 门停止，Control 在 during_30 因 PSI full 5.06 停止，Smart 在 T0 因 PSI full 5.33 不可比；pilot B Control 在 during_300 因 PSI 相对增加停止，Quick/Smart 因 8 MiB 预算落在宿主波动内返回 `no_target` 且 T1 触发 host refault 门；两者 verdict `FAIL`、pilot=true。这两次历史结果保留为旧门行为证据，已被下方真实主机模式 pilot C 取代。
+- **真实主机完整窗口 pilot C（2026-12-30，commit `d54994f9ca5034aeff2a128277011bad7f2fb87b`，fixture 256/16/64 MiB，budget 128 MiB，max_batches 8，1 block）**：在宿主后台负载/ZRAM/Swap 持续活动的情况下完整跑完三个 arm 的 T0/T1/+30/+60/+300 窗口；`real_host=true`、`host_background_policy=recorded_and_control_adjusted_not_a_blocking_gate`；Quick 真实执行 `requested_bytes=accepted_bytes=132,087,808`、`observed_file_bytes=132,112,384`、4 batches、`stop=budget_spent`，scope file `285,241,344 → 153,128,960`；Smart 真实执行 `requested_bytes=accepted_bytes=134,152,192`、`observed_file_bytes=134,213,632`、4 batches、`stop=budget_spent`，scope file `285,253,632 → 151,040,000`；Control 完整采集 `MemAvailable` 1,845,313,536 → 1,810,038,784 → 1,593,184,256 → 1,783,816,192 → 1,646,174,208，三 arm 均 `valid=true`、`anomalies=0`、`invalid_samples=0`、`global_safety_stops=[]`；Control 校正 T1 `MemAvailable` 差值 Quick `+10,715,136 B`、Smart `+27,308,032 B`（T30/T60/T300 分别为 Quick `+206,577,664 / -107,487,232 / +141,991,936`、Smart `+162,746,368 / +138,416,128 / +172,044,288`，宿主波动大）；workload 完整性校验全部 `ok=true`、P95 增量在安全限内；pilot 判定 `INCONCLUSIVE`（`incomplete_blocks:1/10`）、`pilot=true`、`net_benefit_claimed=false`。原始输出在 `~/.capy/work/r19c-real-full-pilot-out`，`manifest.sha256`：`plan.json 2c756bb98af33946a99288b71c73b6ec3c3728e5f65bf43aa590d4fd2f0dd09c`、`records.json dd8088daacdfc2592f9803cf738be79042d5fbf450174d95207a2c6734da9be2`、`analysis.json 05869c28b0114151c290e3e0c889e691f93c39b4cbed30759c07abc1d01118a1`、`samples.csv e6b7d6ceca2b1e01dff6c828d6dbb1cf462fa2773017343bf7d6af587700a7d8`。
+- pilot C 证明真实主机模式可以不被宿主 PSI/refault/swap/ZRAM 活动中止并完整采集所有窗口；由于只有 1 个 block，按协议仍为 `INCONCLUSIVE` 且不宣称净收益。
+- **真实主机完整 10-block 协议执行（2026-12-31，commit `ccb40694832bc898fd0ad2d76ad6a62300aebe26`，fixture 256/16/64 MiB，budget 128 MiB，max_batches 8，10 blocks，耗时 8918s）**：完整运行并产出原始结果；verdict `FAIL`、`complete=false`、`complete_blocks=8/10`、`reasons=['incomplete_blocks:8/10','safety_gate_violation']`、`net_benefit_claimed=false`。Smart 10/10 blocks 有效、无安全违规，T1 校正 MemAvailable 均值 `+32,897,843 B`、95% CI `[-37,905,167, +103,700,853]`（INCONCLUSIVE，CI 下界 < 0）；Quick 8/10 blocks 有效、verdict FAIL：block 9 在 during_30 触发 scope-local refault 门 `scope_refault_file_rate=284.31>64`（action `accepted=78,942,208 B`、3 batches、scope file `142,073,856 → 62,746,624`，T1 scope refault 448 → 5s 探针 1875），block 6 因 CLI `stop=target_met` 返回零动作（宿主 MemAvailable 在 0.34s 内从 1,657,237,504 跳到 2,216,239,104，+559,001,600 B）标记 invalid（`no_action_trial`/`workload_scope_not_eligible`）。原始输出在 `~/.capy/work/r19c-real-full-10block-out`，`manifest.sha256`：`plan.json e0bcd53a4c023d79e14352ae96c7f7e3cd77c00358e81ed559a25ff94ffeb041`、`records.json 56ae2a8f40a52b4dc2f77769692268e4bf24313e6e93de9bde42967d6931a327`、`analysis.json e594fb38cd3c6dfac7b1301a7fb89a59a44ed5a3ad6d594024c848c6711ab183`、`samples.csv 554c864faf51d327fedc0d7f884bb8e62cd217c3985874c5e8cef9cb9dd651b7`。该 FAIL 来自 scope-local 实际 refault 与宿主 MemAvailable 瞬时跳变导致的 target_met，不是宿主全局 PSI/refault/swap 阻断；不宣称净收益。
+
+## 6. 下一步
+
+1. 完整 10-block 已执行并记录原始数据；当前 verdict `FAIL`（block 9 Quick scope-local refault、block 6 Quick target_met 宿主瞬时跳变）。下一步需先分析这两项：评估热页被 reclaim 后的 scope-local refault 是否应通过 workload/fixture 或产品保护策略缓解，以及 target_met 的受控处理（如重跑或明确协议修订），不在未修订协议下宣称 PASS。
+2. 若需协议 PASS，应在修订方案后重新执行完整 10-block，并在 Issue #69 附原始 JSON/CSV 与 SHA-256 清单。
+3. 只有完整 PASS 且无安全门违规时，才作为 R20 效果结论依据；当前 R19-C 结果不进入净收益结论。

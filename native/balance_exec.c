@@ -32,6 +32,12 @@
 #define MIB (1024ull * 1024ull)
 #define RECLAIM_FILE "memory.reclaim"
 
+static int64_t bal_exec_page_size(void)
+{
+    long v = sysconf(_SC_PAGESIZE);
+    return v > 0 ? (int64_t)v : 4096;
+}
+
 /* A scope name must be a bare name. Anything that could escape the root, or
  * that names a path, is refused rather than normalised: normalising a hostile
  * name is how a "confined" open becomes an unconfined one. */
@@ -181,9 +187,9 @@ static int64_t scope_refault_bytes(int scope_fd)
 {
     int64_t pages = -1;
     if (read_scope_stat(scope_fd, "workingset_refault_file", &pages) == 0)
-        return pages * 4096;
+        return pages * bal_exec_page_size();
     if (read_scope_stat(scope_fd, "pgrefault", &pages) == 0)
-        return pages * 4096;
+        return pages * bal_exec_page_size();
     return -1;
 }
 

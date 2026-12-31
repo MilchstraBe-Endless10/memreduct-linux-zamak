@@ -36,9 +36,20 @@ int64_t mr_auto_gui_round(int32_t enabled, int32_t threshold_percent,
                           int32_t cooldown_min, int32_t hysteresis_percent,
                           int32_t interval_enable, int32_t interval_min,
                           int64_t psi_guard_centi, int64_t mechanism_mask,
-                          int32_t mem_available_centi, int32_t psi_some_centi,
+                          int32_t mem_used_centi, int32_t psi_some_centi,
                           int32_t trigger_source, int64_t now_ms,
                           int64_t mem_available_bytes);
+
+/* R18 decision-only entry point: same rules and state as round(), but never
+ * executes a scheduler round.  The GUI uses this to start the unified
+ * product_clean auto round asynchronously. */
+int64_t mr_auto_gui_decide(int32_t enabled, int32_t threshold_percent,
+                           int32_t cooldown_min, int32_t hysteresis_percent,
+                           int32_t interval_enable, int32_t interval_min,
+                           int64_t psi_guard_centi, int64_t mechanism_mask,
+                           int32_t mem_used_centi, int32_t psi_some_centi,
+                           int32_t trigger_source, int64_t now_ms,
+                           int64_t mem_available_bytes);
 
 /* Last-round facts (process-local, -1 before the first round). */
 int64_t mr_auto_gui_last_decision(void);

@@ -135,6 +135,9 @@ struct mr_anon_config {
     /* R17: cap the request by inactive_anon (the cold estimate) instead of
      * the whole resident anon charge.  Default 0 preserves the old cap. */
     int use_inactive_anon_cap;
+    /* R18: when set, read every zramN under this sysfs root (multi-device).
+     * NULL keeps the explicit single-device path fields above for fixtures. */
+    const char *zram_sys_root;
 };
 
 struct mr_anon_preflight {
