@@ -97,8 +97,8 @@ class TrayRoutingMainTests(unittest.TestCase):
 class TrayRoutingDocsTests(unittest.TestCase):
     def test_status_doc_marks_minimize_to_tray_implemented_and_keeps_remaining(self):
         doc = STATUS_DOC.read_text()
-        self.assertIn("Implemented in this change: Minimize/close to tray", doc)
-        self.assertIn("| Minimize to tray / tray close behavior | Implemented in this change |", doc)
+        self.assertIn("Implemented previously: Minimize/close to tray", doc)
+        self.assertIn("| Minimize to tray / tray close behavior | Implemented |", doc)
         self.assertIn("| Start minimized | Implemented |", doc)
         for item in ("Global hotkey", "Tray icon/menu real-host verification", "Update check", "Full-page pixel parity vs 3.5.2"):
             self.assertIn(item, doc)

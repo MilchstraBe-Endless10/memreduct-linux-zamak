@@ -123,6 +123,12 @@ int64_t mr_preferences_set_clean_target_tenths(int64_t tenths);
    the other schema 2 fields; default 0 keeps the canonical 36-byte file. */
 int64_t mr_preferences_start_minimized(void);
 int64_t mr_preferences_set_start_minimized(int64_t start_minimized);
+/* Global clean hotkey: persisted opt-in for the desktop portal shortcut
+   (resource 131). Sparse like the other schema 2 fields; default 0 keeps the
+   canonical 36-byte file. The portal owns the actual key binding; this flag
+   only records whether the user enabled the shortcut. */
+int64_t mr_preferences_hotkey_clean_enable(void);
+int64_t mr_preferences_set_hotkey_clean_enable(int64_t enabled);
 int64_t mr_preferences_reset(void);
 /* ADR-0004 section 3: explicit "back up and restore defaults" recovery.
    Only a readable corrupt file or a future-schema file can be recovered: the

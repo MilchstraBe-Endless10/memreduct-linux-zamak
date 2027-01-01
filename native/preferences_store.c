@@ -54,6 +54,7 @@ struct preferences {
     int64_t auto_mechanism_mask;
     int64_t clean_target_tenths;
     int64_t start_minimized;
+    int64_t hotkey_clean_enable;
 };
 
 #define MR_PREFERENCES_ALWAYS_ON_TOP_DEFAULT 0
@@ -88,6 +89,7 @@ struct preferences {
 #define MR_CLEAN_TARGET_TENTHS_MIN 40
 #define MR_CLEAN_TARGET_TENTHS_MAX 160
 #define MR_START_MINIMIZED_DEFAULT 0
+#define MR_HOTKEY_CLEAN_ENABLE_DEFAULT 0
 
 /* R10 system tray opt-in. The default is off so that a file holding only
    default values still serializes byte-identical to schema 1 (36 bytes,
@@ -119,7 +121,7 @@ static struct store_state state = {
               MR_TRAY_ENABLED_DEFAULT, MR_AUTO_HYSTERESIS_DEFAULT, MR_AUTO_INTERVAL_ENABLE_DEFAULT,
               MR_AUTO_INTERVAL_MIN_DEFAULT, MR_AUTO_PSI_GUARD_CENTI_DEFAULT,
               MR_AUTO_MECHANISM_MASK_DEFAULT, MR_CLEAN_TARGET_TENTHS_DEFAULT,
-              MR_START_MINIMIZED_DEFAULT},
+              MR_START_MINIMIZED_DEFAULT, MR_HOTKEY_CLEAN_ENABLE_DEFAULT},
     .values_known = 1,
     .can_save = 1
 };
@@ -564,6 +566,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int seen_auto_mechanism_mask = 0;
     int seen_clean_target_tenths = 0;
     int seen_start_minimized = 0;
+    int seen_hotkey_clean_enable = 0;
     int future_schema = 0;
     int invalid_known_fields = 0;
     int64_t language = MR_PREFERENCES_ZH_CN;
@@ -581,6 +584,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     int64_t auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
     int64_t clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
     int64_t start_minimized = MR_START_MINIMIZED_DEFAULT;
+    int64_t hotkey_clean_enable = MR_HOTKEY_CLEAN_ENABLE_DEFAULT;
 
     for (size_t i = 0; i < length; i++) {
         unsigned char c = bytes[i];
@@ -780,6 +784,15 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
                 else if (value_length == 1 && field_value[0] == '1') start_minimized = 1;
                 else invalid_known_fields = 1;
             }
+        } else if (key_length == 19 && memcmp(field, "hotkey_clean_enable", 19) == 0) {
+            if (seen_hotkey_clean_enable) {
+                invalid_known_fields = 1;
+            } else {
+                seen_hotkey_clean_enable = 1;
+                if (value_length == 1 && field_value[0] == '0') hotkey_clean_enable = 0;
+                else if (value_length == 1 && field_value[0] == '1') hotkey_clean_enable = 1;
+                else invalid_known_fields = 1;
+            }
         }
 
         position = end < length ? end + 1 : length;
@@ -803,6 +816,7 @@ static int parse_preferences(const unsigned char *bytes, size_t length, struct p
     value->auto_mechanism_mask = auto_mechanism_mask;
     value->clean_target_tenths = clean_target_tenths;
     value->start_minimized = start_minimized;
+    value->hotkey_clean_enable = hotkey_clean_enable;
     return MR_PREFERENCES_VALID;
 }
 
@@ -901,7 +915,8 @@ static size_t serialize_preferences(const struct preferences *value, unsigned ch
                    value->auto_psi_guard_centi != MR_AUTO_PSI_GUARD_CENTI_DEFAULT ||
                    value->auto_mechanism_mask != MR_AUTO_MECHANISM_MASK_DEFAULT ||
                    value->clean_target_tenths != MR_CLEAN_TARGET_TENTHS_DEFAULT ||
-                   value->start_minimized != MR_START_MINIMIZED_DEFAULT;
+                   value->start_minimized != MR_START_MINIMIZED_DEFAULT ||
+                   value->hotkey_clean_enable != MR_HOTKEY_CLEAN_ENABLE_DEFAULT;
     int count = snprintf((char *)buffer, capacity, "schema=%d\nlanguage=%s\ntheme=%s\n",
                          extended ? 2 : 1, language, theme);
     if (count <= 0 || (size_t)count >= capacity) return 0;
@@ -981,6 +996,12 @@ if (value->tray_enabled != MR_TRAY_ENABLED_DEFAULT) {
     if (value->start_minimized != MR_START_MINIMIZED_DEFAULT) {
         count = snprintf((char *)buffer + used, capacity - used, "start_minimized=%d\n",
                          value->start_minimized ? 1 : 0);
+        if (count <= 0 || (size_t)count >= capacity - used) return 0;
+        used += (size_t)count;
+    }
+    if (value->hotkey_clean_enable != MR_HOTKEY_CLEAN_ENABLE_DEFAULT) {
+        count = snprintf((char *)buffer + used, capacity - used, "hotkey_clean_enable=%d\n",
+                         value->hotkey_clean_enable ? 1 : 0);
         if (count <= 0 || (size_t)count >= capacity - used) return 0;
         used += (size_t)count;
     }
@@ -1125,6 +1146,7 @@ static void adopt_snapshot(const struct config_snapshot *snapshot, int allow_sav
         state.value.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
         state.value.clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
         state.value.start_minimized = MR_START_MINIMIZED_DEFAULT;
+        state.value.hotkey_clean_enable = MR_HOTKEY_CLEAN_ENABLE_DEFAULT;
         state.values_known = 1;
         state.can_save = allow_save;
     } else {
@@ -1178,7 +1200,8 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                    (field == 13 && requested_value != 0 &&
                     (requested_value < MR_CLEAN_TARGET_TENTHS_MIN ||
                      requested_value > MR_CLEAN_TARGET_TENTHS_MAX)) ||
-                   (field == 14 && requested_value != 0 && requested_value != 1))) {
+                   (field == 14 && requested_value != 0 && requested_value != 1) ||
+                   (field == 15 && requested_value != 0 && requested_value != 1))) {
         result = MR_PREFERENCES_INVALID_ARGUMENT;
         error = MR_PREFERENCES_ERROR_INVALID_ARGUMENT;
         goto done;
@@ -1227,7 +1250,8 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
                                     MR_AUTO_HYSTERESIS_DEFAULT,
                                     MR_AUTO_INTERVAL_ENABLE_DEFAULT, MR_AUTO_INTERVAL_MIN_DEFAULT,
                                     MR_AUTO_PSI_GUARD_CENTI_DEFAULT, MR_AUTO_MECHANISM_MASK_DEFAULT,
-                                    MR_CLEAN_TARGET_TENTHS_DEFAULT, MR_START_MINIMIZED_DEFAULT};
+                                    MR_CLEAN_TARGET_TENTHS_DEFAULT, MR_START_MINIMIZED_DEFAULT,
+                                    MR_HOTKEY_CLEAN_ENABLE_DEFAULT};
     if (load_status == MR_PREFERENCES_VALID) candidate = before.value;
     if (reset) {
         candidate.language = MR_PREFERENCES_ZH_CN;
@@ -1245,6 +1269,7 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
         candidate.clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
         candidate.start_minimized = MR_START_MINIMIZED_DEFAULT;
+        candidate.hotkey_clean_enable = MR_HOTKEY_CLEAN_ENABLE_DEFAULT;
     } else if (field == 0) {
         candidate.language = requested_value;
     } else if (field == 1) {
@@ -1275,6 +1300,8 @@ static int64_t store_transaction(int field, int64_t requested_value, int reset) 
         candidate.clean_target_tenths = requested_value;
     } else if (field == 14) {
         candidate.start_minimized = requested_value;
+    } else if (field == 15) {
+        candidate.hotkey_clean_enable = requested_value;
     } else {
         candidate.tray_enabled = requested_value;
     }
@@ -1449,6 +1476,7 @@ static void adopt_absent_defaults(int allow_save) {
     state.value.auto_mechanism_mask = MR_AUTO_MECHANISM_MASK_DEFAULT;
     state.value.clean_target_tenths = MR_CLEAN_TARGET_TENTHS_DEFAULT;
     state.value.start_minimized = MR_START_MINIMIZED_DEFAULT;
+    state.value.hotkey_clean_enable = MR_HOTKEY_CLEAN_ENABLE_DEFAULT;
     state.values_known = 1;
     state.can_save = allow_save;
 }
@@ -1697,7 +1725,8 @@ int64_t mr_preferences_recover(void) {
                                    MR_AUTO_INTERVAL_MIN_DEFAULT, MR_AUTO_PSI_GUARD_CENTI_DEFAULT,
                                    MR_AUTO_MECHANISM_MASK_DEFAULT,
                                    MR_CLEAN_TARGET_TENTHS_DEFAULT,
-                                   MR_START_MINIMIZED_DEFAULT};
+                                   MR_START_MINIMIZED_DEFAULT,
+                                   MR_HOTKEY_CLEAN_ENABLE_DEFAULT};
     unsigned char canonical[MAX_CONFIG_BYTES];
     size_t canonical_length = serialize_preferences(&defaults, canonical, sizeof(canonical));
     if (canonical_length == 0) {
@@ -1980,6 +2009,14 @@ int64_t mr_preferences_start_minimized(void) {
 
 int64_t mr_preferences_set_start_minimized(int64_t start_minimized) {
     return store_transaction(14, start_minimized, 0);
+}
+
+int64_t mr_preferences_hotkey_clean_enable(void) {
+    return state.values_known ? state.value.hotkey_clean_enable : -1;
+}
+
+int64_t mr_preferences_set_hotkey_clean_enable(int64_t enabled) {
+    return store_transaction(15, enabled, 0);
 }
 
 /* F-05 acceptance hook. The production build carries no CI_* markers, so the

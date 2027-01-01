@@ -547,6 +547,8 @@ extern fn mr_preferences_set_always_on_top(always_on_top: i64) -> i64
 extern fn mr_preferences_set_confirm_clear(confirm_clear: i64) -> i64
 extern fn mr_preferences_start_minimized() -> i64
 extern fn mr_preferences_set_start_minimized(start_minimized: i64) -> i64
+extern fn mr_preferences_hotkey_clean_enable() -> i64
+extern fn mr_preferences_set_hotkey_clean_enable(enabled: i64) -> i64
 # User-level XDG autostart entry (Load on system startup, resource 117).
 # Scalar-only FFI; the C bridge owns the fixed path and refuses unsafe objects.
 extern fn mr_autostart_enabled() -> i64
@@ -596,6 +598,15 @@ extern fn mr_gui_hide_main_window() -> i64
 extern fn mr_gui_set_tray_routing(enabled: i64) -> i64
 extern fn mr_gui_take_main_minimize_request() -> i64
 extern fn mr_gui_set_start_minimized(on: i64, tray_available: i64) -> i64
+# Issue #3 global clean hotkey: desktop portal GlobalShortcuts bridge. probe
+# answers 1 only when the portal exposes the interface; set_enabled starts an
+# asynchronous binding request whose result arrives through poll().
+extern fn mr_hotkey_probe() -> i64
+extern fn mr_hotkey_set_enabled(enabled: i64, zh: i64) -> i64
+extern fn mr_hotkey_poll() -> i64
+extern fn mr_hotkey_active() -> i64
+extern fn mr_hotkey_status() -> i64
+extern fn mr_hotkey_trigger() -> string
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
 extern fn mr_gui_settings_scroll_x() -> i64
@@ -753,6 +764,13 @@ struct MainWindow:
     autostart: bool
     start_minimized: bool
     tray_routing: bool
+    # Issue #3 global hotkey (resources 131/132). Available is the portal
+    # probe result; enabled is the desired/confirmed UI state; pending means
+    # the portal confirmation dialog is still open.
+    hotkey_available: bool
+    hotkey_enabled: bool
+    hotkey_pending: bool
+    hotkey_trigger: string
     settings_open: bool
     settings: settings_ui.State
     # Q17 per-app high-pressure reclaim. `pulse_view` is 0 (no panel), 1 (panel
@@ -1123,14 +1141,19 @@ fn sync_persisted_window_preferences(s: &mut MainWindow):
     let stored_top = mr_preferences_always_on_top()
     let stored_confirm = mr_preferences_confirm_clear()
     let stored_start_minimized = mr_preferences_start_minimized()
+    let stored_hotkey = mr_preferences_hotkey_clean_enable()
     if stored_top == 0 or stored_top == 1: s.always_on_top = stored_top == 1
     if stored_confirm == 0 or stored_confirm == 1: s.confirm_clear = stored_confirm == 1
     if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
+    if stored_hotkey == 0 and s.hotkey_enabled and not s.hotkey_pending:
+        mr_hotkey_set_enabled(0, if s.zh: 1 else: 0)
+        s.hotkey_enabled = false
     s.autostart = mr_autostart_enabled() == 1
     let applied = mr_gui_set_always_on_top(if s.always_on_top: 1 else: 0)
     if s.test_mode: mr_runtime_emit(f"CI_KEEP_ABOVE enabled={s.always_on_top} applied={applied != 0} source=preferences")
     if s.settings_open:
         settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, s.autostart, s.start_minimized, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
+        settings_ui.set_hotkey(&mut s.settings, s.hotkey_available, s.hotkey_enabled, s.hotkey_trigger)
 
 fn persist_always_on_top(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
@@ -1149,6 +1172,83 @@ fn persist_start_minimized(s: &mut MainWindow, on: bool):
     let result = mr_preferences_set_start_minimized(value)
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=start_minimized value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
+
+fn hotkey_feedback(zh: bool, status: i64) -> string:
+    if status == 1: return label(zh, "Global hotkey unavailable: the desktop portal does not provide GlobalShortcuts.", "全局热键不可用：桌面 portal 未提供 GlobalShortcuts。")
+    if status == 3: return label(zh, "Global hotkey was not enabled: the portal dialog was cancelled.", "全局热键未启用：已取消 portal 对话框。")
+    if status == 4: return label(zh, "Global hotkey was not enabled: the portal did not bind the shortcut.", "全局热键未启用：portal 未绑定快捷键。")
+    if status == 2: return label(zh, "Global hotkey was not enabled: the desktop portal returned an error.", "全局热键未启用：桌面 portal 返回错误。")
+    if status == 5: return label(zh, "Global hotkey enabled", "全局热键已启用")
+    if status == 6: return label(zh, "Global hotkey disabled", "全局热键已关闭")
+    label(zh, "Global hotkey is not active", "全局热键未激活")
+
+fn persist_hotkey_enabled(s: &mut MainWindow, on: bool):
+    if not on:
+        mr_hotkey_set_enabled(0, if s.zh: 1 else: 0)
+        s.hotkey_enabled = false
+        s.hotkey_pending = false
+        let result = mr_preferences_set_hotkey_clean_enable(0)
+        if s.test_mode: mr_runtime_emit(f"CI_HOTKEY_SET enabled=0 started=1 active={mr_hotkey_active() == 1} status={mr_hotkey_status()} preference_status={result}")
+        apply_stored_preferences(s, result)
+        s.status = hotkey_feedback(s.zh, mr_hotkey_status())
+        if result != 0 and result != 1 and result != 4: s.status = preferences_store_feedback(s.zh, result)
+        if s.settings_open:
+            s.settings.hotkey_enabled = false
+            s.settings.status = s.status
+            s.settings_canvas.redraw()
+        return
+    let started = mr_hotkey_set_enabled(1, if s.zh: 1 else: 0)
+    if started != 1:
+        s.hotkey_enabled = false
+        s.hotkey_pending = false
+        s.status = hotkey_feedback(s.zh, mr_hotkey_status())
+        if s.settings_open:
+            s.settings.hotkey_enabled = false
+            s.settings.status = s.status
+            s.settings_canvas.redraw()
+        if s.test_mode: mr_runtime_emit(f"CI_HOTKEY_SET enabled=1 started=0 active=0 status={mr_hotkey_status()}")
+        return
+    s.hotkey_enabled = true
+    s.hotkey_pending = true
+    s.status = label(s.zh, "Waiting for the desktop portal to confirm the global hotkey", "等待桌面 portal 确认全局热键")
+    if s.settings_open:
+        s.settings.hotkey_enabled = true
+        s.settings.status = s.status
+        s.settings_canvas.redraw()
+    if s.test_mode: mr_runtime_emit(f"CI_HOTKEY_SET enabled=1 started=1 active={mr_hotkey_active() == 1} status={mr_hotkey_status()}")
+
+fn process_hotkey_event(s: &mut MainWindow, event: i64):
+    if event == 1:
+        let dispatched = clean_menu_row_1(s)
+        if s.test_mode: mr_runtime_emit(f"CI_HOTKEY_ACTION action=clean_memory dispatched={dispatched}")
+        s.canvas.redraw()
+    elif event == 2:
+        s.hotkey_pending = false
+        s.hotkey_enabled = true
+        s.hotkey_trigger = mr_hotkey_trigger()
+        let result = mr_preferences_set_hotkey_clean_enable(1)
+        if s.test_mode: mr_runtime_emit(f"CI_HOTKEY_STATE active=1 status={mr_hotkey_status()} trigger={s.hotkey_trigger} preference_status={result}")
+        apply_stored_preferences(s, result)
+        s.status = hotkey_feedback(s.zh, mr_hotkey_status())
+        if result != 0 and result != 1 and result != 4: s.status = preferences_store_feedback(s.zh, result)
+        if s.settings_open:
+            s.settings.hotkey_enabled = true
+            s.settings.hotkey_trigger = s.hotkey_trigger
+            s.settings.status = s.status
+            s.settings_canvas.redraw()
+    elif event == 3:
+        s.hotkey_pending = false
+        s.hotkey_enabled = false
+        let status = mr_hotkey_status()
+        let result = mr_preferences_set_hotkey_clean_enable(0)
+        if s.test_mode: mr_runtime_emit(f"CI_HOTKEY_STATE active=0 status={status} preference_status={result}")
+        apply_stored_preferences(s, result)
+        s.status = hotkey_feedback(s.zh, status)
+        if result != 0 and result != 1 and result != 4: s.status = preferences_store_feedback(s.zh, result)
+        if s.settings_open:
+            s.settings.hotkey_enabled = false
+            s.settings.status = s.status
+            s.settings_canvas.redraw()
 
 fn autostart_feedback(zh: bool, enabled: bool, result: i64) -> string:
     if result == 0:
@@ -1201,6 +1301,10 @@ fn persist_auto_mechanism_mask(s: &mut MainWindow, value: i64):
 
 
 fn reset_preferences(s: &mut MainWindow):
+    if s.hotkey_enabled or s.hotkey_pending:
+        mr_hotkey_set_enabled(0, if s.zh: 1 else: 0)
+        s.hotkey_enabled = false
+        s.hotkey_pending = false
     let result = mr_preferences_reset()
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_RESET status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
@@ -5635,7 +5739,11 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
         let stored_start_minimized = mr_preferences_start_minimized()
         if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
         s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear, s.autostart, s.start_minimized, s.preferences_load_status)
+        s.hotkey_trigger = mr_hotkey_trigger()
+        settings_ui.set_hotkey(&mut s.settings, s.hotkey_available, s.hotkey_enabled, s.hotkey_trigger)
         s.settings.status = preferences_load_feedback(s.zh, s.preferences_load_status)
+        if s.hotkey_enabled and not s.hotkey_available:
+            s.settings.status = hotkey_feedback(s.zh, 1)
         let widget_preview = mr_runtime_widget_preview_resource()
         if widget_preview != 0:
             settings_ui.enable_widget_preview_checkbox(&mut s.settings, widget_preview)
@@ -5817,6 +5925,8 @@ fn tick(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_CLOSE_REQUEST source=delete_event")
         set_settings_open(s, false)
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_CLOSE_REQUEST_HANDLED main_visible=true")
+    let hotkey_event = mr_hotkey_poll()
+    if hotkey_event != 0: process_hotkey_event(s, hotkey_event)
     # R10-C tray: the menu handlers in the C bridge only set atomic flags; the
     # GUI thread drains them here, once per tick. Poll answers -1 when the
     # tray never started (no appindicator library, start failed), so "no
@@ -6760,6 +6870,7 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
             elif action == 20: persist_auto_mechanism_mask(s, s.settings.auto_mechanism_mask)
             elif action == 21: persist_autostart(s, s.settings.autostart)
             elif action == 22: persist_start_minimized(s, s.settings.start_minimized)
+            elif action == 23: persist_hotkey_enabled(s, s.settings.hotkey_enabled)
             if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target} action={action}")
         s.settings_canvas.redraw()
         s.canvas.redraw()
@@ -6809,6 +6920,8 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         persist_autostart(s, s.settings.autostart)
     elif action == 22:
         persist_start_minimized(s, s.settings.start_minimized)
+    elif action == 23:
+        persist_hotkey_enabled(s, s.settings.hotkey_enabled)
     s.settings_canvas.redraw()
     s.canvas.redraw()
 
@@ -6954,6 +7067,17 @@ fn main():
     if test_mode: mr_runtime_emit(f"CI_MAIN_CLOSE_GUARD ready={main_close_guard_ready}")
     app.every(1000, tick)
     app.every(50, settings_scroll_tick)
+    let hotkey_available = mr_hotkey_probe() == 1
+    let hotkey_trigger_text = mr_hotkey_trigger()
+    let mut stored_hotkey_enabled = false
+    if preferences_status == 0 or preferences_status == 1:
+        stored_hotkey_enabled = mr_preferences_hotkey_clean_enable() == 1
+    let mut initial_hotkey_enabled = stored_hotkey_enabled
+    let mut hotkey_started = 0
+    if initial_hotkey_enabled and hotkey_available:
+        hotkey_started = mr_hotkey_set_enabled(1, if initial_zh: 1 else: 0)
+        if hotkey_started != 1: initial_hotkey_enabled = false
+    let hotkey_pending = initial_hotkey_enabled and hotkey_started == 1 and mr_hotkey_active() == 0
     let mut state = MainWindow(
         canvas: canvas, settings_canvas: settings_canvas, width: f64(width - 12), height: f64(height - 12),
         zh: initial_zh, dark: initial_dark, menu: 0, popup: 0, hover: 0.0, pressed: 0.0,
@@ -7004,6 +7128,8 @@ fn main():
         preferences_load_status: preferences_status,
         always_on_top: initial_always_on_top, confirm_clear: initial_confirm_clear, autostart: initial_autostart,
         start_minimized: initial_start_minimized, tray_routing: false,
+        hotkey_available: hotkey_available, hotkey_enabled: initial_hotkey_enabled,
+        hotkey_pending: hotkey_pending, hotkey_trigger: hotkey_trigger_text,
         auto_enabled: initial_auto_enabled, auto_threshold: initial_auto_threshold,
         auto_cooldown_min: initial_auto_cooldown_min,
         auto_tick_ms: -1, auto_last_run_ms: -1,
@@ -7103,6 +7229,9 @@ fn main():
         zram_line1: "", zram_line2: "", zram_logged: false
     )
     state.status = preferences_load_feedback(initial_zh, preferences_status)
+    settings_ui.set_hotkey(&mut state.settings, state.hotkey_available, state.hotkey_enabled, state.hotkey_trigger)
+    if test_mode:
+        mr_runtime_emit(f"CI_HOTKEY_START available={hotkey_available} stored={stored_hotkey_enabled} started={hotkey_started == 1} pending={hotkey_pending} active={mr_hotkey_active() == 1} trigger={state.hotkey_trigger}")
     if mr_runtime_start_settings() != 0: set_settings_open(&mut state, true)
     # R10-C tray: probe first (library present?), then start once. The menu
     # lives entirely in the C bridge; the GUI thread only drains its flags in

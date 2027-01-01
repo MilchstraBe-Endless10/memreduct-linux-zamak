@@ -207,8 +207,8 @@ pub fn lookup(page: i64, id: i64) -> ControlSpec:
         if id == 129: return item(page, id, "edit", "Edit", "IDC_AUTOREDUCTINTERVALVALUE_CTRL", "ES_AUTOHSCROLL | ES_NUMBER | ES_MULTILINE", 208.0, 116.0, 44.0, 12.0, 0.0, false)
         if id == 130: return item(page, id, "updown", "msctls_updown32", "IDC_AUTOREDUCTINTERVALVALUE", buddy_style, 0.0, 0.0, 0.0, 0.0, 0.0, false)
         if id == 111: return item(page, id, "groupbox", "Button", "IDC_TITLE_5", "BS_GROUPBOX", 0.0, 136.0, 260.0, 32.0, 0.0, false)
-        if id == 131: return item(page, id, "checkbox", "Button", "IDC_HOTKEY_CLEAN_CHK", "BS_AUTOCHECKBOX | BS_MULTILINE", 8.0, 150.0, 144.0, 12.0, 0.0, false)
-        if id == 132: return item(page, id, "hotkey", "msctls_hotkey32", "IDC_HOTKEY_CLEAN", "WS_TABSTOP", 158.0, 148.0, 94.0, 12.0, 0.0, false)
+        if id == 131: return item(page, id, "checkbox", "Button", "IDC_HOTKEY_CLEAN_CHK", "BS_AUTOCHECKBOX | BS_MULTILINE", 8.0, 150.0, 144.0, 12.0, 0.0, true)
+        if id == 132: return item(page, id, "hotkey", "msctls_hotkey32", "IDC_HOTKEY_CLEAN", "WS_TABSTOP", 158.0, 148.0, 94.0, 12.0, 0.0, true)
     elif page == 2:
         let list_style = "LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SHAREIMAGELISTS | WS_BORDER | WS_TABSTOP | WS_VSCROLL"
         if id == 107: return item(page, id, "groupbox", "Button", "IDC_TITLE_1", "BS_GROUPBOX", 0.0, 0.0, 260.0, 78.0, 0.0, false)

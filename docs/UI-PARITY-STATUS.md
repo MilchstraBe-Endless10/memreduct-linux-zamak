@@ -6,7 +6,41 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
-## Implemented in this change: Minimize/close to tray
+## Implemented in this change: Global hotkey
+
+- `native/hotkey_bridge.{c,h}` implement the XDG Desktop Portal
+  `org.freedesktop.portal.GlobalShortcuts` backend. `mr_hotkey_probe()` asks
+  the session portal for the interface version and returns 0 when the session
+  bus or interface is unavailable. Enabling creates a portal session and calls
+  `BindShortcuts` asynchronously for the clean-memory shortcut with the
+  upstream default `CTRL+F1` as `preferred_trigger`; the portal dialog owns
+  the actual binding. `Activated` signals for that session/shortcut queue a
+  poll event. Request/response subscriptions are set before each call using
+  the documented predicted request path, and GDBus callbacks are drained by
+  the normal GTK/GLib main loop.
+- `native/preferences_store.{c,h}` add the sparse schema 2 boolean
+  `hotkey_clean_enable` (default 0, so the canonical 36-byte file is unchanged;
+  invalid arguments are rejected, malformed values are corrupt, reset clears
+  the extension). The portal owns the key combination; the application does
+  not persist a fake local trigger string.
+- `src/settings_resources.zm` enables resources 131 (`Clean memory:`) and 132
+  (`Ctrl+F1` field) for Linux. `src/settings_ui.zm` enables 131 only when the
+  portal probe succeeded, shows the portal-confirmed trigger in 132, returns
+  action 23 from click/Space on 131, and explains the unavailable/cancelled
+  state without changing the reference defaults. `src/main.zm` requests the
+  binding at startup when the preference is on, persists enable only after the
+  portal confirms it, clears the preference on cancellation/unbound/portal
+  error, routes activation through `clean_menu_row_1()` (the same path as the
+  tray `Clean now` item), and releases the binding on toggle-off or Reset.
+- `tests/test_global_hotkey.py` covers sparse preference round-trips and
+  validation, a private-bus fake portal for success/cancel/unbound/error plus
+  `Activated` delivery, and the settings/main wiring; `settings_ui.zm` carries
+  a Zamak unit test for the portal-gated checkbox, field and action 23. A local
+  read-only probe against the running Hyprland/xdg-desktop-portal session
+  returned 1 (GlobalShortcuts interface present); the real BindShortcuts
+  confirmation dialog requires user interaction and is not automated.
+
+## Implemented previously: Minimize/close to tray
 
 - `native/gui_window.c` adds `mr_gui_set_tray_routing(enabled)`, which
   connects the main window's `window-state-event` handler when the tray bridge
@@ -133,8 +167,8 @@ baseline. It complements, and does not rewrite, the historical
 | Shift+Tab reverse navigation | Implemented | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
 | Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
 | Start minimized | Implemented | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
-| Global hotkey (Windows default Ctrl+F1) | NOT IMPLEMENTED | Settings controls 131/132 remain Linux-disabled; no global-hotkey backend |
-| Minimize to tray / tray close behavior | Implemented in this change | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
+| Global hotkey (Windows default Ctrl+F1) | Implemented in this change | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly |
+| Minimize to tray / tray close behavior | Implemented | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
 | Tray icon/menu real-host verification | PARTIAL | Hermetic bridge tests and Xvfb markers exist; real StatusNotifier host interaction and sparkline drawing are not verified |
 | Update check | NOT IMPLEMENTED | No update-check backend or UI |
 | Full-page pixel parity vs 3.5.2 | NOT PASS | Historical R10 pixel comparison remains NOT PASS; no new pixel-parity claim here |
