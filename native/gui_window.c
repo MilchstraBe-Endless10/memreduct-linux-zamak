@@ -176,6 +176,7 @@ typedef struct {
 #define MR_GDK_KEY_Return 0xff0d
 #define MR_GDK_KEY_Tab 0xff09
 #define MR_GDK_KEY_ISO_Left_Tab 0xfe20
+#define MR_GDK_SHIFT_MASK (1u << 0)
 #define MR_GDK_KEY_space 0x20
 extern int gdk_window_get_origin(GdkWindow *window, int *x, int *y);
 extern void gtk_widget_get_preferred_width(GtkWidget *widget, int *minimum, int *natural);
@@ -449,6 +450,11 @@ static int canvas_typewriter_scancode(unsigned int keyval)
  * must fall through untouched. GTK event delivery is single-threaded and the
  * nested delivery finishes inside the guarded region, so one flag is enough. */
 static int canvas_key_fix_active;
+/* The app's libui key event reports both Tab and ISO_Left_Tab as "Tab"
+ * (the bridge rewrites them to the same AT scancode). Remember whether the
+ * currently delivered Tab event was a reverse Tab so the app can query it
+ * synchronously from its key handler without changing libui. */
+static int canvas_shift_tab_pending;
 
 /* GTK3 key snooper (runs before ALL normal key dispatch, including the focus
  * widget's own handlers — that is the only hook that reliably precedes
@@ -504,11 +510,23 @@ static int canvas_key_snooper(void *grab_widget, void *event, void *data)
     }
     fixed = (MrGdkEventKey *)gdk_event_copy(event);
     fixed->hardware_keycode = (unsigned short)(scancode + 8);
+    canvas_shift_tab_pending =
+        (key->keyval == MR_GDK_KEY_ISO_Left_Tab ||
+         (key->keyval == MR_GDK_KEY_Tab &&
+          (key->state & MR_GDK_SHIFT_MASK) != 0)) ? 1 : 0;
     canvas_key_fix_active = 1;
     gtk_widget_event(area, (void *)fixed);
     canvas_key_fix_active = 0;
+    canvas_shift_tab_pending = 0;
     gdk_event_free((void *)fixed);
     return 1;
+}
+
+int64_t mr_gui_take_shift_tab(void)
+{
+    int64_t pending = canvas_shift_tab_pending ? 1 : 0;
+    canvas_shift_tab_pending = 0;
+    return pending;
 }
 
 /* Runs after the toplevel finished mapping: give the canvas the initial

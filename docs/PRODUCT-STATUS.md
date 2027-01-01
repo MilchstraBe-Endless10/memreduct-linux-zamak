@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 UI parity — Shift+Tab 反向导航（Issue #3）
+
+- 修复真实 X11/libui 下 Shift+Tab 反向导航：`native/gui_window.c` 键桥在投递 Tab 事件时记录该事件是否来自 `ISO_Left_Tab`/Shift+Tab，并通过同步查询 `mr_gui_take_shift_tab()` 交给应用；不改变 libui 与既有正向 Tab 路径。
+- `src/main.zm` 主窗口焦点支持反向循环（`4→3→2→1→0→4`），跨进程选择/确认页焦点支持反向步进，清理确认与设置页接受反向 Tab；`ISO_Left_Tab` 规范化为 `Shift+Tab`，`src/settings_ui.zm` 顶层也接受 `ISO_Left_Tab`。
+- P2E Xvfb 车道新增真实 X11 `ISO_Left_Tab` 与 `shift+Tab` 注入（主窗口 `0→4→0→4→0`、设置窗口 `105→100→105`），并保留无清理动作/无关闭窗口断言；新增 `tests/test_ui_parity.py` 与 Zamak 单测。
+- 仍未完成：全局热键、开机自启/最小化启动、最小化到托盘、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
+
 ## 2027-01-01 R20 多 block 配对 pilot（Issue #69 / Issue #73）
 
 - 新增 `scripts/r20_anon_paired_experiment.py`（`--plan`/`--preflight`/`--dry-run`/`--analyze` 只读；`--run` 需 `--owner-approved`/`--out`/`--workroot`/`--commit`/可执行 CLI/未阻塞 preflight，少于 10 blocks 需 `--pilot`）与 `tests/test_r20_anon_paired.py`（15 tests）。
