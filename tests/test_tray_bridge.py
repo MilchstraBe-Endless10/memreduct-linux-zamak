@@ -30,11 +30,11 @@ NATIVE = os.path.join(ROOT, "native")
 TESTS = os.path.join(ROOT, "tests")
 
 
-def _cc(*sources, out, shared=True, extra=()):
+def _cc(*sources, out, shared=True, extra=(), libs=()):
     cmd = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic"]
     if shared:
         cmd += ["-shared", "-fPIC"]
-    cmd += list(extra) + list(sources) + ["-o", out]
+    cmd += list(extra) + list(sources) + list(libs) + ["-o", out]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
@@ -44,8 +44,12 @@ class TrayBridgeTest(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="memreduct-tray-")
         cls.stub_lib = os.path.join(cls.tmp, "libtray_stub.so")
         _cc(os.path.join(TESTS, "tray_stub.c"), out=cls.stub_lib)
-        gio_flags = subprocess.run(
-            ["pkg-config", "--cflags", "--libs", "gio-2.0"],
+        gio_cflags = subprocess.run(
+            ["pkg-config", "--cflags", "gio-2.0"],
+            check=True, capture_output=True, text=True,
+        ).stdout.split()
+        gio_libs = subprocess.run(
+            ["pkg-config", "--libs", "gio-2.0"],
             check=True, capture_output=True, text=True,
         ).stdout.split()
         cls.bridge_lib = os.path.join(cls.tmp, "libtray_test.so")
@@ -54,7 +58,8 @@ class TrayBridgeTest(unittest.TestCase):
             out=cls.bridge_lib,
             extra=["-DMR_TRAY_TESTING",
                    f'-DMR_TRAY_TEST_LIB="{cls.stub_lib}"',
-                   "-I", NATIVE, "-ldl", *gio_flags])
+                   "-I", NATIVE, "-ldl", *gio_cflags],
+            libs=gio_libs)
         i64 = ctypes.c_int64
 
         cls.lib = ctypes.CDLL(cls.bridge_lib)
