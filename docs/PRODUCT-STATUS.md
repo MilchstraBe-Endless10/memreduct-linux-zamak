@@ -1,5 +1,13 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 R19-D 热页保护与 refault 反馈产品侧验证（Issue #69）
+
+- 产品侧近期 refault 规则新增绝对下限（`max_refault_pages_per_s=64`，严格大于 64 pages/s 判 `refault_high`），与原有相对 10%/s 规则并行；候选评分与 file batch 后批反馈共用 `mr_rs_recent_refault_high()`，避免大文件 scope 以低比例掩盖真实热页 refault。
+- 每个成功 file batch 后增加 250ms 后批观测窗（从动作开始计），读取 post-action scope 统计后按实际窗口评估近期 refault；命中设置 `stop=refault_high` 并结束后续阶段；既有单批 >8 MiB `refault`、reset/unknown fail-closed 与全部安全门保持不变；不依赖 mlock。
+- 新增 `scripts/r19d_hot_page_product.py` 真实主机产品侧探针（无 mlock 冷/热文件负载，T0/T1/post 采样并保存 `result.json`、`latency.jsonl`、`manifest.sha256`）与 8 个脚本测试；产品夹具新增延迟 refault 用例，reclaim engine 新增绝对速率用例。R19-B.1/R19-C/R19-D 测试通过。
+- 真实主机验证（cold 32 MiB / hot 32 MiB、probe 64 KiB/1ms、quick、budget 128 MiB）：修复后 CLI（commit `53f5dd9`）`batches=3`、`accepted=38,709,248 B`、`stop=refault_high`、`cli_scope_refault_file_pages=425`；基线 CLI `batches=3`、`accepted=38,709,248 B`、`stop=none`、`cli_scope_refault_file_pages=0`；两者 post 窗口均观测到 1344 pages 延迟 refault。证据：`~/.capy/work/r19d-hotprod-after/final-quick-cold32-hot32`（result.json SHA-256 `4c208a2b…`）与 `~/.capy/work/r19d-hotprod-before/final-quick-cold32-hot32`（`7705eabb…`）。
+- 不宣称净内存收益/长期收益/延迟改善；未修改宿主 Swap/ZRAM，未执行系统 PAGEOUT/全局 `drop_caches`，未安装/覆盖系统文件；v0.4.0-beta.2 已发布二进制与 tarball 未改变，本改动尚未发布。
+
 ## 2027-01-01 R19-C 机制端点与 30/60/300 s 窗口探索（Issue #69）
 
 - 分析脚本新增独立机制端点：`mechanism_verdict`、`mechanism_supported`、arm `t1_scope_file_adjusted`/`scope_reduction_supported`/`mechanism_verdict` 与 `claims.scope_file_reduction_claimed`；要求 Quick/Smart 均 `n>=10`、T1 `scope_file_delta` 的 Control 校正均值 ≤ `-8 MiB`、95% CI 上界 < 0、block 完整且无安全违规。该端点只表达 scope-local file 页实测减少，不是宿主净收益，不改变主 `verdict`（宿主 MemAvailable T1）与安全门。新增 4 个测试，R19-C 测试 49/49 通过。
