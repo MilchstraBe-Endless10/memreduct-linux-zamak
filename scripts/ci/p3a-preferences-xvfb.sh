@@ -334,8 +334,10 @@ assert_zram_readonly_row() {
 # ★ 2026-12-10 重要更正：曾经登记在这个机制下的 6 条设置窗断言**全部作废并
 #   转正**（ComboBox 鼠标选择、Close 按钮、复选框反馈、Reset 确认框取消/确认、
 #   键盘 Tab+Space+End+Return、Enter 保持当前页）。其中 116「Always on top」
-#   在 F-04 之后不再是 Windows-only：它是真的会落盘并跨重启生效的开关；真正
-#   被产品有意禁用的是 117/118/119/121，点击只回状态栏，不写任何文件。
+#   在 F-04 之后不再是 Windows-only：它是真的会落盘并跨重启生效的开关；117
+#   「Load on system startup」也已成为显式用户级 XDG autostart 开关（仅用户点击
+#   才写入/删除 $XDG_CONFIG_HOME/autostart/memreduct-zamak.desktop，不写偏好
+#   文件）；真正被产品有意禁用的是 118/119/121，点击只回状态栏，不写任何文件。
 #   它们当时「点不到」的真因不是本机缺少指针注入、也不是 GTK 吞键，而是设置窗
 #   几何被 pin 成 client 高度 335，canvas 实际只有 548x279，而命中测试仍按
 #   558x335 计算 —— 绘制与命中两套坐标系。修复 native/gui_window.c 之后
@@ -659,31 +661,60 @@ capture_live_settings_sync() {
   convert "$artifact_dir/$name.png" -crop "390x273+156+$(settings_crop_y 10)" +repage \
     "$artifact_dir/$name-content.png"
 }
-exercise_disabled_setting_is_read_only() {
-  local before after
+exercise_autostart_toggle_is_user_level() {
+  local before after autostart_file="$test_xdg/autostart/memreduct-zamak.desktop"
   before="$(sha256sum "$config_file" | awk '{print $1}')"
-  capture_window "$settings_window_id" settings-disabled-before.png '558x381'
-  convert "$artifact_dir/settings-disabled-before.png" \
-    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-disabled-before-status.png"
-  # Resource 117 is "Load on startup", which this product honestly disables: a
-  # Linux port must not write ~/.config/autostart behind the user's back. A click
-  # has to answer in the status line and must not touch the preference store.
-  # (116 used to be the unsupported one; it is now a real, persisting toggle.)
-  settings_click 300 57
-  sleep 0.2
-  capture_window "$settings_window_id" settings-disabled-after.png '558x381'
-  convert "$artifact_dir/settings-disabled-after.png" \
-    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-disabled-after-status.png"
-  assert_changed "$artifact_dir/settings-disabled-before-status.png" \
-    "$artifact_dir/settings-disabled-after-status.png" \
-    settings-disabled-status-feedback.txt
-  after="$(sha256sum "$config_file" | awk '{print $1}')"
-  [[ "$before" == "$after" ]] || {
-    printf 'Clicking disabled resource 117 changed persisted preferences.\n' >&2
+  [[ ! -e "$autostart_file" ]] || {
+    printf 'P3A precondition: autostart entry already exists: %s\n' "$autostart_file" >&2
     return 1
   }
-  ok "disabled_item=117 reason=autostart-not-written persisted_preferences=unchanged sha256=$after"
-  printf 'resource=117 disabled=true reason=no-autostart-writes feedback=rendered persisted_preferences=unchanged\n' \
+  capture_window "$settings_window_id" settings-autostart-before.png '558x381'
+  convert "$artifact_dir/settings-autostart-before.png" \
+    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-autostart-before-status.png"
+  # Resource 117 is "Load on system startup". The product may only write the
+  # explicit user-level XDG entry after this click; it must never touch the
+  # preferences file or a system-wide path.
+  settings_click 300 57
+  sleep 0.25
+  capture_window "$settings_window_id" settings-autostart-enabled.png '558x381'
+  convert "$artifact_dir/settings-autostart-enabled.png" \
+    -crop "390x36+156+$(settings_crop_y 282)" +repage "$artifact_dir/settings-autostart-enabled-status.png"
+  assert_changed "$artifact_dir/settings-autostart-before-status.png" \
+    "$artifact_dir/settings-autostart-enabled-status.png" \
+    settings-autostart-enabled-status-feedback.txt
+  [[ -f "$autostart_file" && ! -L "$autostart_file" ]] || {
+    printf 'Enabling resource 117 did not create the user autostart entry: %s\n' "$autostart_file" >&2
+    return 1
+  }
+  [[ "$(stat -c '%u' "$autostart_file")" == "$(id -u)" ]] || {
+    printf 'Autostart entry is not owned by the current user.\n' >&2
+    return 1
+  }
+  grep -Fq '[Desktop Entry]' "$autostart_file" || {
+    printf 'Autostart entry is missing [Desktop Entry].\n' >&2
+    return 1
+  }
+  grep -Fq 'Exec="' "$autostart_file" || {
+    printf 'Autostart entry has no quoted Exec path.\n' >&2
+    return 1
+  }
+  grep -Fq 'X-GNOME-Autostart-enabled=true' "$autostart_file" || {
+    printf 'Autostart entry is not enabled.\n' >&2
+    return 1
+  }
+  after="$(sha256sum "$config_file" | awk '{print $1}')"
+  [[ "$before" == "$after" ]] || {
+    printf 'Toggling resource 117 changed persisted preferences.\n' >&2
+    return 1
+  }
+  settings_click 300 57
+  sleep 0.25
+  [[ ! -e "$autostart_file" ]] || {
+    printf 'Disabling resource 117 did not remove the user autostart entry.\n' >&2
+    return 1
+  }
+  ok "autostart_item=117 enabled_file_created=true config_unchanged=true disabled_file_removed=true sha256=$after"
+  printf 'resource=117 autostart=true scope=user-xdg config_unchanged=true disabled_file_removed=true\n' \
     | tee -a "$artifact_dir/preferences-state-matrix.txt"
 }
 exercise_always_on_top_persists() {
@@ -815,7 +846,7 @@ exercise_settings_lifecycle() {
   local retained_id
   open_settings
   retained_id="$settings_window_id"
-  exercise_disabled_setting_is_read_only
+  exercise_autostart_toggle_is_user_level
   assert_settings_navigation_pages
 
   # Escape closes only Settings; reopening must restore the same native window.

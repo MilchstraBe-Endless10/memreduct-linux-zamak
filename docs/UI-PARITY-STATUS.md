@@ -6,7 +6,41 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
-## Implemented in this change: Shift+Tab reverse navigation
+## Implemented in this change: user-level XDG autostart
+
+- `native/autostart_store.c` / `native/autostart_store.h` implement the
+  explicit user-level autostart bridge for settings resource 117
+  (`IDC_LOADONSTARTUP_CHK`). It only creates or removes
+  `$XDG_CONFIG_HOME/autostart/memreduct-zamak.desktop` (falling back to
+  `$HOME/.config/autostart/memreduct-zamak.desktop` when `XDG_CONFIG_HOME` is
+  unset or relative). It never writes a preference file, a system-wide path,
+  a root-owned location, or a shell/service unit.
+- The bridge opens the config root with `O_NOFOLLOW` and the `autostart`
+  directory/entry with `openat2` (`RESOLVE_NO_SYMLINKS` plus `O_NOFOLLOW`,
+  falling back to `openat` only on `ENOSYS`), refuses
+  symlink/non-current-user/group- or world-writable root, directory or entry
+  objects, and writes atomically via a temporary file, `fsync`, `rename`, and
+  directory `fsync`. The generated entry uses the resolved `/proc/self/exe`
+  path with Desktop Entry quoting and `%` escaping.
+- `src/settings_resources.zm` enables resource 117 while leaving 118
+  (`Start minimized`), 119 (`Skip UAC`) and 121 (`Periodically check for
+  updates`) disabled. `src/settings_ui.zm` exposes the autostart checkbox
+  state and returns action 21 from mouse click or Space on focused resource
+  117; `src/main.zm` seeds the checkbox from the actual entry on startup,
+  applies the requested toggle through the native bridge, re-reads the actual
+  state, updates the status bar, and emits test markers without touching the
+  persisted preferences file.
+- `scripts/ci/p3a-preferences-xvfb.sh` now asserts that clicking resource 117
+  in an isolated XDG environment creates the owned, non-symlink user entry
+  with `[Desktop Entry]`, quoted `Exec`, and
+  `X-GNOME-Autostart-enabled=true`, leaves the preferences file hash
+  unchanged, and that clicking again removes the entry.
+- `tests/test_autostart_store.py` covers the native bridge (default off,
+  enable/disable/idempotence, invalid arguments, symlink root/entry/directory,
+  group-writable root/directory/entry, missing root, XDG/HOME fallback and
+  relative XDG) plus the manifest, resource and UI wiring contract.
+
+## Implemented previously: Shift+Tab reverse navigation
 
 - `native/gui_window.c` keeps the existing libui/GTK scancode bridge unchanged
   (both `Tab` and `ISO_Left_Tab` still arrive as `Tab`), but records whether the
@@ -31,9 +65,10 @@ baseline. It complements, and does not rewrite, the historical
 
 | Item | Current status | Notes |
 |---|---|---|
-| Shift+Tab reverse navigation | Implemented in this change | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
+| Shift+Tab reverse navigation | Implemented | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
+| Autostart (Load on system startup) | Implemented in this change | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
+| Start minimized | NOT IMPLEMENTED | Resource 118 remains Linux-disabled; startup still always shows the main window |
 | Global hotkey (Windows default Ctrl+F1) | NOT IMPLEMENTED | Settings controls 131/132 remain Linux-disabled; no global-hotkey backend |
-| Autostart / start minimized | NOT IMPLEMENTED | Linux does not write `~/.config/autostart`; p3a currently asserts no autostart write |
 | Minimize to tray / tray close behavior | NOT IMPLEMENTED | Tray backend exists; minimize-to-tray routing is not wired |
 | Tray icon/menu real-host verification | PARTIAL | Hermetic bridge tests and Xvfb markers exist; real StatusNotifier host interaction and sparkline drawing are not verified |
 | Update check | NOT IMPLEMENTED | No update-check backend or UI |
