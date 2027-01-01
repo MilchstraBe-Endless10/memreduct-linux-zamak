@@ -1264,7 +1264,7 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
         return action_close()
     if name == "Tab" or name == "\t":
         next_focus(s, 1)
-    elif name == "Shift+Tab":
+    elif name == "Shift+Tab" or name == "ISO_Left_Tab":
         next_focus(s, -1)
     elif (name == "Up" or name == "Down" or name == "Space" or name == "space" or name == " " or name == "F4" or name == "Alt+Down") and s.focus == 105 and s.page == 0:
         s.language_open = true

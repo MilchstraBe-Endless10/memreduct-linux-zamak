@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# P2E — keyboard focus bridge regression (Return/Tab/Space reach the canvas).
+# P2E — keyboard focus bridge regression (Return/Tab/Shift+Tab/Space reach the canvas).
 #
 # Reproduces, on the CI binary under a private Xvfb + Openbox server, the real
 # desktop failure mode reported by the P2d Hyprland acceptance round: after
@@ -182,9 +182,24 @@ sleep 0.5
 # The production main window emits raw key names on CI_KEY (Tab arrives as
 # "\t", Return as "\r"), so the handled-key evidence is the state markers:
 # CI_FOCUS for Tab and CI_KEY_ACTION Enter for Return.
+# Reverse Tab must also work from the real X11 key bridge: ISO_Left_Tab and
+# Shift+Tab both arrive as Tab after libui's scancode rewrite, so the native
+# pending flag is the only reliable way to distinguish them.
 # ---------------------------------------------------------------------------
 xdotool key --clearmodifiers Tab
 wait_marker 'CI_FOCUS value=0.0'
+focus_zero_before="$(marker_count 'CI_FOCUS value=0.0')"
+focus_four_before="$(marker_count 'CI_FOCUS value=4.0')"
+xdotool key --clearmodifiers ISO_Left_Tab
+wait_new_marker 'CI_FOCUS value=4.0' "$focus_four_before"
+xdotool key --clearmodifiers Tab
+wait_new_marker 'CI_FOCUS value=0.0' "$focus_zero_before"
+focus_four_before="$(marker_count 'CI_FOCUS value=4.0')"
+xdotool key --clearmodifiers shift+Tab
+wait_new_marker 'CI_FOCUS value=4.0' "$focus_four_before"
+focus_zero_before="$(marker_count 'CI_FOCUS value=0.0')"
+xdotool key --clearmodifiers Tab
+wait_new_marker 'CI_FOCUS value=0.0' "$focus_zero_before"
 
 # Return must activate the APPLICATION focus (root menu 0 = File), not any GTK
 # default widget, and must never reach the clean action.
@@ -261,6 +276,12 @@ sleep 0.5
 
 xdotool key --clearmodifiers Tab
 wait_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105'
+settings_tab_before="$(marker_count 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105')"
+settings_shift_before="$(marker_count 'CI_SETTINGS_KEY name=Shift+Tab page_idd=101 focus=100')"
+xdotool key --clearmodifiers ISO_Left_Tab
+wait_new_marker 'CI_SETTINGS_KEY name=Shift+Tab page_idd=101 focus=100' "$settings_shift_before"
+xdotool key --clearmodifiers Tab
+wait_new_marker 'CI_SETTINGS_KEY name=Tab page_idd=101 focus=105' "$settings_tab_before"
 
 # Space with the language selector focused opens the language popup through
 # the settings key model; before the fix it closed the window instead.
@@ -308,8 +329,9 @@ printf 'client_exit_status=%s\n' "$app_status" | tee "$artifact_dir/p2e-client-e
 [[ "$app_status" == 0 ]] || exit "$app_status"
 
 {
-  printf 'PASS: keyboard-only Tab/Return/Space reached the application focus model on the '
-  printf 'main window (Return opened root menu 1, Right cycled to menu 2, no clean activation) '
-  printf 'and on the settings window (language popup opened, window stayed open), verifying '
-  printf 'the fix for the real desktop Return/Tab/Space injection failure.\n'
+  printf 'PASS: keyboard-only Tab/Shift+Tab/Return/Space reached the application focus model on the '
+  printf 'main window (reverse Tab reached focus 4, Return opened root menu 1, Right cycled to menu 2, '
+  printf 'no clean activation) and on the settings window (reverse Tab reached focus 100, language popup '
+  printf 'opened, window stayed open), verifying the fix for the real desktop Return/Tab/Shift+Tab/Space '
+  printf 'injection failure.\n'
 } | tee "$artifact_dir/p2e-result.txt"

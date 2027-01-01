@@ -564,6 +564,10 @@ extern fn mr_gui_lock_window_sizes(main_width: i64, main_height: i64, settings_w
 # forward Return/Tab/Space to the canvas while another widget (header bar
 # buttons) holds the focus, so the app's own focus model always sees them.
 extern fn mr_gui_install_key_bridge() -> i64
+# The GTK key snooper rewrites ISO_Left_Tab to the same Tab scancode libui
+# reports as "Tab"; this query tells the synchronous key handler whether the
+# event currently being delivered was that reverse Tab.
+extern fn mr_gui_take_shift_tab() -> i64
 extern fn mr_gui_set_main_background(dark: i64) -> i64
 extern fn mr_gui_set_always_on_top(on: i64) -> i64
 # R10-C tray bridge (native/tray_bridge.c): every function answers -1 when the
@@ -1004,6 +1008,7 @@ fn label(zh: bool, en: string, cn: string) -> string:
 
 fn normalized_key_name(name: string) -> string:
     if name == "\t": return "Tab"
+    if name == "ISO_Left_Tab": return "Shift+Tab"
     if name == "\r" or name == "\n": return "Enter"
     if name == "\x1b": return "Escape"
     if name == "Page_Up" or name == "Prior": return "PageUp"
@@ -1014,6 +1019,21 @@ fn next_focus_index(focus: f64) -> f64:
     let next = focus + 1.0
     if next > 4.0: return 0.0
     next
+
+fn prev_focus_index(focus: f64) -> f64:
+    let prev = focus - 1.0
+    if prev < 0.0: return 4.0
+    if prev > 4.0: return 4.0
+    prev
+
+fn is_shift_tab(name: &string) -> bool:
+    return name == "Shift+Tab" or name == "ISO_Left_Tab"
+
+fn reverse_tab_event(name: &string) -> bool:
+    if is_shift_tab(name): return true
+    if name == "Tab" or name == "\t":
+        return mr_gui_take_shift_tab() != 0
+    false
 
 fn menu_item_has_keyboard_focus(focus: f64, index: i64) -> bool:
     focus == f64(index)
@@ -6422,13 +6442,15 @@ fn move_menu_focus(s: &mut MainWindow, direction: i64):
         s.menu_focus -= 1.0
         if s.menu_focus < first: s.menu_focus = last
 
-fn move_xproc_focus(s: &mut MainWindow):
-    if s.xproc_view == 1:
-        s.xproc_focus += 1
-        if s.xproc_focus > 3: s.xproc_focus = 0
-    elif s.xproc_view == 2:
-        s.xproc_focus += 1
-        if s.xproc_focus > 7: s.xproc_focus = 0
+fn step_xproc_focus(view: i64, focus: i64, direction: i64) -> i64:
+    let last = if view == 1: 3 else: 7
+    let next = focus + direction
+    if next > last: return 0
+    if next < 0: return last
+    next
+
+fn move_xproc_focus(s: &mut MainWindow, direction: i64):
+    s.xproc_focus = step_xproc_focus(s.xproc_view, s.xproc_focus, direction)
 
 fn move_xproc_selection(s: &mut MainWindow, direction: i64):
     let count = xproc_count(s)
@@ -6468,6 +6490,7 @@ fn mouse(s: &mut MainWindow, event: &ui.Mouse):
 fn key(s: &mut MainWindow, event: &ui.Key):
     if event.released(): return
     let name = event.name()
+    let shift_tab = reverse_tab_event(&name)
     if s.test_mode: mr_runtime_emit(f"CI_KEY name={name}")
     if s.smart_view == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b":
@@ -6492,13 +6515,13 @@ fn key(s: &mut MainWindow, event: &ui.Key):
                 s.xproc_view = 0
                 s.status = label(s.zh, "Target selection cancelled", "已取消目标选择")
                 if s.test_mode: mr_runtime_emit("CI_XPROC_PICKER open=false cancelled=true request_started=false")
-            elif name == "Tab" or name == "\t":
-                move_xproc_focus(s)
+            elif name == "Tab" or name == "\t" or shift_tab:
+                move_xproc_focus(s, if shift_tab: -1 else: 1)
             elif name == "Down" or name == "Up":
                 if s.xproc_focus == 0:
                     move_xproc_selection(s, if name == "Down": 1 else: -1)
                 else:
-                    move_xproc_focus(s)
+                    move_xproc_focus(s, if name == "Down": 1 else: -1)
             elif name == "Page_Down" or name == "Next":
                 move_xproc_selection(s, 4)
             elif name == "Page_Up" or name == "Prior":
@@ -6515,8 +6538,8 @@ fn key(s: &mut MainWindow, event: &ui.Key):
         elif s.xproc_view == 2:
             if name == "Escape" or name == "Esc" or name == "\x1b":
                 xproc_confirm_cancel(s)
-            elif name == "Tab" or name == "\t":
-                move_xproc_focus(s)
+            elif name == "Tab" or name == "\t" or shift_tab:
+                move_xproc_focus(s, if shift_tab: -1 else: 1)
             elif (name == "Left" or name == "Right") and s.xproc_focus < 3:
                 let direction = if name == "Right": 1 else: -1
                 let next = max(0, min(2, s.xproc_budget_choice + direction))
@@ -6538,7 +6561,7 @@ fn key(s: &mut MainWindow, event: &ui.Key):
         elif s.xproc_view == 3:
             if name == "Escape" or name == "Esc" or name == "\x1b":
                 xproc_request_cancel(s)
-            elif name == "Tab":
+            elif name == "Tab" or shift_tab:
                 s.xproc_focus = 1
             elif name == "space" or name == " " or name == "Enter" or name == "Return" or name == "\r" or name == "\n":
                 xproc_request_cancel(s)
@@ -6549,7 +6572,7 @@ fn key(s: &mut MainWindow, event: &ui.Key):
     if s.clean_state == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b":
             activate(s, 711.0)
-        elif name == "Tab" or name == "\t":
+        elif name == "Tab" or name == "\t" or shift_tab:
             s.clean_confirm_focus = 1 - s.clean_confirm_focus
             if s.test_mode:
                 let choice = if s.clean_confirm_focus == 0: "confirm" else: "cancel"
@@ -6563,8 +6586,8 @@ fn key(s: &mut MainWindow, event: &ui.Key):
         s.menu = 0
         s.pressed = 0.0
         if s.test_mode: mr_runtime_emit(f"CI_MENU closed reason=Escape focus={s.focus}")
-    elif name == "Tab" or name == "\t":
-        s.focus = next_focus_index(s.focus)
+    elif name == "Tab" or name == "\t" or shift_tab:
+        s.focus = if shift_tab: prev_focus_index(s.focus) else: next_focus_index(s.focus)
         if s.test_mode: mr_runtime_emit(f"CI_FOCUS value={s.focus}")
     elif name == "F1":
         s.status = label(s.zh, "About page is not implemented yet", "关于页面尚未实现")
@@ -6676,7 +6699,8 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
 
 fn settings_key(s: &mut MainWindow, event: &ui.Key):
     if event.released(): return
-    let name = normalized_key_name(event.name())
+    let mut name = normalized_key_name(event.name())
+    if name == "Tab" and mr_gui_take_shift_tab() != 0: name = "Shift+Tab"
     if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_KEY_EVENT name={name}")
     let action = settings_ui.key(&mut s.settings, name, s.zh)
     if action == 1:
@@ -6713,10 +6737,23 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
 
 fn test_normalized_settings_key_names():
     assert(normalized_key_name("\t") == "Tab")
+    assert(normalized_key_name("ISO_Left_Tab") == "Shift+Tab")
     assert(normalized_key_name("\r") == "Enter")
     assert(normalized_key_name("\x1b") == "Escape")
     assert(normalized_key_name("Page_Up") == "PageUp")
     assert(normalized_key_name("Page_Down") == "PageDown")
+
+fn test_reverse_tab_and_xproc_focus_cycle():
+    assert(prev_focus_index(0.0) == 4.0)
+    assert(prev_focus_index(4.0) == 3.0)
+    assert(prev_focus_index(-1.0) == 4.0)
+    assert(is_shift_tab("Shift+Tab"))
+    assert(is_shift_tab("ISO_Left_Tab"))
+    assert(not is_shift_tab("Tab"))
+    assert(step_xproc_focus(1, 0, -1) == 3)
+    assert(step_xproc_focus(1, 3, 1) == 0)
+    assert(step_xproc_focus(2, 0, -1) == 7)
+    assert(step_xproc_focus(2, 7, 1) == 0)
 
 fn test_initial_menu_focus_is_hidden_and_tab_starts_at_file():
     assert(not menu_item_has_keyboard_focus(-1.0, 0))
