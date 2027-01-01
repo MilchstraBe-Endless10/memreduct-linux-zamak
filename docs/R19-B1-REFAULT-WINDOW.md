@@ -34,3 +34,5 @@ R19-B 在候选评分中把 cgroup v2 `workingset_refault_file` 的**生命周�
 10. 既有 R19-A 归因/ABI、R19 执行会计、取消、PSI/Swap I/O 门与 GUI 遥测回归。
 
 验证命令与最终结果记录在 PR 及 `memory/SHORT_TERM.md`；R19-C 效果验证按 Issue #69 的当前真实主机受控模式推进。
+
+后续 R19-D（`docs/R19-D-HOT-PAGE-PROTECTION.md`）在保留本文件相对比例规则的同时追加绝对近期 refault 下限（默认 `max_refault_pages_per_s=64`，严格大于 64 pages/s 判 `refault_high`），并在每个 file batch 后等待至少 250ms 再读取 post-action scope 统计；候选评分与后批反馈共用 `mr_rs_recent_refault_high()`，安全门未放宽。

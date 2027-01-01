@@ -1723,6 +1723,11 @@ static int pc_execute_action(const struct mr_pc_action *a)
     }
     (void)close(fd);
     if (!action_ok) return 0;
+    if (a->kind == MR_PC_ACTION_FILE) {
+        int64_t elapsed_ms = pc_now_ms() - action_start_ms;
+        if (elapsed_ms < PC_REFAULT_WINDOW_MS)
+            pc_sleep_ms(PC_REFAULT_WINDOW_MS - elapsed_ms);
+    }
     (void)pc_read_scope_stats(root, a->scope_name, &after);
     int after_same_scope = after.readable &&
                            pc_stats_identity_same(&before, &after);
@@ -1762,6 +1767,20 @@ static int pc_execute_action(const struct mr_pc_action *a)
             if (scope_refault_delta_pages > limit_pages) {
                 pc_set_stop("refault");
                 pc.phase_done = 1;
+            } else if (!pc.phase_done && after_same_scope &&
+                       after.readable && after.file > 0) {
+                int64_t window_ms =
+                    (before.sampled_ms > 0 &&
+                     after.sampled_ms > before.sampled_ms)
+                        ? after.sampled_ms - before.sampled_ms : 0;
+                struct mr_rs_config rcfg;
+                mr_rs_config_default(&rcfg);
+                if (mr_rs_recent_refault_high(
+                        &rcfg, scope_refault_delta_pages, page_size_now,
+                        window_ms, after.file)) {
+                    pc_set_stop("refault_high");
+                    pc.phase_done = 1;
+                }
             }
         }
     } else if (a->kind == MR_PC_ACTION_ANON) {
