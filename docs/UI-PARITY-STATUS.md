@@ -1,12 +1,40 @@
 # UI Parity Status — Issue #3
 
-Date: 2027-01-01
+Date: 2027-01-02
 
 This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
-## Implemented in this change: Start minimized
+## Implemented in this change: Minimize/close to tray
+
+- `native/gui_window.c` adds `mr_gui_set_tray_routing(enabled)`, which
+  connects the main window's `window-state-event` handler when the tray bridge
+  started. Iconifying the main window records a minimize request through
+  `mr_gui_take_main_minimize_request()`; `mr_gui_hide_main_window()` hides
+  the toplevel. `mr_gui_show_main_window()` restores a hidden or iconified
+  window with `gtk_widget_show()` plus `gtk_window_present()`. The
+  production wrapper still contains no window-state control symbols
+  (`gtk_window_iconify`, `gtk_window_deiconify`, `gtk_window_maximize`,
+  `gtk_window_unmaximize`).
+- `src/main.zm` enables tray routing only when the tray bridge started and
+  the native state handler connected. A window close request and a minimize
+  request both call `hide_main_to_tray()`, which probes
+  `mr_tray_host_available()` again at action time. With a confirmed
+  StatusNotifier host it closes the settings window if open and hides the main
+  window to the tray; without a host the existing close path exits normally and
+  minimize stays in the taskbar. Cleanup/helper busy guards still run before
+  close routing, and tray Quit or File > Exit still exits unconditionally.
+- `tests/test_tray_routing.py` pins the native state handler, the live host
+  probe and fallback contract, the busy/quit distinctions, and the status docs.
+  A local Xvfb/Openbox run with the real X11 backend verified that
+  `gtk_window_iconify()` reaches the handler, hides the window
+  (`visible=0 mapped=0`) and restores it (`visible=1 mapped=1`); a private
+  session-bus fake StatusNotifier watcher smoke verified the app-level close
+  and minimize hide markers with `tray_host=true`. Real desktop tray-host
+  verification remains PARTIAL.
+
+## Implemented previously: Start minimized
 
 - `native/preferences_store.{c,h}` add the sparse schema 2 boolean
   `start_minimized` (default 0, so the canonical default file stays 36 bytes;
@@ -104,9 +132,9 @@ baseline. It complements, and does not rewrite, the historical
 |---|---|---|
 | Shift+Tab reverse navigation | Implemented | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
 | Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
-| Start minimized | Implemented in this change | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
+| Start minimized | Implemented | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
 | Global hotkey (Windows default Ctrl+F1) | NOT IMPLEMENTED | Settings controls 131/132 remain Linux-disabled; no global-hotkey backend |
-| Minimize to tray / tray close behavior | NOT IMPLEMENTED | Tray backend exists; minimize-to-tray routing is not wired |
+| Minimize to tray / tray close behavior | Implemented in this change | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
 | Tray icon/menu real-host verification | PARTIAL | Hermetic bridge tests and Xvfb markers exist; real StatusNotifier host interaction and sparkline drawing are not verified |
 | Update check | NOT IMPLEMENTED | No update-check backend or UI |
 | Full-page pixel parity vs 3.5.2 | NOT PASS | Historical R10 pixel comparison remains NOT PASS; no new pixel-parity claim here |
