@@ -66,7 +66,7 @@ P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd4
 | IDC_REGIONS=124，第0–7行 | Memory 区域勾选列表 | 八个区域名称见第1节；3.5.2 main.h 写死英文，中文列均无上游译文 | SettingsProc RM_INITIALIZE 初始化列表；WM_NOTIFY 修改 ReductMask2 | 八项均保留原版顺序并禁用；点击只说明 Linux 能力限制，不修改配置或触发清理 | UNSUPPORTED | S-MEM-01 |
 | IDC_AUTOREDUCTENABLE_CHK=125；IDC_AUTOREDUCTVALUE_CTRL=126；IDC_AUTOREDUCTVALUE=127；IDS_AUTOREDUCTENABLE_CHK=51 | Memory 阈值复选框/数值框/微调器 | Clean when above: (%) / 占用达阈值时清理（%）；范围1–99，默认90，开关默认关 | _app_timercallback 达阈值时自动清理；3.5.2 无冷却，后续源码才加30秒冷却 | P1 用户态策略原型存在但 P2 安全验收前不得提供自动特权调用 | NOT_IMPLEMENTED | S-MEM-02 |
 | IDC_AUTOREDUCTINTERVALENABLE_CHK=128；IDC_AUTOREDUCTINTERVALVALUE_CTRL=129；IDC_AUTOREDUCTINTERVALVALUE=130；IDS_AUTOREDUCTINTERVALENABLE_CHK=52 | Memory 定时复选框/数值框/微调器 | Clean every: (min.) / 每隔指定时间清理（分钟）；范围1–1440，默认30，开关默认关 | _app_timercallback 检查 StatisticLastReduct | Linux 自动请求/冷却尚未独立审查；不启用 | NOT_IMPLEMENTED | S-MEM-03 |
-| IDC_HOTKEY_CLEAN_CHK=131；IDC_HOTKEY_CLEAN=132；IDS_HOTKEY_CLEAN_CHK=53 | Memory 全局热键复选框/热键控件 | Clean memory: / 清理内存：；默认 Ctrl+F1，开关默认关 | _app_hotkeyinit / WM_HOTKEY，仅在 Windows elevation 状态注册 | Wayland portal/compositor 专属绑定；不得声称全局注册 | NOT_IMPLEMENTED | K-03; isolated Windows v3.5.2 native capture, `HKM_GETHOTKEY` → `Ctrl+F1` (run 40319586672) |
+| IDC_HOTKEY_CLEAN_CHK=131；IDC_HOTKEY_CLEAN=132；IDS_HOTKEY_CLEAN_CHK=53 | Memory 全局热键复选框/热键控件 | Clean memory: / 清理内存：；默认 Ctrl+F1，开关默认关 | _app_hotkeyinit / WM_HOTKEY，仅在 Windows elevation 状态注册 | XDG Desktop Portal `GlobalShortcuts`：仅 portal 可用时启用 131/132，portal 对话框拥有实际绑定，确认后才显示活动状态；激活复用清理菜单路径；无 portal 时禁用并说明 | EQUIVALENT（portal 可用时） | K-03; isolated Windows v3.5.2 native capture, `HKM_GETHOTKEY` → `Ctrl+F1` (run 40319586672) |
 | IDC_TRAYUSETRANSPARENCY_CHK=133；IDS_TRAYUSETRANSPARENCY_CHK=54 | Appearance 复选框 | Use transparent background / 使用透明背景（不显示颜色提示） | SettingsProc 写 TrayUseTransparency | 仅影响托盘图标；Linux SNI 图标绘制待实现 | NOT_IMPLEMENTED | S-APP-01 |
 | IDC_TRAYSHOWBORDER_CHK=134；IDS_TRAYSHOWBORDER_CHK=55 | Appearance 复选框 | Show border / 显示边框 | 更新托盘绘制状态 | 同上 | NOT_IMPLEMENTED | S-APP-01 |
 | IDC_TRAYROUNDCORNERS_CHK=135；IDS_TRAYROUNDCORNERS_CHK=56 | Appearance 复选框 | Round corners / 圆角模式 | 更新托盘绘制状态 | 同上 | NOT_IMPLEMENTED | S-APP-01 |
@@ -124,7 +124,7 @@ P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd4
 | Standby/priority 0 | Linux LRU 无同一优先级列表 | 视候选操作而定 | UNSUPPORTED |
 | Registry cache / Combine lists | 无对应对象 | 无 | UNSUPPORTED |
 | Automatic cleanup | 条件策略 + 单次明确授权模型待评审 | 可能需要 Polkit | NOT_IMPLEMENTED |
-| Tray/global hotkey | SNI/AppIndicator 与桌面 portal/compositor | 无 | NOT_IMPLEMENTED；实机能力待验证 |
+| Tray/global hotkey | SNI/AppIndicator 与桌面 portal/compositor | 无 | Global hotkey: `GlobalShortcuts` portal 已实现（真实桌面确认待验证）；托盘宿主/sparkline 实机验证仍 PARTIAL |
 
 ## 5. 状态与验证覆盖说明
 

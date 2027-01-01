@@ -1,5 +1,13 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — 全局热键（Issue #3）
+
+- 新增 `native/hotkey_bridge.{c,h}`：通过 XDG Desktop Portal `org.freedesktop.portal.GlobalShortcuts` 请求全局清理热键（首选触发键 `CTRL+F1`）。`mr_hotkey_probe()` 在缺少会话总线或 portal 接口时返回 0；启用时异步 `CreateSession` + `BindShortcuts`，按文档预测并预先订阅 Request 响应路径，收到 `Activated` 后排队事件，由 GTK/GLib 主循环回调与 1 秒 tick 消费。portal 拥有实际按键绑定，应用只显示 portal 返回的触发描述，不伪造全局注册。
+- 偏好 schema 2 新增稀疏布尔 `hotkey_clean_enable`（默认 0，规范 36 字节文件不变；非法参数拒绝，非法序列化值判损坏，重置清除）。设置项 131/132 在 Linux 启用，但 131 仅在 portal 探测可用时可用；132 显示 portal 确认的触发键；点击/Space 131 返回 action 23，取消/未绑定/portal 错误时回退并提示真实原因。
+- `src/main.zm` 启动时按已存偏好请求绑定；仅 portal 确认成功后写入 `hotkey_clean_enable=1`；取消/未绑定/错误会清除该偏好并恢复复选框；热键激活复用 `clean_menu_row_1()`（与托盘“立即清理”同一路径）；关闭热键或重置设置会释放 portal 会话。
+- 新增 `tests/test_global_hotkey.py`（稀疏偏好往返/校验、私有总线 fake portal 的成功/取消/未绑定/错误与 Activated 事件、设置与主程序接线）及 `settings_ui.zm` Zamak 单测。真实桌面 portal 绑定需要用户在 portal 对话框确认，自动通道未执行；本机会话只读探测 `mr_hotkey_probe()` 返回 1（GlobalShortcuts 接口存在）。
+- 仍未完成：真实桌面 portal 绑定确认与真实托盘宿主/sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
+
 ## 2027-01-02 UI parity — 最小化/关闭到托盘（Issue #3）
 
 - 新增原生托盘路由：`mr_gui_set_tray_routing` 在主窗口连接 `window-state-event`，记录最小化请求；`mr_gui_hide_main_window` 隐藏主窗口，`mr_gui_show_main_window` 通过 show + present 恢复隐藏或最小化窗口。生产 wrapper 仍不含窗口状态控制符号。

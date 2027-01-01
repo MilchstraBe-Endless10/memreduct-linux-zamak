@@ -258,7 +258,7 @@ class AutostartUiWiringTest(unittest.TestCase):
         self.assertIn("Autostart (Load on system startup)", doc)
         self.assertIn("Start minimized", doc)
         self.assertIn("| Start minimized | Implemented |", doc)
-        self.assertIn("| Minimize to tray / tray close behavior | Implemented in this change |", doc)
+        self.assertIn("| Minimize to tray / tray close behavior | Implemented |", doc)
         self.assertIn("Shift+Tab reverse navigation", doc)
 
 

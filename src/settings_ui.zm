@@ -26,6 +26,7 @@ pub fn action_toggle_auto_psi_guard_centi() -> i64: 19
 pub fn action_toggle_auto_mechanism_mask() -> i64: 20
 pub fn action_toggle_autostart() -> i64: 21
 pub fn action_toggle_start_minimized() -> i64: 22
+pub fn action_toggle_hotkey() -> i64: 23
 
 struct TestPreview:
     resource_id: i64
@@ -65,6 +66,12 @@ pub struct State:
     auto_interval_min: i64
     auto_psi_guard_centi: i64
     auto_mechanism_mask: i64
+    # Global clean hotkey (resource 131/132). Availability comes from the
+    # desktop portal probe; enabled reflects a confirmed binding; trigger is
+    # the description returned by the portal or the upstream default.
+    hotkey_available: bool
+    hotkey_enabled: bool
+    hotkey_trigger: string
     # Last known LoadStatus of the preferences store, mirrored from main so the
     # Reset modal can show the right note (corrupt file, future schema) and the
     # confirm button can route to the recovery transaction instead of the
@@ -75,7 +82,7 @@ pub struct State:
     composition: composition.Data
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, autostart: false, start_minimized: false, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, load_status: 1, composition: composition.empty())
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, autostart: false, start_minimized: false, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, hotkey_available: false, hotkey_enabled: false, hotkey_trigger: "Ctrl+F1", load_status: 1, composition: composition.empty())
 
 pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, autostart: bool, start_minimized: bool, auto_hysteresis: i64, auto_interval_enable: i64, auto_interval_min: i64, auto_psi_guard_centi: i64, auto_mechanism_mask: i64):
     s.always_on_top = always_on_top
@@ -137,6 +144,11 @@ pub fn next_auto_mechanism_mask(current: i64) -> i64:
 pub fn set_load_status(s: &mut State, status: i64):
     s.load_status = status
 
+pub fn set_hotkey(s: &mut State, available: bool, enabled: bool, trigger: string):
+    s.hotkey_available = available
+    s.hotkey_enabled = enabled
+    if trigger != "": s.hotkey_trigger = trigger
+
 fn checkbox_preview_spec(id: i64) -> settings_resources.ControlSpec:
     if id == 116: return settings_resources.lookup(0, id)
     if id == 136: return settings_resources.lookup(2, id)
@@ -153,6 +165,7 @@ pub fn enable_widget_preview_checkbox(s: &mut State, id: i64):
     println(f"CI_WIDGET_PREVIEW enabled=true resource={id} page_idd={page_dialog_id(resource.page)} checked={s.test_preview.checked} persistence=none side_effects=none")
 
 fn checkbox_enabled(s: &State, id: i64, resource_enabled: bool) -> bool:
+    if id == 131: return s.hotkey_available and resource_enabled
     resource_enabled or (s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id)
 
 fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
@@ -160,6 +173,7 @@ fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
     if id == 116: return s.always_on_top
     if id == 117: return s.autostart
     if id == 118: return s.start_minimized
+    if id == 131: return s.hotkey_enabled
     if id == 120: return s.confirm_clear
     if id == 160: return s.auto_hysteresis != auto_hysteresis_default()
     if id == 161: return s.auto_interval_enable != auto_interval_enable_default()
@@ -511,6 +525,24 @@ fn field(s: &State, p: &ui.Painter, w: f64, h: f64, id: i64, x: f64, y: f64, wid
     canvas_text(s, p, id, "value", r.x + 5.0, r.y + max(0.0, (r.h - 10.0) / 2.0), value, disabled, 8.0, false)
     if s.focus == id: outline(p, &r, focus)
 
+fn hotkey_field(s: &State, p: &ui.Painter, w: f64, h: f64, id: i64, x: f64, y: f64, width: f64, height: f64, value: string, enabled: bool, fg: &ui.Color, disabled: &ui.Color, border: &ui.Color, focus: &ui.Color):
+    let r = child(s, w, h, x, y, width, height)
+    emit_geometry(s, id, "control", &r)
+    let mut bg = ui.rgb(0xf2f2f2)
+    let mut edge = ui.rgb(0x8c8c8c)
+    if s.dark: bg = ui.rgb(0x404040)
+    if s.dark: edge = ui.rgb(0x808080)
+    if enabled:
+        bg = ui.rgb(0xffffff)
+        edge = ui.rgb(0x333333)
+        if s.dark: bg = ui.rgb(0x171717)
+        if s.dark: edge = ui.rgb(0xb0b0b0)
+    p.fill_rect(&r, &bg)
+    outline(p, &r, &edge)
+    if enabled: canvas_text(s, p, id, "value", r.x + 5.0, r.y + max(0.0, (r.h - 10.0) / 2.0), value, fg, 8.0, false)
+    else: canvas_text(s, p, id, "value", r.x + 5.0, r.y + max(0.0, (r.h - 10.0) / 2.0), value, disabled, 8.0, false)
+    if s.focus == id: outline(p, &r, focus)
+
 fn spinner(s: &State, p: &ui.Painter, w: f64, h: f64, id: i64, x: f64, y: f64, width: f64, height: f64, border: &ui.Color, focus: &ui.Color):
     let r = child(s, w, h, x, y, width, height)
     emit_geometry(s, id, "control", &r)
@@ -622,7 +654,7 @@ fn draw_memory(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disable
     spinner(s, p, w, h, 130, 240.0, 116.0, 12.0, 12.0, border, focus)
     frame(s, p, w, h, 111, text(zh, "Hotkeys (global):", "快捷键（通用）:"), fg)
     checkbox(s, p, w, h, 131, text(zh, "Clean memory:", "清理内存："), fg, disabled, border, focus)
-    field(s, p, w, h, 132, 158.0, 148.0, 94.0, 12.0, "Ctrl+F1", disabled, border, focus)
+    hotkey_field(s, p, w, h, 132, 158.0, 148.0, 94.0, 12.0, s.hotkey_trigger, s.hotkey_available and s.hotkey_enabled, fg, disabled, border, focus)
 
 fn draw_appearance(s: &State, p: &ui.Painter, w: f64, h: f64, fg: &ui.Color, disabled: &ui.Color, border: &ui.Color, focus: &ui.Color, zh: bool):
     frame(s, p, w, h, 107, text(zh, "General configuration:", "选项:"), fg)
@@ -958,6 +990,7 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
 
 fn unavailable_status(target: i64, zh: bool) -> string:
     if target == 119: return text(zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
+    if target == 131 or target == 132: return text(zh, "Global hotkey is unavailable: the desktop portal does not provide GlobalShortcuts.", "全局热键不可用：桌面 portal 未提供 GlobalShortcuts。")
     if target == 121: return text(zh, "Not implemented: this product has no network component, so nothing checks for updates.", "未实现：本产品无联网组件，不会检查更新。")
     if target == 124 or target == 125 or target == 126 or target == 127 or target == 128 or target == 129 or target == 130 or target == 131 or target == 132 or target == 153:
         return text(zh, "Cleanup is disabled; upstream defaults are read-only and are not saved", "清理功能已禁用；上游默认值仅供只读参考且不会保存")
@@ -1141,6 +1174,30 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
             f"自动清理机制掩码已设为 {s.auto_mechanism_mask} 并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=164 auto_mechanism_mask={s.auto_mechanism_mask} persistence=immediate")
         return action_toggle_auto_mechanism_mask()
+    elif target == 131.0:
+        s.focus = 131
+        if not s.hotkey_available:
+            s.status = unavailable_status(131, zh)
+            if s.test_mode: println("CI_SETTINGS_DISABLED resource=131 action=none reason=global-hotkey-unavailable")
+            return action_none()
+        s.hotkey_enabled = not s.hotkey_enabled
+        s.status = text(zh,
+            if s.hotkey_enabled: "Global hotkey requested; confirm it in the desktop portal dialog" else: "Global hotkey disabled",
+            if s.hotkey_enabled: "已请求全局热键；请在桌面 portal 对话框中确认" else: "全局热键已关闭")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=131 hotkey_enabled={s.hotkey_enabled} persistence=portal")
+        return action_toggle_hotkey()
+    elif target == 132.0:
+        s.focus = 132
+        if not s.hotkey_available:
+            s.status = unavailable_status(132, zh)
+            if s.test_mode: println("CI_SETTINGS_DISABLED resource=132 action=none reason=global-hotkey-unavailable")
+        elif not s.hotkey_enabled:
+            s.status = text(zh, "Enable the global hotkey first; the desktop portal will show the binding dialog", "请先启用全局热键；桌面 portal 会显示绑定对话框")
+            if s.test_mode: println("CI_SETTINGS_HOTKEY_FIELD resource=132 state=disabled")
+        else:
+            s.status = text(zh, f"Global hotkey: {s.hotkey_trigger} (managed by the desktop portal)", f"全局热键：{s.hotkey_trigger}（由桌面 portal 管理）")
+            if s.test_mode: println(f"CI_SETTINGS_HOTKEY_FIELD resource=132 state=enabled trigger={s.hotkey_trigger}")
+        return action_none()
     elif target >= 116.0 and target <= 154.0:
         let id = i64(target)
         s.status = unavailable_status(id, zh)
@@ -1352,6 +1409,26 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
                 if s.start_minimized: "最小化启动已开启并保存" else: "最小化启动已关闭并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=118 start_minimized={s.start_minimized} source=Space")
             return action_toggle_start_minimized()
+        elif s.focus == 131 and s.page == 1:
+            if not s.hotkey_available:
+                s.status = unavailable_status(131, zh)
+                if s.test_mode: println("CI_SETTINGS_DISABLED resource=131 action=none reason=global-hotkey-unavailable source=Space")
+                return action_none()
+            s.hotkey_enabled = not s.hotkey_enabled
+            s.status = text(zh,
+                if s.hotkey_enabled: "Global hotkey requested; confirm it in the desktop portal dialog" else: "Global hotkey disabled",
+                if s.hotkey_enabled: "已请求全局热键；请在桌面 portal 对话框中确认" else: "全局热键已关闭")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=131 hotkey_enabled={s.hotkey_enabled} source=Space")
+            return action_toggle_hotkey()
+        elif s.focus == 132 and s.page == 1:
+            if not s.hotkey_available:
+                s.status = unavailable_status(132, zh)
+                if s.test_mode: println("CI_SETTINGS_DISABLED resource=132 action=none reason=global-hotkey-unavailable source=Space")
+            elif not s.hotkey_enabled:
+                s.status = text(zh, "Enable the global hotkey first; the desktop portal will show the binding dialog", "请先启用全局热键；桌面 portal 会显示绑定对话框")
+            else:
+                s.status = text(zh, f"Global hotkey: {s.hotkey_trigger} (managed by the desktop portal)", f"全局热键：{s.hotkey_trigger}（由桌面 portal 管理）")
+            if s.test_mode: println(f"CI_SETTINGS_HOTKEY_FIELD resource=132 source=Space state={s.hotkey_enabled}")
         elif s.focus == 120 and s.page == 0:
             s.confirm_clear = not s.confirm_clear
             s.status = text(zh,
@@ -1409,6 +1486,29 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
             if s.test_mode: println("CI_SETTINGS_LANGUAGE resource=123 popup_open=true source=Space")
     if s.test_mode: println(f"CI_SETTINGS_KEY name={name} page_idd={page_dialog_id(s.page)} focus={s.focus}")
     action_none()
+
+fn test_global_hotkey_is_portal_gated_and_returns_action_23():
+    let mut s = initial(true)
+    s.page = 1
+    assert not checkbox_enabled(&s, 131, true)
+    assert click(&mut s, 131.0, false) == action_none()
+    assert s.status == unavailable_status(131, false)
+    assert not checkbox_checked(&s, 131, false)
+    set_hotkey(&mut s, true, false, "Ctrl+F1")
+    assert checkbox_enabled(&s, 131, true)
+    assert not checkbox_checked(&s, 131, false)
+    assert click(&mut s, 131.0, false) == action_toggle_hotkey()
+    assert s.hotkey_enabled
+    assert checkbox_checked(&s, 131, false)
+    assert click(&mut s, 132.0, false) == action_none()
+    assert s.focus == 132
+    assert s.status.contains("Ctrl+F1")
+    assert key(&mut s, "Space", false) == action_none()
+    assert click(&mut s, 131.0, false) == action_toggle_hotkey()
+    assert not s.hotkey_enabled
+    s.focus = 131
+    assert key(&mut s, "Space", false) == action_toggle_hotkey()
+    assert s.hotkey_enabled
 
 fn test_settings_resource_mapping_is_complete():
     assert page_dialog_id(0) == 101
@@ -1692,6 +1792,7 @@ fn test_language_selection_returns_explicit_locale_without_premature_update():
 fn test_settings_action_codes_are_stable_and_reset_copy_is_scoped():
     assert action_none() == 0
     assert action_close() == 1
+    assert action_toggle_hotkey() == 23
     assert action_select_english() == 10
     assert action_select_simplified_chinese() == 11
     assert action_reset_preferences() == 12
