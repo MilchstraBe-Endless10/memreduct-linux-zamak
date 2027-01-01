@@ -102,6 +102,7 @@ SAFETY_METRICS = (
 DEFAULT_CFG = {
     "required_blocks": 10,
     "min_mem_available_benefit_bytes": 8 * MIB,
+    "min_scope_file_reduction_bytes": 8 * MIB,
     "max_psi_some_avg10": 10.0,
     "max_psi_full_avg10": 5.0,
     "max_psi_some_avg10_increase": 1.0,
@@ -1209,6 +1210,14 @@ def analyze(records, cfg=None, required_blocks=None, pilot=False):
             t1["mean"] is not None and
             t1["mean"] >= cfg["min_mem_available_benefit_bytes"] and
             t1["ci95_low"] is not None and t1["ci95_low"] > 0)
+        t1_scope_file = aggregate[arm]["t1"]["scope_file_delta"]
+        scope_reduction_supported = bool(
+            t1_scope_file["n"] >= cfg["required_blocks"] and
+            t1_scope_file["mean"] is not None and
+            t1_scope_file["mean"] <=
+            -cfg["min_scope_file_reduction_bytes"] and
+            t1_scope_file["ci95_high"] is not None and
+            t1_scope_file["ci95_high"] < 0)
         duration = []
         for label in labels:
             s = aggregate[arm][label]["mem_available_delta"]
@@ -1233,6 +1242,14 @@ def analyze(records, cfg=None, required_blocks=None, pilot=False):
             any_supported = True
         else:
             verdict = "INCONCLUSIVE"
+        if safety_violations:
+            mechanism_verdict = "FAIL"
+        elif not arm_complete:
+            mechanism_verdict = "INCONCLUSIVE"
+        elif scope_reduction_supported:
+            mechanism_verdict = "PASS"
+        else:
+            mechanism_verdict = "INCONCLUSIVE"
         arm_verdicts[arm] = {
             "verdict": verdict,
             "complete": arm_complete,
@@ -1244,7 +1261,18 @@ def analyze(records, cfg=None, required_blocks=None, pilot=False):
             "safety_violations": safety_violations,
             "missing_safety_observations": sorted(set(missing_safety)),
             "t1_mem_available_adjusted": t1,
+            "t1_scope_file_adjusted": t1_scope_file,
+            "scope_reduction_supported": scope_reduction_supported,
+            "mechanism_verdict": mechanism_verdict,
         }
+    mechanism_supported = bool(
+        complete and not safety_fail and
+        all(arm_verdicts[a]["scope_reduction_supported"] and
+            arm_verdicts[a]["complete"] and
+            not arm_verdicts[a]["safety_violations"]
+            for a in ("quick", "smart")))
+    mechanism_verdict = ("FAIL" if safety_fail else
+                         "PASS" if mechanism_supported else "INCONCLUSIVE")
     reasons = []
     if duplicates:
         reasons.append("duplicate_arm_records")
@@ -1281,6 +1309,11 @@ def analyze(records, cfg=None, required_blocks=None, pilot=False):
         next_step = "stop; investigate safety gate failure before any R20 work"
     elif verdict == "NOT_RUN":
         next_step = "run on the current real host with Owner approval"
+    elif mechanism_supported:
+        next_step = ("scope-local file reduction supported without safety "
+                     "violations; do not claim host net benefit; repeat/expand "
+                     "host-benefit measurement with sufficient signal before "
+                     "any net-benefit claim")
     else:
         next_step = ("do not claim net benefit; complete missing blocks/windows "
                      "or repeat on the current real host with sufficient signal")
@@ -1305,18 +1338,23 @@ def analyze(records, cfg=None, required_blocks=None, pilot=False):
         "anomalies": anomalies,
         "global_safety_stops": global_safety_stops,
         "safety_fail": safety_fail,
+        "mechanism_supported": mechanism_supported,
+        "mechanism_verdict": mechanism_verdict,
         "arm_verdicts": arm_verdicts,
         "action_summary": action_summaries,
         "analysis_config": cfg,
         "claims": {
             "net_benefit_claimed": (verdict == "PASS" and not pilot),
+            "scope_file_reduction_claimed": mechanism_supported,
             "sustained_benefit_claimed": False,
             "performance_improvement_claimed": False,
-            "note": "difference-in-differences descriptive result; PASS "
-                    "means control-adjusted benefit with no safety gate "
-                    "violation in this real-host experiment, not a universal "
-                    "sustained or performance claim; pilot runs never claim "
-                    "net benefit",
+            "note": "difference-in-differences descriptive result; host "
+                    "PASS means control-adjusted MemAvailable benefit with no "
+                    "safety gate violation in this real-host experiment, not "
+                    "a universal sustained or performance claim; mechanism "
+                    "PASS means control-adjusted scope file reduction without "
+                    "safety gate violations and is not a host net-benefit "
+                    "claim; pilot runs never claim net benefit",
         },
         "next_step": next_step,
     }

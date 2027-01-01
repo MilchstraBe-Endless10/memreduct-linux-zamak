@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- R19-C analysis adds a separate scope-local mechanism endpoint (`mechanism_verdict`, `mechanism_supported`, `claims.scope_file_reduction_claimed`) for control-adjusted T1 scope file reduction; host MemAvailable verdict and safety gates are unchanged.
+- Re-analysis of the 10-block mlock run (`~/.capy/work/r19c-mlock-full-out/records.json`, original manifest verified) keeps host verdict `INCONCLUSIVE` and `net_benefit_claimed=false`, while mechanism endpoint is `PASS`: Quick T1 adjusted scope file `-113.64 MiB` (95% CI -145.91 to -81.37 MiB), Smart `-120.16 MiB` (95% CI -161.28 to -79.04 MiB). 30/60/300 s host-window exploration is noisy (control drift -421.96/-434.35/-411.11 MiB; only Smart 60 s CI > 0); no sustained or net-benefit claim.
+
 ## v0.4.0-beta.2 — public beta (2027-01-01)
 - R19-C experiment harness: `--mlock-hot` locks the synthetic 16 MiB hot fixture and `--age 0` keeps the freshly written cold fixture resident at T0; scope-local refault, 512 MiB hard floor and workload latency/error gates are unchanged.
 - R19-C full 10-block real-host run (commit `fce76e59`, merged by PR #87; 9064 s) completed with verdict `INCONCLUSIVE`, `complete_blocks=10/10`, `safety_fail=false`, `net_benefit_claimed=false`, no invalid blocks and no safety stops. Quick 10/10 valid (T1 adjusted mean +40,939,929.6 B, 95% CI -34,069,196.56 to +115,949,055.76 B); Smart 10/10 valid (T1 adjusted mean +62,330,470.4 B, 95% CI -66,722,812.11 to +191,383,752.91 B); both CIs cross zero. No net-benefit claim.

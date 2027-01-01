@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 R19-C 机制端点与 30/60/300 s 窗口探索（Issue #69）
+
+- 分析脚本新增独立机制端点：`mechanism_verdict`、`mechanism_supported`、arm `t1_scope_file_adjusted`/`scope_reduction_supported`/`mechanism_verdict` 与 `claims.scope_file_reduction_claimed`；要求 Quick/Smart 均 `n>=10`、T1 `scope_file_delta` 的 Control 校正均值 ≤ `-8 MiB`、95% CI 上界 < 0、block 完整且无安全违规。该端点只表达 scope-local file 页实测减少，不是宿主净收益，不改变主 `verdict`（宿主 MemAvailable T1）与安全门。新增 4 个测试，R19-C 测试 49/49 通过。
+- 对 `~/.capy/work/r19c-mlock-full-out/records.json` 只读重分析（原始 manifest 四项校验仍 OK），派生结果 `~/.capy/work/r19c-mlock-full-out-analysis-mechanism.json`（SHA-256 `9ffd99d93a4024cb831e123ec21b39286aceb86fe3873fdc7ec4fb0c37e9dbd2`）：主判定保持 `verdict=INCONCLUSIVE`、`net_benefit_claimed=false`；机制端点 `mechanism_verdict=PASS`、`scope_file_reduction_claimed=true`。Quick T1 scope file Control 校正均值 `-113.64 MiB`（95% CI `[-145.91, -81.37]`），Smart `-120.16 MiB`（95% CI `[-161.28, -79.04]`）。
+- 30/60/300 s 窗口探索：Control 原始 MemAvailable 漂移均值 T1/30/60/300 为 `-77.71/-421.96/-434.35/-411.11 MiB`，stdev 约 93–260 MiB；Quick 校正均值 `+39.04/+183.37/+166.14/+126.87 MiB`，Smart `+59.44/+146.38/+238.92/+11.67 MiB`；仅 Smart 60s 95% CI `[+40.33, +437.51]` 不跨 0，但它是单一非预定义主终点窗口，不构成协议 PASS、持续收益或净收益结论。
+- 不修改宿主 Swap/ZRAM，不执行系统 PAGEOUT/全局 `drop_caches`，不安装/覆盖系统文件；v0.4.0-beta.2 生产产物与 tarball 未改变。
+
 ## 2027-01-01 R19-C 热页 mlock 修订与完整 10/10 结果（Issue #69）
 
 - R19-C workload 新增 `--mlock-hot`（harness 默认启用）：锁定 16 MiB 合成热点 fixture，避免 MGLRU 下 hot file 仍计入 inactive_file 后被 scope `memory.reclaim` 回收而产生虚假 scope-local refault；`hot_mlock_requested/applied` 写入 ready/records，请求 mlock 失败时 workload fail-closed 退出；scope-local refault 64 pages/s、512 MiB 硬下限、workload P95/错误等安全门均未放宽。测试覆盖 `--mlock-hot` 路径。
