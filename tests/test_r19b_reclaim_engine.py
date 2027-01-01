@@ -108,8 +108,12 @@ int main(void)
     t = in;
     t.refault_delta_pages = 0;
     print_score("score_no_refault", &cfg, &t);
-    t.refault_delta_pages = 32;
+    t.refault_delta_pages = 8;
     print_score("score_some_refault", &cfg, &t);
+    t = in;
+    t.file_bytes = 1024LL * 1024 * 1024;
+    t.refault_delta_pages = 32;
+    print_score("score_abs_rate_high", &cfg, &t);
 
     t = in;
     t.local_psi = 0;
@@ -297,6 +301,8 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertTrue(v["score_writeback_high"].endswith(",writeback_high"))
         self.assertTrue(v["score_refault_high"].startswith("0,0,"))
         self.assertTrue(v["score_refault_high"].endswith(",refault_high"))
+        self.assertTrue(v["score_abs_rate_high"].startswith("0,0,"))
+        self.assertTrue(v["score_abs_rate_high"].endswith(",refault_high"))
         self.assertTrue(v["score_psi_high"].startswith("0,0,"))
         self.assertTrue(v["score_psi_high"].endswith(",local_psi_high"))
         self.assertTrue(v["score_telemetry_missing"].startswith("0,0,"))

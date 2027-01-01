@@ -88,6 +88,8 @@ static const char *g_session;
 static int g_eagain;
 static int g_shrink;
 static int g_reset_on_write;
+static int g_delayed_after_write;
+static int g_delayed_spawned;
 
 struct mutate_args {
     char scope[256];
@@ -206,10 +208,28 @@ const char *mr_bal_exec_session_root(void)
     return g_session;
 }
 
+static void *delayed_refault_thread(void *arg)
+{
+    (void)arg;
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 100000000L;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    if (strcmp(g_mutate.kind, "refault_delta") == 0)
+        (void)rewrite_refault_line(g_mutate.scope, g_mutate.delta, 0, 0, 0);
+    return NULL;
+}
+
 static long hook_write(int fd, const char *text, unsigned long len)
 {
     (void)fd;
     if (strncmp(text, "0 ", 2) == 0) return (long)len;
+    if (g_delayed_after_write && !g_delayed_spawned) {
+        g_delayed_spawned = 1;
+        pthread_t t;
+        if (pthread_create(&t, NULL, delayed_refault_thread, NULL) == 0)
+            (void)pthread_detach(t);
+    }
     if (g_eagain) {
         mr_bal_test_set_write_errno(EAGAIN);
         return -1;
@@ -298,6 +318,9 @@ int main(int argc, char **argv)
     g_eagain = strcmp(mode, "eagain") == 0;
     g_shrink = strcmp(mode, "shrink") == 0;
     g_reset_on_write = strcmp(mode, "reset_on_write") == 0;
+    g_delayed_after_write =
+        strcmp(mode, "refault_after_write") == 0 ||
+        strcmp(mode, "refault_after_write_two") == 0;
     const char *delay_slow = getenv("DELAY_SLOW_SCOPE_READ");
     g_delay_slow_read = delay_slow != NULL && delay_slow[0] != '\0';
     const char *mkind = getenv("MUTATE_KIND");
@@ -321,7 +344,8 @@ int main(int argc, char **argv)
         cfg.max_batches = 2;
         cfg.max_request_bytes = 64ull * 1024 * 1024;
     }
-    if (strcmp(mode, "no_progress_two") == 0) {
+    if (strcmp(mode, "no_progress_two") == 0 ||
+        strcmp(mode, "refault_after_write_two") == 0) {
         cfg.max_batches = 2;
         cfg.max_request_bytes = 64ull * 1024 * 1024;
     }
@@ -356,7 +380,7 @@ int main(int argc, char **argv)
     }
     pthread_t mutator;
     int mutator_started = 0;
-    if (g_mutate_enabled &&
+    if (g_mutate_enabled && !g_delayed_after_write &&
         pthread_create(&mutator, NULL, mutator_thread, NULL) == 0)
         mutator_started = 1;
     struct mr_pc_result_v2 r;
@@ -530,6 +554,36 @@ class R19BProductFixturesTest(unittest.TestCase):
         self.assertGreaterEqual(candidate["refault_window_ms"], 250)
         self.assertEqual(candidate["refault_file_pages"], 3000016)
         self.assertLess(candidate["refault_ratio_centi"], 1000)
+
+    def test_post_batch_observation_catches_delayed_refault_and_stops(self):
+        scope = "app-delayed-refault.App-1.scope"
+        v = self.run_mode({
+            scope: {"workingset_refault_file": 1000},
+        }, "refault_after_write_two", mutate={
+            "kind": "refault_delta", "scope": scope, "delta": 1024,
+        })
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["batches"], "1", v)
+        self.assertEqual(v["stop"], "refault_high", v)
+        batches = json.loads(v["batch_json"])
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0]["scope_refault_delta_pages"], 1024)
+        self.assertEqual(batches[0]["stop"], "refault_high")
+        self.assertGreaterEqual(batches[0]["duration_ms"], 250)
+
+    def test_post_batch_observation_keeps_low_refault_allowed(self):
+        scope = "app-low-refault.App-1.scope"
+        v = self.run_mode({
+            scope: {"workingset_refault_file": 1000},
+        }, "refault_after_write_two", mutate={
+            "kind": "refault_delta", "scope": scope, "delta": 16,
+        })
+        self.assertEqual(v["rc"], "0", v)
+        self.assertEqual(v["batches"], "1", v)
+        self.assertNotEqual(v["stop"], "refault_high", v)
+        batches = json.loads(v["batch_json"])
+        self.assertEqual(batches[0]["scope_refault_delta_pages"], 16)
+        self.assertGreaterEqual(batches[0]["duration_ms"], 250)
 
     def test_recent_refault_delta_high_is_rejected(self):
         scope = "app-recent-refault.App-1.scope"

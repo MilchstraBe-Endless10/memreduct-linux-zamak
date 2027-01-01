@@ -46,6 +46,7 @@ struct mr_rs_config {
     int64_t dirty_skip_bytes;
     int64_t writeback_skip_bytes;
     int64_t refault_ratio_centi;
+    int64_t max_refault_pages_per_s;
     int64_t psi_skip_centi;
     int64_t psi_penalty_centi;
 };
@@ -91,6 +92,7 @@ static inline void mr_rs_config_default(struct mr_rs_config *cfg)
     cfg->dirty_skip_bytes = 8LL * MR_RS_MIB;
     cfg->writeback_skip_bytes = 8LL * MR_RS_MIB;
     cfg->refault_ratio_centi = 1000;
+    cfg->max_refault_pages_per_s = 64;
     cfg->psi_skip_centi = 2000;
     cfg->psi_penalty_centi = 800;
 }
@@ -185,6 +187,28 @@ static inline int64_t mr_rs_refault_ratio_centi(int64_t delta_pages,
     return mr_rs_ratio_centi(rate, file_bytes);
 }
 
+/* Recent refault risk: either a high share of the current file footprint or
+ * an absolute rate above the configured pages/s floor.  The absolute floor
+ * keeps a large scope from hiding a hot working set behind a small ratio. */
+static inline int mr_rs_recent_refault_high(const struct mr_rs_config *cfg,
+                                            int64_t delta_pages,
+                                            int64_t page_size,
+                                            int64_t window_ms,
+                                            int64_t file_bytes)
+{
+    if (cfg == NULL || delta_pages <= 0 || page_size <= 0 ||
+        window_ms <= 0) return 0;
+    int64_t rate = mr_rs_refault_rate_bytes(delta_pages, page_size,
+                                            window_ms);
+    if (file_bytes > 0 &&
+        mr_rs_ratio_centi(rate, file_bytes) >= cfg->refault_ratio_centi)
+        return 1;
+    if (cfg->max_refault_pages_per_s > 0 &&
+        rate > mr_rs_sat_mul(cfg->max_refault_pages_per_s, page_size))
+        return 1;
+    return 0;
+}
+
 static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
                                     const struct mr_rs_scope_input *in,
                                     struct mr_rs_scope_score *out)
@@ -229,7 +253,9 @@ static inline int mr_rs_scope_score(const struct mr_rs_config *cfg,
     int64_t refault_ratio = mr_rs_refault_ratio_centi(
         in->refault_delta_pages, in->page_size, in->refault_window_ms,
         in->file_bytes);
-    if (refault_ratio >= cfg->refault_ratio_centi) {
+    if (mr_rs_recent_refault_high(cfg, in->refault_delta_pages,
+                                  in->page_size, in->refault_window_ms,
+                                  in->file_bytes)) {
         out->reason = MR_RS_REFAULT_HIGH;
         return 0;
     }
