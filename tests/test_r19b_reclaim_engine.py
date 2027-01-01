@@ -115,6 +115,14 @@ int main(void)
     t.refault_delta_pages = 32;
     print_score("score_abs_rate_high", &cfg, &t);
 
+    printf("recent_boundary=%d,%d,%d\n",
+           mr_rs_recent_refault_high(&cfg, 16, 4096, 250,
+                                     1024LL * 1024 * 1024),
+           mr_rs_recent_refault_high(&cfg, 17, 4096, 250,
+                                     1024LL * 1024 * 1024),
+           mr_rs_recent_refault_high(&cfg, 16, 4096, 251,
+                                     1024LL * 1024 * 1024));
+
     t = in;
     t.local_psi = 0;
     print_score("score_no_psi", &cfg, &t);
@@ -315,6 +323,9 @@ class R19BReclaimEngineTest(unittest.TestCase):
         self.assertTrue(v["score_refault_unknown_window"].endswith(",refault_unknown"))
         self.assertTrue(v["score_refault_unknown_page_size"].startswith("0,0,"))
         self.assertTrue(v["score_refault_unknown_page_size"].endswith(",refault_unknown"))
+
+    def test_recent_refault_absolute_floor_is_strictly_above_64_pages_s(self):
+        self.assertEqual(self.values["recent_boundary"], "0,1,0")
 
     def test_scoring_discounts_active_refault_and_local_psi(self):
         v = self.values
