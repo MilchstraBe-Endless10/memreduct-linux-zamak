@@ -24,6 +24,7 @@ pub fn action_toggle_auto_interval_enable() -> i64: 17
 pub fn action_toggle_auto_interval_min() -> i64: 18
 pub fn action_toggle_auto_psi_guard_centi() -> i64: 19
 pub fn action_toggle_auto_mechanism_mask() -> i64: 20
+pub fn action_toggle_autostart() -> i64: 21
 
 struct TestPreview:
     resource_id: i64
@@ -49,12 +50,13 @@ pub struct State:
     emit_geometry: bool
     region_scroll: i64
     logged_region_scroll: i64
-    # Live values of the five settings this build actually persists (schema 2,
-    # IDs 116/120/160-164).
-    # They are seeded from the store every time the dialog opens, so the boxes
-    # can never show a value the disk does not hold.
+    # Live values of the settings this build actually persists/owns
+    # (schema 2 IDs 116/120/160-164 plus the user-level XDG autostart entry
+    # for 117). They are seeded from the store/entry every time the dialog
+    # opens, so the boxes can never show a value the system does not hold.
     always_on_top: bool
     confirm_clear: bool
+    autostart: bool
     auto_hysteresis: i64
     auto_interval_enable: i64
     auto_interval_min: i64
@@ -70,11 +72,12 @@ pub struct State:
     composition: composition.Data
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, load_status: 1, composition: composition.empty())
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, autostart: false, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, load_status: 1, composition: composition.empty())
 
-pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, auto_hysteresis: i64, auto_interval_enable: i64, auto_interval_min: i64, auto_psi_guard_centi: i64, auto_mechanism_mask: i64):
+pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, autostart: bool, auto_hysteresis: i64, auto_interval_enable: i64, auto_interval_min: i64, auto_psi_guard_centi: i64, auto_mechanism_mask: i64):
     s.always_on_top = always_on_top
     s.confirm_clear = confirm_clear
+    s.autostart = autostart
     s.auto_hysteresis = auto_hysteresis
     s.auto_interval_enable = auto_interval_enable
     s.auto_interval_min = auto_interval_min
@@ -151,6 +154,7 @@ fn checkbox_enabled(s: &State, id: i64, resource_enabled: bool) -> bool:
 fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
     if s.test_mode and s.test_preview.resource_id == id and preview_checkbox_on_page(s) == id: return s.test_preview.checked
     if id == 116: return s.always_on_top
+    if id == 117: return s.autostart
     if id == 120: return s.confirm_clear
     if id == 160: return s.auto_hysteresis != auto_hysteresis_default()
     if id == 161: return s.auto_interval_enable != auto_interval_enable_default()
@@ -948,7 +952,6 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
     return 0.0
 
 fn unavailable_status(target: i64, zh: bool) -> string:
-    if target == 117: return text(zh, "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own.", "未实现：开机自启需要写入会话级自启动项，本版本不会自行创建。")
     if target == 118: return text(zh, "Not implemented: starting minimized would hide the window to the tray; this build always shows the window.", "未实现：最小化启动需要将窗口隐藏到托盘；本版本的主窗口始终显示。")
     if target == 119: return text(zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
     if target == 121: return text(zh, "Not implemented: this product has no network component, so nothing checks for updates.", "未实现：本产品无联网组件，不会检查更新。")
@@ -1062,6 +1065,14 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
         let index = i64(target - 1400.0)
         s.status = unavailable_status(140, zh)
         if s.test_mode: println(f"CI_SETTINGS_DISABLED resource=140 row={index} action=none")
+    elif target == 117.0:
+        s.focus = 117
+        s.autostart = not s.autostart
+        s.status = text(zh,
+            if s.autostart: "Load on system startup enabled" else: "Load on system startup disabled",
+            if s.autostart: "开机自启已开启" else: "开机自启已关闭")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=117 autostart={s.autostart} persistence=immediate")
+        return action_toggle_autostart()
     elif target == 116.0:
         s.focus = 116
         s.always_on_top = not s.always_on_top
@@ -1315,6 +1326,13 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
                 if s.always_on_top: "窗口置顶已开启并保存" else: "窗口置顶已关闭并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=116 always_on_top={s.always_on_top} source=Space")
             return action_toggle_always_on_top()
+        elif s.focus == 117 and s.page == 0:
+            s.autostart = not s.autostart
+            s.status = text(zh,
+                if s.autostart: "Load on system startup enabled" else: "Load on system startup disabled",
+                if s.autostart: "开机自启已开启" else: "开机自启已关闭")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=117 autostart={s.autostart} source=Space")
+            return action_toggle_autostart()
         elif s.focus == 120 and s.page == 0:
             s.confirm_clear = not s.confirm_clear
             s.status = text(zh,
@@ -1385,7 +1403,6 @@ fn test_settings_resource_mapping_is_complete():
 
 fn test_only_language_and_shell_actions_are_enabled():
     assert unavailable_status(119, false) == "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here."
-    assert unavailable_status(117, false) == "Not implemented: loading at login needs a session autostart entry, which this build never writes on its own."
     assert unavailable_status(118, false) == "Not implemented: starting minimized would hide the window to the tray; this build always shows the window."
     assert unavailable_status(121, false) == "Not implemented: this product has no network component, so nothing checks for updates."
     assert unavailable_status(153, false) == "Cleanup is disabled; upstream defaults are read-only and are not saved"
@@ -1504,13 +1521,13 @@ fn test_auto_settings_cycles_wrap_and_restore_stored_values():
     assert next_auto_mechanism_mask(2) == 3
     # set_preferences seeds the live values from the store; non-default values
     # are visibly checked and survive a dialog reopen.
-    set_preferences(&mut s, false, true, 12, 1, 45, 5500, 3)
+    set_preferences(&mut s, false, true, false, 12, 1, 45, 5500, 3)
     assert s.auto_hysteresis == 12 and checkbox_checked(&s, 160, false)
     assert s.auto_interval_enable == 1 and checkbox_checked(&s, 161, false)
     assert s.auto_interval_min == 45 and checkbox_checked(&s, 162, false)
     assert s.auto_psi_guard_centi == 5500 and checkbox_checked(&s, 163, false)
     assert s.auto_mechanism_mask == 3 and checkbox_checked(&s, 164, false)
-    set_preferences(&mut s, false, true, 10, 0, 30, 4000, 1)
+    set_preferences(&mut s, false, true, false, 10, 0, 30, 4000, 1)
     assert not checkbox_checked(&s, 160, false)
     assert not checkbox_checked(&s, 161, false)
     assert not checkbox_checked(&s, 162, false)
@@ -1889,15 +1906,28 @@ fn test_tab_order_uses_only_live_controls_and_wraps():
 
 fn test_disabled_native_settings_never_toggle_or_open():
     let mut s = initial(true)
-    assert not settings_resources.lookup(0, 117).linux_enabled
-    pointer(&mut s, 117.0, true)
+    assert not settings_resources.lookup(0, 118).linux_enabled
+    pointer(&mut s, 118.0, true)
     assert settings_resources.checkbox_visual_state(false, false, false, true, true) == 1
-    assert release(&mut s, 117.0, false) == 0
+    assert release(&mut s, 118.0, false) == 0
     assert not upstream_default_checked(116, -1)
-    assert s.status == unavailable_status(117, false)
+    assert s.status == unavailable_status(118, false)
     s.page = 3
     assert not settings_resources.lookup(3, 148).linux_enabled
     assert settings_resources.combo_visual_state(false, false, true, true, true) == 1
+
+fn test_autostart_checkbox_toggles_and_returns_action():
+    let mut s = initial(true)
+    assert settings_resources.lookup(0, 117).linux_enabled
+    assert not checkbox_checked(&s, 117, false)
+    pointer(&mut s, 117.0, true)
+    assert release(&mut s, 117.0, false) == action_toggle_autostart()
+    assert s.autostart and checkbox_checked(&s, 117, false)
+    assert s.focus == 117
+    assert s.status == "Load on system startup enabled"
+    assert key(&mut s, "space", false) == action_toggle_autostart()
+    assert not s.autostart and not checkbox_checked(&s, 117, false)
+    assert s.status == "Load on system startup disabled"
 
 fn test_checkbox_preview_is_test_only_transient_and_side_effect_free():
     let mut s = initial(false)
@@ -1913,7 +1943,7 @@ fn test_checkbox_preview_is_test_only_transient_and_side_effect_free():
     enable_widget_preview_checkbox(&mut s, 116)
     assert s.test_preview.resource_id == 116 and not s.test_preview.checked
     assert checkbox_enabled(&s, 116, settings_resources.lookup(0, 116).linux_enabled)
-    assert not checkbox_enabled(&s, 117, settings_resources.lookup(0, 117).linux_enabled)
+    assert not checkbox_enabled(&s, 118, settings_resources.lookup(0, 118).linux_enabled)
     assert not checkbox_checked(&s, 116, settings_resources.lookup(0, 116).checked)
 
     pointer(&mut s, 116.0, true)

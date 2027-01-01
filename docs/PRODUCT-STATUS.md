@@ -1,11 +1,18 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 UI parity — 用户级 XDG 开机自启（Issue #3）
+
+- 新增 `native/autostart_store.{c,h}`：只操作用户级 `$XDG_CONFIG_HOME/autostart/memreduct-zamak.desktop`（XDG 未设或为相对路径时回落 `$HOME/.config/autostart/memreduct-zamak.desktop`），不写偏好配置、系统路径或 root 服务；以 `openat2`/`O_NOFOLLOW` 与所有权、权限检查拒绝 symlink、非当前用户所有或 group/world writable 的 root/目录/条目，临时文件+`fsync`+`rename`+目录 `fsync` 原子写入，`Exec` 使用 `/proc/self/exe` 并按 Desktop Entry 规则引用与转义。
+- 设置项 117「Load on system startup」启用：启动时从实际条目读取勾选状态；只有用户显式点击或聚焦后按 Space 才通过 action 21 创建/删除条目，并回读实际状态更新状态栏；不修改偏好文件。118「Start minimized」、119「Skip UAC」、121「Periodically check for updates」保持禁用。
+- `scripts/ci/p3a-preferences-xvfb.sh` 在隔离 XDG 目录验证点击 117 创建当前用户所有、非 symlink、含 `[Desktop Entry]`/带引号 `Exec`/`X-GNOME-Autostart-enabled=true` 的条目且偏好文件哈希不变，再次点击删除条目；新增 `tests/test_autostart_store.py` 覆盖 native 桥、拒绝路径、XDG/HOME 回落与 UI 接线。
+- 仍未完成：最小化启动（118）、全局热键、最小化到托盘、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
+
 ## 2027-01-01 UI parity — Shift+Tab 反向导航（Issue #3）
 
 - 修复真实 X11/libui 下 Shift+Tab 反向导航：`native/gui_window.c` 键桥在投递 Tab 事件时记录该事件是否来自 `ISO_Left_Tab`/Shift+Tab，并通过同步查询 `mr_gui_take_shift_tab()` 交给应用；不改变 libui 与既有正向 Tab 路径。
 - `src/main.zm` 主窗口焦点支持反向循环（`4→3→2→1→0→4`），跨进程选择/确认页焦点支持反向步进，清理确认与设置页接受反向 Tab；`ISO_Left_Tab` 规范化为 `Shift+Tab`，`src/settings_ui.zm` 顶层也接受 `ISO_Left_Tab`。
 - P2E Xvfb 车道新增真实 X11 `ISO_Left_Tab` 与 `shift+Tab` 注入（主窗口 `0→4→0→4→0`、设置窗口 `105→100→105`），并保留无清理动作/无关闭窗口断言；新增 `tests/test_ui_parity.py` 与 Zamak 单测。
-- 仍未完成：全局热键、开机自启/最小化启动、最小化到托盘、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
+- 当时仍未完成：全局热键、开机自启/最小化启动、最小化到托盘、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；其中开机自启已在下一节实现，最小化启动仍待完成；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
 
 ## 2027-01-01 R20 多 block 配对 pilot（Issue #69 / Issue #73）
 

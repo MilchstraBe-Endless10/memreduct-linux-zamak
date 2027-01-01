@@ -129,7 +129,8 @@ class P2EAndDocsTests(unittest.TestCase):
         self.assertIn("Shift+Tab reverse navigation", doc)
         for item in (
             "Global hotkey",
-            "Autostart / start minimized",
+            "Autostart (Load on system startup)",
+            "Start minimized",
             "Minimize to tray",
             "Update check",
             "Full-page pixel parity vs 3.5.2",
@@ -137,6 +138,8 @@ class P2EAndDocsTests(unittest.TestCase):
             self.assertIn(item, doc)
         self.assertIn("NOT PASS", doc)
         self.assertIn("v0.4.0-beta.2", doc)
+        self.assertIn("Implemented in this change: user-level XDG autostart", doc)
+        self.assertIn("Start minimized | NOT IMPLEMENTED", doc)
 
     def test_changelog_and_product_status_record_shift_tab(self):
         self.assertIn("Shift+Tab reverse navigation", (ROOT / "CHANGELOG.md").read_text())
