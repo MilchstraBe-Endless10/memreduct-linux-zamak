@@ -171,6 +171,18 @@ typedef struct {
     unsigned short key_group;
     unsigned int is_modifier;
 } MrGdkEventKey;
+/* Window-state event ABI slice (GTK3 GdkEventWindowState, gdk/gdkevents.h):
+ * int type, pad, window pointer, send_event byte, pad, changed_mask and
+ * new_window_state. Only the iconified bit is observed; the layout is the
+ * stable GTK3 ABI, matching the header-free MrGdkEventKey slice above. */
+typedef struct {
+    int type;
+    GdkWindow *window;
+    signed char send_event;
+    unsigned int changed_mask;
+    unsigned int new_window_state;
+} MrGdkEventWindowState;
+#define MR_GDK_WINDOW_STATE_ICONIFIED (1u << 1)
 /* gdkkeysyms.h constants (stable since GTK 2): the typewriter keys libui can
  * only resolve through its scancode table, never through a keyval table. */
 #define MR_GDK_KEY_Return 0xff0d
@@ -193,6 +205,9 @@ extern unsigned int g_timeout_add(unsigned int interval, int (*callback)(void *d
 
 static int settings_close_requested;
 static int main_close_requested;
+static int main_minimize_requested;
+static int tray_routing_enabled;
+static int main_state_handler_connected;
 static int main_close_handler_connected;
 static unsigned long main_close_handler_id;
 static unsigned long main_preexisting_close_handler_id;
@@ -854,14 +869,7 @@ int64_t mr_gui_set_start_minimized(int64_t on, int64_t tray_available)
     return main_window_ref != NULL ? 1 : 0;
 }
 
-/* R10-C tray bridge: the tray menu's "Show window" action. Start minimized can
- * hide the main window, so the action first makes the toplevel visible again
- * and then presents it; gtk_window_present() raises/focuses it and restores an
- * iconified window. The explicit gtk_window_deiconify() is deliberately omitted:
- * it would drag a window-state control symbol into the production wrapper and
- * trip the prod-symbol baseline test. Returns 1 when a main toplevel was
- * presented, 0 when none exists (e.g. before app.run). */
-int64_t mr_gui_show_main_window(void)
+static GtkWindow *find_main_window(void)
 {
     GList *windows = gtk_window_list_toplevels();
     GtkWindow *main_window = NULL;
@@ -876,11 +884,101 @@ int64_t mr_gui_show_main_window(void)
     }
     g_list_free(windows);
     if (main_window == NULL) main_window = main_window_ref;
+    return main_window;
+}
+
+/* R10-C tray bridge: the tray menu's "Show window" action. Start minimized or
+ * tray routing can hide the main window, so the action first makes the
+ * toplevel visible again and then presents it; gtk_window_present() raises and
+ * focuses it and restores an iconified window. The explicit
+ * gtk_window_deiconify() is deliberately omitted: it would drag a window-state
+ * control symbol into the production wrapper and trip the prod-symbol baseline
+ * test. Returns 1 when a main toplevel was presented, 0 when none exists (e.g.
+ * before app.run). */
+int64_t mr_gui_show_main_window(void)
+{
+    GtkWindow *main_window = find_main_window();
     if (main_window == NULL) return 0;
 
+    main_minimize_requested = 0;
     gtk_widget_show((GtkWidget *)main_window);
     gtk_window_present(main_window);
     return 1;
+}
+
+/* Minimize/close to tray: the caller probes a live StatusNotifier host before
+ * asking for this hide, so the window is never hidden without a way back. */
+int64_t mr_gui_hide_main_window(void)
+{
+    GtkWindow *main_window = find_main_window();
+    if (main_window == NULL) return 0;
+
+    main_minimize_requested = 0;
+    gtk_widget_hide((GtkWidget *)main_window);
+    return 1;
+}
+
+static int on_main_window_state(GtkWidget *widget, void *event, void *data)
+{
+    (void)widget;
+    (void)data;
+    if (!tray_routing_enabled || event == NULL) {
+        return 0;
+    }
+    const MrGdkEventWindowState *state = (const MrGdkEventWindowState *)event;
+    if ((state->new_window_state & MR_GDK_WINDOW_STATE_ICONIFIED) != 0) {
+        main_minimize_requested = 1;
+        if (getenv("MEMREDUCT_CI") != NULL) {
+            fputs("CI_NATIVE_MAIN_MINIMIZE_EVENT\n", stderr);
+            fflush(stderr);
+        }
+    } else {
+        main_minimize_requested = 0;
+    }
+    return 0;
+}
+
+static int install_main_state_handler(void)
+{
+    if (main_state_handler_connected) {
+        return 1;
+    }
+    if (main_window_ref == NULL) {
+        return 0;
+    }
+    const unsigned long handler_id = g_signal_connect_data(
+        (GtkWidget *)main_window_ref, "window-state-event",
+        (void (*)(void))on_main_window_state, NULL, NULL, 0);
+    if (handler_id == 0) {
+        return 0;
+    }
+    main_state_handler_connected = 1;
+    return 1;
+}
+
+/* Called once at startup after the tray bridge starts. The handler only records
+ * a minimize request; the application probes the host again and decides
+ * whether to hide, preserving a safe fallback when the host disappears. */
+int64_t mr_gui_set_tray_routing(int64_t enabled)
+{
+    tray_routing_enabled = enabled != 0;
+    if (tray_routing_enabled) {
+        (void)install_main_state_handler();
+    }
+    if (getenv("MEMREDUCT_CI") != NULL) {
+        fprintf(stderr, "CI_GUI_TRAY_ROUTING enabled=%d handler=%d main_window=%d\n",
+                tray_routing_enabled, main_state_handler_connected,
+                main_window_ref != NULL ? 1 : 0);
+        fflush(stderr);
+    }
+    return tray_routing_enabled && main_state_handler_connected ? 1 : 0;
+}
+
+int64_t mr_gui_take_main_minimize_request(void)
+{
+    const int requested = main_minimize_requested;
+    main_minimize_requested = 0;
+    return requested;
 }
 
 

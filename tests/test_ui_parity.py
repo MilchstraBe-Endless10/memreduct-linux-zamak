@@ -139,8 +139,10 @@ class P2EAndDocsTests(unittest.TestCase):
         self.assertIn("NOT PASS", doc)
         self.assertIn("v0.4.0-beta.2", doc)
         self.assertIn("Implemented previously: user-level XDG autostart", doc)
-        self.assertIn("Implemented in this change: Start minimized", doc)
-        self.assertIn("Start minimized | Implemented in this change", doc)
+        self.assertIn("Implemented previously: Start minimized", doc)
+        self.assertIn("Start minimized | Implemented", doc)
+        self.assertIn("Implemented in this change: Minimize/close to tray", doc)
+        self.assertIn("Minimize to tray / tray close behavior | Implemented in this change", doc)
 
     def test_changelog_and_product_status_record_shift_tab(self):
         self.assertIn("Shift+Tab reverse navigation", (ROOT / "CHANGELOG.md").read_text())

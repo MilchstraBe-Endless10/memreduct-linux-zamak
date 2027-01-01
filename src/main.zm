@@ -592,6 +592,9 @@ extern fn mr_tray_update(percent_hundredths: i64, tier: i64, psi_centi: i64, zh:
 # Shows the main window from the tray menu (deiconify + present, see
 # native/gui_window.c). Returns 1 when a main toplevel was presented.
 extern fn mr_gui_show_main_window() -> i64
+extern fn mr_gui_hide_main_window() -> i64
+extern fn mr_gui_set_tray_routing(enabled: i64) -> i64
+extern fn mr_gui_take_main_minimize_request() -> i64
 extern fn mr_gui_set_start_minimized(on: i64, tray_available: i64) -> i64
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
@@ -749,6 +752,7 @@ struct MainWindow:
     confirm_clear: bool
     autostart: bool
     start_minimized: bool
+    tray_routing: bool
     settings_open: bool
     settings: settings_ui.State
     # Q17 per-app high-pressure reclaim. `pulse_view` is 0 (no panel), 1 (panel
@@ -5643,7 +5647,18 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_WINDOW mode=main settings_hidden=true")
     s.canvas.redraw()
 
-fn close_window(s: &mut MainWindow):
+fn hide_main_to_tray(s: &mut MainWindow, source: string) -> bool:
+    if not s.tray_routing:
+        return false
+    if mr_tray_host_available() != 1:
+        if s.test_mode: mr_runtime_emit(f"CI_TRAY_ROUTE action=hide_to_tray source={source} hidden=false tray_host=false")
+        return false
+    if s.settings_open: set_settings_open(s, false)
+    let hidden = mr_gui_hide_main_window() != 0
+    if s.test_mode: mr_runtime_emit(f"CI_TRAY_ROUTE action=hide_to_tray source={source} hidden={hidden} tray_host=true")
+    return hidden
+
+fn close_window_with_tray(s: &mut MainWindow, allow_tray: bool):
     if xproc_operation_busy(s):
         if s.test_mode: mr_runtime_emit("CI_WINDOW_CLOSE requested_cancel=true")
         xproc_request_cancel(s)
@@ -5654,9 +5669,17 @@ fn close_window(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit("CI_WINDOW_CLOSE blocked=operation-running helper_not_signaled=true")
         s.canvas.redraw()
         return
+    if allow_tray and s.tray_routing and hide_main_to_tray(s, "close"):
+        return
     if s.test_mode: mr_runtime_emit("CI_WINDOW_CLOSE")
     if s.settings_open: set_settings_open(s, false)
     ui.quit()
+
+fn close_window(s: &mut MainWindow):
+    close_window_with_tray(s, true)
+
+fn tray_quit_window(s: &mut MainWindow):
+    close_window_with_tray(s, false)
 
 # Deep-clean run state, as one vocabulary used by every message below.
 # The six cases are distinct on purpose: "stopped early" hiding the difference
@@ -5784,6 +5807,12 @@ fn tick(s: &mut MainWindow):
     if mr_gui_take_main_close_request() != 0:
         if s.test_mode: mr_runtime_emit("CI_MAIN_CLOSE_REQUEST source=delete_event")
         close_window(s)
+    if mr_gui_take_main_minimize_request() != 0:
+        if s.tray_routing:
+            if clean_operation_busy(s.clean_state) or xproc_operation_busy(s):
+                if s.test_mode: mr_runtime_emit("CI_TRAY_ROUTE action=hide_to_tray source=minimize hidden=false tray_host=true reason=operation_busy")
+            else:
+                hide_main_to_tray(s, "minimize")
     if mr_gui_take_settings_close_request() != 0:
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_CLOSE_REQUEST source=delete_event")
         set_settings_open(s, false)
@@ -5802,7 +5831,7 @@ fn tick(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit(f"CI_TRAY_ACTION action=show_window presented={shown}")
     elif tray_action == 2:
         if s.test_mode: mr_runtime_emit("CI_TRAY_ACTION action=quit requested=true")
-        close_window(s)
+        tray_quit_window(s)
     elif tray_action == 3:
         # One guard set, one confirmation dialog, one telemetry vocabulary.
         # The redraw makes the outcome -- the confirm dialog, or the disabled
@@ -6974,7 +7003,7 @@ fn main():
         bal_scope_index: -1, bal_scope_count: 0, bal_scope_scroll: 0, bal_focus: 0,
         preferences_load_status: preferences_status,
         always_on_top: initial_always_on_top, confirm_clear: initial_confirm_clear, autostart: initial_autostart,
-        start_minimized: initial_start_minimized,
+        start_minimized: initial_start_minimized, tray_routing: false,
         auto_enabled: initial_auto_enabled, auto_threshold: initial_auto_threshold,
         auto_cooldown_min: initial_auto_cooldown_min,
         auto_tick_ms: -1, auto_last_run_ms: -1,
@@ -7080,6 +7109,8 @@ fn main():
     # tick(). probe/start 每个都只在进程里跑一次，不构成轮询。
     let tray_probe = mr_tray_probe()
     let tray_started = mr_tray_start_default(if initial_zh: 1 else: 0)
+    let tray_routing = mr_gui_set_tray_routing(if tray_started == 1: 1 else: 0)
+    state.tray_routing = tray_routing == 1
     let mut start_minimized_tray_host = 0
     if initial_start_minimized and tray_started == 1:
         start_minimized_tray_host = mr_tray_host_available()
@@ -7088,6 +7119,7 @@ fn main():
         if start_minimized_tray_host == 1: 1 else: 0)
     if test_mode:
         mr_runtime_emit(f"CI_TRAY_START probe={tray_probe} started={tray_started}")
+        mr_runtime_emit(f"CI_TRAY_ROUTING enabled={state.tray_routing} tray_started={tray_started == 1} scheduled={tray_routing == 1}")
         mr_runtime_emit(f"CI_START_MINIMIZED requested={initial_start_minimized} tray_started={tray_started == 1} tray_host={start_minimized_tray_host == 1} scheduled={start_minimized_scheduled != 0}")
     if mr_runtime_start_balanced_picker() != 0:
         bal_refresh(&mut state)

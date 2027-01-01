@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — 最小化/关闭到托盘（Issue #3）
+
+- 新增原生托盘路由：`mr_gui_set_tray_routing` 在主窗口连接 `window-state-event`，记录最小化请求；`mr_gui_hide_main_window` 隐藏主窗口，`mr_gui_show_main_window` 通过 show + present 恢复隐藏或最小化窗口。生产 wrapper 仍不含窗口状态控制符号。
+- `src/main.zm` 仅在托盘桥启动且状态处理器连接成功时启用路由；关闭和最小化请求在执行时再次调用 `mr_tray_host_available()`。确认 StatusNotifier host 存在时关闭设置窗口并隐藏主窗口到托盘；无宿主时关闭仍按原路径退出、最小化仍留在任务栏；清理/helper 忙时保留原有阻止或取消逻辑，托盘退出和 File > Exit 仍无条件退出。
+- `tests/test_tray_routing.py` 覆盖原生接线、实时宿主探测与回退、忙状态与退出路径区分及文档；本地 Xvfb/Openbox GTK harness 验证真实 X11 最小化事件、隐藏与恢复，私有会话总线 fake StatusNotifier watcher 冒烟验证关闭/最小化隐藏标记。
+- 仍未完成：全局热键、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
+
 ## 2027-01-01 UI parity — 最小化启动（Issue #3）
 
 - 设置项 118「Start minimized」启用：偏好 schema 2 新增稀疏布尔 `start_minimized`（默认 0，保持默认 36 字节文件不变；非法参数拒绝，非法序列化值判损坏，重置清除扩展）。设置页复选框在显式点击或聚焦 Space 后通过 action 22 持久化，仅下次启动生效。
