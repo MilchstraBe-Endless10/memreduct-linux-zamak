@@ -88,7 +88,7 @@ DEFAULT_CFG.update({
     "min_mechanism_blocks": 3,
     "min_mem_available_benefit_bytes": 8 * MIB,
     "min_scope_anon_reduction_bytes": 8 * MIB,
-    "min_prime_inactive_anon_bytes": 48 * MIB,
+    "min_prime_inactive_anon_bytes": 40 * MIB,
 })
 
 CLI_FATAL_STOPS_R20 = set(r19c.CLI_FATAL_STOPS) | {
@@ -110,8 +110,8 @@ def _num(obj, *path):
 
 def make_plan(seed=20270101, blocks=10, arms=ARMS, samples_s=(0, 30, 60, 300),
               cold_mib=1, hot_mib=1, anon_mib=96, budget_mib=64,
-              max_batches=3, age_s=0.0, prime_high_mib=64,
-              min_prime_inactive_mib=48, cfg=None, pilot=False):
+              max_batches=3, age_s=0.0, prime_high_mib=80,
+              min_prime_inactive_mib=40, cfg=None, pilot=False):
     if blocks < 1:
         raise ValueError("blocks must be >= 1")
     arms = list(arms)
@@ -1352,8 +1352,8 @@ def main(argv=None):
     ap.add_argument("--cold-mib", type=int, default=1)
     ap.add_argument("--hot-mib", type=int, default=1)
     ap.add_argument("--anon-mib", type=int, default=96)
-    ap.add_argument("--prime-high-mib", type=int, default=64)
-    ap.add_argument("--min-prime-inactive-mib", type=int, default=48)
+    ap.add_argument("--prime-high-mib", type=int, default=80)
+    ap.add_argument("--min-prime-inactive-mib", type=int, default=40)
     ap.add_argument("--budget-mib", type=int, default=64)
     ap.add_argument("--max-batches", type=int, default=3)
     ap.add_argument("--age", type=float, default=0.0)

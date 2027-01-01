@@ -183,7 +183,7 @@ class R20PlanAndGuardTest(unittest.TestCase):
         self.assertTrue(plan["action"]["allow_anon"])
         self.assertFalse(plan["action"]["no_anon"])
         self.assertIn("--allow-anon", plan["action"]["anon"])
-        self.assertEqual(plan["fixture"]["prime"]["high_mib"], 64)
+        self.assertEqual(plan["fixture"]["prime"]["high_mib"], 80)
         self.assertEqual(plan["fixture"]["prime"]["restore_high"], "max")
         self.assertFalse(plan["claims"]["net_benefit"])
         self.assertIn("no global drop_caches",
