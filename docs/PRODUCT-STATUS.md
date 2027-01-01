@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 R20 多 block 配对 pilot（Issue #69 / Issue #73）
+
+- 新增 `scripts/r20_anon_paired_experiment.py`（`--plan`/`--preflight`/`--dry-run`/`--analyze` 只读；`--run` 需 `--owner-approved`/`--out`/`--workroot`/`--commit`/可执行 CLI/未阻塞 preflight，少于 10 blocks 需 `--pilot`）与 `tests/test_r20_anon_paired.py`（15 tests）。
+- 协议：随机平衡 block 配对 Control 与 Anon；每个 arm 使用自有有界 `app-r20-anon-*` scope、96 MiB anon fixture、仅写该 scope 的 `memory.high=80 MiB→max` priming，T0 延迟窗口从 priming 完成后开始；Anon 动作为 `memreduct-cli --clean --mode smart --allow-anon --scope ... --target-available ... --max-request 64M --max-batches 3 --json`；T0/T1/+30/+60/+300 采样；scope-local refault、workload P95/errors 与 512 MiB 硬下限为运行时安全门，宿主背景 PSI/refault/swap/ZRAM 作 Control 校正描述；不修改宿主 Swap/ZRAM、不执行 `drop_caches`/系统 PAGEOUT、不安装或覆盖系统文件。
+- 真实主机 3-block pilot（脚本 commit `ecdcd27`，约 1812 s）：6 个 arm 全部 valid、无 invalid sample/anomaly/global safety stop；Anon 各 block 3 批 `stop=budget_spent`，`requested=accepted` 分别 `37,858,304 / 40,275,968 / 38,457,344 B`，`scope_anon_delta_bytes` 分别 `-37,691,392 / -40,046,592 / -37,998,592 B`；Control 校正 T1 scope anon delta 均值 `-37.31 MiB`（95% CI `[-40.37, -34.26]`），机制端点 `PASS`；宿主 T1/30/60/300 校正 `MemAvailable` 均值 `+49.72 / -58.80 / +180.42 / +271.38 MiB`，95% CI 均跨 0；`verdict=INCONCLUSIVE`、`complete_blocks=3/10`、`safety_fail=false`、`net_benefit_claimed=false`。原始输出 `~/.capy/work/r20-anon-paired-3block-pilot`，详见 `docs/R20-ANON-PAIRED.md`。
+- 不宣称净收益、持续收益、压缩率或延迟改善；未发布新版本，v0.4.0-beta.2 已发布生产二进制与 tarball 未改变。
+
 ## 2027-01-01 R19-D 热页保护与 refault 反馈产品侧验证（Issue #69）
 
 - 产品侧近期 refault 规则新增绝对下限（`max_refault_pages_per_s=64`，严格大于 64 pages/s 判 `refault_high`），与原有相对 10%/s 规则并行；候选评分与 file batch 后批反馈共用 `mr_rs_recent_refault_high()`，避免大文件 scope 以低比例掩盖真实热页 refault。

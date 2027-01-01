@@ -538,7 +538,7 @@ class R19BProductFixturesTest(unittest.TestCase):
         v = self.run_mode({
             scope: {"workingset_refault_file": 3000000},
         }, "run", mutate={
-            "kind": "refault_delta", "scope": scope, "delta": 16,
+            "kind": "refault_delta", "scope": scope, "delta": 15,
         })
         self.assertEqual(v["rc"], "0", v)
         self.assertEqual(v["batches"], "1", v)
@@ -549,10 +549,10 @@ class R19BProductFixturesTest(unittest.TestCase):
         self.assertEqual(candidate["reason"], "ok")
         self.assertEqual(candidate["eligible"], 1)
         self.assertEqual(candidate["refault_before_pages"], 3000000)
-        self.assertEqual(candidate["refault_after_pages"], 3000016)
-        self.assertEqual(candidate["refault_delta_pages"], 16)
+        self.assertEqual(candidate["refault_after_pages"], 3000015)
+        self.assertEqual(candidate["refault_delta_pages"], 15)
         self.assertGreaterEqual(candidate["refault_window_ms"], 250)
-        self.assertEqual(candidate["refault_file_pages"], 3000016)
+        self.assertEqual(candidate["refault_file_pages"], 3000015)
         self.assertLess(candidate["refault_ratio_centi"], 1000)
 
     def test_post_batch_observation_catches_delayed_refault_and_stops(self):
@@ -576,13 +576,13 @@ class R19BProductFixturesTest(unittest.TestCase):
         v = self.run_mode({
             scope: {"workingset_refault_file": 1000},
         }, "refault_after_write_two", mutate={
-            "kind": "refault_delta", "scope": scope, "delta": 16,
+            "kind": "refault_delta", "scope": scope, "delta": 15,
         })
         self.assertEqual(v["rc"], "0", v)
         self.assertEqual(v["batches"], "1", v)
         self.assertNotEqual(v["stop"], "refault_high", v)
         batches = json.loads(v["batch_json"])
-        self.assertEqual(batches[0]["scope_refault_delta_pages"], 16)
+        self.assertEqual(batches[0]["scope_refault_delta_pages"], 15)
         self.assertGreaterEqual(batches[0]["duration_ms"], 250)
 
     def test_recent_refault_delta_high_is_rejected(self):
@@ -699,7 +699,7 @@ class R19BProductFixturesTest(unittest.TestCase):
         scope = "app-huge-lifetime.App-1.scope"
         max_i64 = (1 << 63) - 1
         v = self.run_mode({
-            scope: {"workingset_refault_file": max_i64 - 16},
+            scope: {"workingset_refault_file": max_i64 - 15},
         }, "run", mutate={
             "kind": "refault_set", "scope": scope, "value": max_i64,
         })
@@ -708,9 +708,9 @@ class R19BProductFixturesTest(unittest.TestCase):
         candidates = json.loads(v["candidate_json"])
         candidate = next(c for c in candidates if c["scope"] == scope)
         self.assertEqual(candidate["reason"], "ok")
-        self.assertEqual(candidate["refault_before_pages"], max_i64 - 16)
+        self.assertEqual(candidate["refault_before_pages"], max_i64 - 15)
         self.assertEqual(candidate["refault_after_pages"], max_i64)
-        self.assertEqual(candidate["refault_delta_pages"], 16)
+        self.assertEqual(candidate["refault_delta_pages"], 15)
 
         scope = "app-huge-delta.App-1.scope"
         v = self.run_mode({
