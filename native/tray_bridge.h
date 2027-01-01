@@ -17,7 +17,8 @@
  * boundary into Zamak code, zero window enumeration from the bridge.
  *
  * Every function answers -1 when the bridge is not usable (no library, no
- * symbol, no menu yet). */
+ * symbol, no menu yet), except the read-only mr_tray_host_available() probe,
+ * which answers 0 or 1. */
 #ifndef MR_TRAY_BRIDGE_H
 #define MR_TRAY_BRIDGE_H
 
@@ -55,5 +56,12 @@ int64_t mr_tray_update(int64_t percent_hundredths, int64_t tier,
  * action: 1 = show window, 2 = quit, 3 = clean now. Returns 0 when nothing
  * pending. */
 int64_t mr_tray_poll(void);
+
+/* Read-only check for Start minimized: 1 only when a session D-Bus address is
+ * present and org.kde.StatusNotifierWatcher (or the older freedesktop name)
+ * reports IsStatusNotifierHostRegistered=true. Missing bus, failed query or no
+ * host answers 0 so the caller keeps the main window visible instead of hiding
+ * it with no way to restore. */
+int64_t mr_tray_host_available(void);
 
 #endif /* MR_TRAY_BRIDGE_H */

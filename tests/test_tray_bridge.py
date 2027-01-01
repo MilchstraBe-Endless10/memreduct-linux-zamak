@@ -19,7 +19,9 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import zlib
 
@@ -42,18 +44,23 @@ class TrayBridgeTest(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="memreduct-tray-")
         cls.stub_lib = os.path.join(cls.tmp, "libtray_stub.so")
         _cc(os.path.join(TESTS, "tray_stub.c"), out=cls.stub_lib)
+        gio_flags = subprocess.run(
+            ["pkg-config", "--cflags", "--libs", "gio-2.0"],
+            check=True, capture_output=True, text=True,
+        ).stdout.split()
         cls.bridge_lib = os.path.join(cls.tmp, "libtray_test.so")
         _cc(os.path.join(TESTS, "tray_gtk_stub.c"),
             os.path.join(NATIVE, "tray_bridge.c"),
             out=cls.bridge_lib,
             extra=["-DMR_TRAY_TESTING",
                    f'-DMR_TRAY_TEST_LIB="{cls.stub_lib}"',
-                   "-I", NATIVE, "-ldl"])
+                   "-I", NATIVE, "-ldl", *gio_flags])
         i64 = ctypes.c_int64
 
         cls.lib = ctypes.CDLL(cls.bridge_lib)
         for name in ("mr_tray_probe", "mr_tray_start_default", "mr_tray_update",
-                     "mr_tray_poll", "mr_tray_test_activate_show",
+                     "mr_tray_poll", "mr_tray_host_available",
+                     "mr_tray_test_activate_show",
                      "mr_tray_test_activate_clean", "mr_tray_test_activate_quit",
                      "mr_tray_test_reset", "mr_tray_test_history_len",
                      "tray_gtk_menu_child_count",
@@ -95,6 +102,7 @@ class TrayBridgeTest(unittest.TestCase):
         self.runtime = tempfile.mkdtemp(prefix="memreduct-tray-runtime-")
         self.previous_runtime = os.environ.get("XDG_RUNTIME_DIR")
         os.environ["XDG_RUNTIME_DIR"] = self.runtime
+        self.previous_bus = os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
         self.addCleanup(self._restore_runtime)
 
     def _restore_runtime(self):
@@ -102,10 +110,93 @@ class TrayBridgeTest(unittest.TestCase):
             os.environ.pop("XDG_RUNTIME_DIR", None)
         else:
             os.environ["XDG_RUNTIME_DIR"] = self.previous_runtime
+        if self.previous_bus is None:
+            os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+        else:
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = self.previous_bus
         shutil.rmtree(self.runtime, ignore_errors=True)
 
     def _status(self):
         return self.lib.mr_tray_test_status_text().decode("utf-8")
+
+    def test_tray_host_probe_requires_session_bus_and_host(self):
+        self.assertEqual(self.lib.mr_tray_host_available(), 0)
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/memreduct-bus"
+        try:
+            self.assertEqual(self.lib.mr_tray_host_available(), 0)
+        finally:
+            os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+
+    def test_tray_host_probe_detects_registered_status_notifier_host(self):
+        daemon = shutil.which("dbus-daemon")
+        if daemon is None:
+            self.skipTest("dbus-daemon unavailable")
+        probe = subprocess.run(
+            [sys.executable, "-c", "import dbus, gi"], capture_output=True, text=True)
+        if probe.returncode != 0:
+            self.skipTest("python3 dbus/gi unavailable")
+        watcher_source = r"""
+import dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+bus = dbus.SessionBus()
+name = dbus.service.BusName("org.kde.StatusNotifierWatcher", bus)
+class Watcher(dbus.service.Object):
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+    def Get(self, iface, prop):
+        if prop == "IsStatusNotifierHostRegistered":
+            return dbus.Boolean(True)
+        raise dbus.exceptions.DBusException("unknown property")
+    @dbus.service.method("org.kde.StatusNotifierWatcher", in_signature="s", out_signature="")
+    def RegisterStatusNotifierItem(self, service):
+        pass
+    @dbus.service.method("org.kde.StatusNotifierWatcher", in_signature="", out_signature="b")
+    def IsStatusNotifierHostRegistered(self):
+        return True
+Watcher(bus, "/StatusNotifierWatcher")
+print("READY", flush=True)
+GLib.MainLoop().run()
+"""
+        started = subprocess.run(
+            [daemon, "--session", "--fork", "--nopidfile", "--print-address=1", "--print-pid=1"],
+            check=True, capture_output=True, text=True)
+        address, daemon_pid = started.stdout.splitlines()[:2]
+        watcher = subprocess.Popen(
+            [sys.executable, "-c", watcher_source],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
+        try:
+            ready = watcher.stdout.readline().strip()
+            if ready != "READY":
+                watcher.terminate()
+                try:
+                    watcher.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    watcher.kill()
+                    watcher.wait(timeout=3)
+                self.fail("fake watcher did not start: " + watcher.stderr.read())
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
+            available = 0
+            for _ in range(50):
+                available = self.lib.mr_tray_host_available()
+                if available == 1:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(available, 1)
+        finally:
+            os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
+            watcher.terminate()
+            try:
+                watcher.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                watcher.kill()
+                watcher.wait(timeout=3)
+            watcher.stdout.close()
+            watcher.stderr.close()
+            try:
+                os.kill(int(daemon_pid), 15)
+            except ProcessLookupError:
+                pass
 
     def _icon(self):
         return self.stub.tray_stub_last_icon().decode("utf-8")

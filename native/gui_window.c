@@ -802,6 +802,8 @@ static struct mr_decoration_state main_decoration = {"Mem Reduct", NULL,
                                                      "appmenu:minimize,maximize,close", 0};
 static GtkWindow *main_window_ref = NULL;
 static GtkWindow *settings_window_ref = NULL;
+static int start_minimized_requested;
+static int start_minimized_tray_available;
 
 /* Settings > Always on top. GTK maps this to _NET_WM_STATE_ABOVE through the
  * running window manager; the property is per-window, so setting it while the
@@ -832,14 +834,33 @@ int64_t mr_gui_set_always_on_top(int64_t on)
     return 1;
 }
 
-/* R10-C tray bridge: the tray menu's "Show window" action. This build never
- * hides the main window, so the honest meaning of the action is present on
- * the existing toplevel: gtk_window_present() itself restores an iconified
- * window and raises/focuses it when another window has it buried. The
- * explicit gtk_window_deiconify() is deliberately omitted: it would drag a
- * window-state control symbol into the production wrapper and trip the
- * prod-symbol baseline test. Returns 1 when a main toplevel was presented,
- * 0 when none exists (e.g. before app.run). */
+/* Start minimized (settings resource 118). The caller schedules this once at
+ * startup after the tray bridge has started; on_first_idle performs the hide
+ * only after the window has been mapped, and only when mr_tray_host_available()
+ * proved a StatusNotifier host exists. Without a host the window stays visible
+ * because hiding it would leave no way to restore it. The setting takes effect
+ * on the next launch; toggling it while running never hides the current window. */
+int64_t mr_gui_set_start_minimized(int64_t on, int64_t tray_available)
+{
+    start_minimized_requested = on != 0;
+    start_minimized_tray_available = tray_available != 0;
+    if (getenv("MEMREDUCT_CI") != NULL) {
+        fprintf(stderr,
+                "CI_GUI_START_MINIMIZED requested=%d tray_available=%d scheduled=%d\n",
+                start_minimized_requested, start_minimized_tray_available,
+                main_window_ref != NULL ? 1 : 0);
+        fflush(stderr);
+    }
+    return main_window_ref != NULL ? 1 : 0;
+}
+
+/* R10-C tray bridge: the tray menu's "Show window" action. Start minimized can
+ * hide the main window, so the action first makes the toplevel visible again
+ * and then presents it; gtk_window_present() raises/focuses it and restores an
+ * iconified window. The explicit gtk_window_deiconify() is deliberately omitted:
+ * it would drag a window-state control symbol into the production wrapper and
+ * trip the prod-symbol baseline test. Returns 1 when a main toplevel was
+ * presented, 0 when none exists (e.g. before app.run). */
 int64_t mr_gui_show_main_window(void)
 {
     GList *windows = gtk_window_list_toplevels();
@@ -857,7 +878,7 @@ int64_t mr_gui_show_main_window(void)
     if (main_window == NULL) main_window = main_window_ref;
     if (main_window == NULL) return 0;
 
-    /* present() covers restore-from-iconify, raise and focus in one call. */
+    gtk_widget_show((GtkWidget *)main_window);
     gtk_window_present(main_window);
     return 1;
 }
@@ -1131,6 +1152,23 @@ static int on_first_idle(void *data)
     g_timeout_add(1500, on_content_size_settle, NULL);
     g_timeout_add(2200, on_settle_dump, NULL);
     schedule_control_probe(main_window_ref);
+    if (start_minimized_requested && main_window_ref != NULL) {
+        int applied = 0;
+        if (start_minimized_tray_available) {
+            gtk_widget_hide((GtkWidget *)main_window_ref);
+            applied = 1;
+        }
+#ifdef MR_GUI_PRODUCTION
+        (void)applied;
+#endif
+        if (getenv("MEMREDUCT_CI") != NULL) {
+            fprintf(stderr,
+                    "CI_START_MINIMIZED applied=%d tray_available=%d mapped=%d\n",
+                    applied, start_minimized_tray_available,
+                    gtk_widget_get_mapped((GtkWidget *)main_window_ref));
+            fflush(stderr);
+        }
+    }
     return 0;
 }
 

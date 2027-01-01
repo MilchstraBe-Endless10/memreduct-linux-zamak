@@ -211,11 +211,12 @@ class AutostartUiWiringTest(unittest.TestCase):
     def test_manifest_lists_autostart_store(self):
         self.assertIn('"native/autostart_store.c"', (ROOT / "zam.toml").read_text())
 
-    def test_resource_117_is_enabled_and_others_stay_disabled(self):
+    def test_resources_117_and_118_are_enabled_and_others_stay_disabled(self):
         resources = RESOURCES_ZM.read_text()
-        line = next(l for l in resources.splitlines() if 'id == 117:' in l and 'item(' in l)
-        self.assertTrue(line.rstrip().endswith(", true)"))
-        for disabled_id in (118, 119, 121):
+        for enabled_id in (117, 118):
+            line = next(l for l in resources.splitlines() if f'id == {enabled_id}:' in l and 'item(' in l)
+            self.assertTrue(line.rstrip().endswith(", true)"), line)
+        for disabled_id in (119, 121):
             line = next(l for l in resources.splitlines() if f'id == {disabled_id}:' in l and 'item(' in l)
             self.assertTrue(line.rstrip().endswith(", false)"), line)
 
@@ -230,7 +231,7 @@ class AutostartUiWiringTest(unittest.TestCase):
         self.assertIn("elif action == 21:\n        persist_autostart(s, s.settings.autostart)", main)
         self.assertIn("let initial_autostart = mr_autostart_enabled() == 1", main)
         self.assertIn("s.autostart = mr_autostart_enabled() == 1", main)
-        self.assertIn("settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, initial_autostart, preferences_status)", main)
+        self.assertIn("settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, initial_autostart, initial_start_minimized, preferences_status)", main)
         self.assertIn("CI_AUTOSTART enabled={initial_autostart} source=entry", main)
 
     def test_settings_ui_toggles_autostart_and_reports_action(self):
@@ -252,11 +253,12 @@ class AutostartUiWiringTest(unittest.TestCase):
         self.assertIn("disabled_file_removed=true", script)
         self.assertNotIn("Clicking disabled resource 117", script)
 
-    def test_status_doc_marks_autostart_implemented_and_keeps_start_minimized_open(self):
+    def test_status_doc_marks_autostart_and_start_minimized_implemented(self):
         doc = (ROOT / "docs" / "UI-PARITY-STATUS.md").read_text()
         self.assertIn("Autostart (Load on system startup)", doc)
         self.assertIn("Start minimized", doc)
-        self.assertIn("NOT IMPLEMENTED", doc)
+        self.assertIn("| Start minimized | Implemented in this change |", doc)
+        self.assertIn("| Minimize to tray / tray close behavior | NOT IMPLEMENTED |", doc)
         self.assertIn("Shift+Tab reverse navigation", doc)
 
 

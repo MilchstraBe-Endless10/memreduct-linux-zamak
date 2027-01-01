@@ -99,6 +99,7 @@ void gtk_menu_item_set_label(GtkMenuItem *menu_item, const char *label)
     }
 }
 
+__attribute__((visibility("hidden")))
 unsigned long g_signal_connect_data(void *instance, const char *detailed_signal,
                                     void (*handler)(void), void *data,
                                     void *destroy_data, int connect_flags)

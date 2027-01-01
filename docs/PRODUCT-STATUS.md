@@ -1,9 +1,16 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-01 UI parity — 最小化启动（Issue #3）
+
+- 设置项 118「Start minimized」启用：偏好 schema 2 新增稀疏布尔 `start_minimized`（默认 0，保持默认 36 字节文件不变；非法参数拒绝，非法序列化值判损坏，重置清除扩展）。设置页复选框在显式点击或聚焦 Space 后通过 action 22 持久化，仅下次启动生效。
+- 启动时 `mr_gui_set_start_minimized` 在主窗口首次 idle 映射后、仅当托盘桥已启动且 `mr_tray_host_available()` 通过会话 D-Bus 确认 `org.kde.StatusNotifierWatcher`（或 freedesktop 旧名）的 `IsStatusNotifierHostRegistered=true` 才隐藏主窗口；无总线、查询失败或无宿主时保持窗口可见，避免无法恢复。托盘「显示主窗口」通过 `gtk_widget_show` + `gtk_window_present` 恢复隐藏窗口；生产 wrapper 不引入窗口状态控制符号。
+- `scripts/ci/p3a-preferences-xvfb.sh` 验证点击 118 写入稀疏 `start_minimized=1`，无会话总线的重启后设置保留且主窗口仍可见（安全回落），再关闭恢复规范 33 字节；`tests/test_start_minimized.py` 与 `tests/test_tray_bridge.py` 覆盖存储、校验、接线与宿主探测。
+- 仍未完成：全局热键、最小化到托盘/托盘关闭行为、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
+
 ## 2027-01-01 UI parity — 用户级 XDG 开机自启（Issue #3）
 
 - 新增 `native/autostart_store.{c,h}`：只操作用户级 `$XDG_CONFIG_HOME/autostart/memreduct-zamak.desktop`（XDG 未设或为相对路径时回落 `$HOME/.config/autostart/memreduct-zamak.desktop`），不写偏好配置、系统路径或 root 服务；以 `openat2`/`O_NOFOLLOW` 与所有权、权限检查拒绝 symlink、非当前用户所有或 group/world writable 的 root/目录/条目，临时文件+`fsync`+`rename`+目录 `fsync` 原子写入，`Exec` 使用 `/proc/self/exe` 并按 Desktop Entry 规则引用与转义。
-- 设置项 117「Load on system startup」启用：启动时从实际条目读取勾选状态；只有用户显式点击或聚焦后按 Space 才通过 action 21 创建/删除条目，并回读实际状态更新状态栏；不修改偏好文件。118「Start minimized」、119「Skip UAC」、121「Periodically check for updates」保持禁用。
+- 设置项 117「Load on system startup」启用：启动时从实际条目读取勾选状态；只有用户显式点击或聚焦后按 Space 才通过 action 21 创建/删除条目，并回读实际状态更新状态栏；不修改偏好文件。119「Skip UAC」、121「Periodically check for updates」保持禁用（118「Start minimized」已在上一节实现）。
 - `scripts/ci/p3a-preferences-xvfb.sh` 在隔离 XDG 目录验证点击 117 创建当前用户所有、非 symlink、含 `[Desktop Entry]`/带引号 `Exec`/`X-GNOME-Autostart-enabled=true` 的条目且偏好文件哈希不变，再次点击删除条目；新增 `tests/test_autostart_store.py` 覆盖 native 桥、拒绝路径、XDG/HOME 回落与 UI 接线。
 - 仍未完成：最小化启动（118）、全局热键、最小化到托盘、真实托盘宿主与 sparkline 绘制、更新检查、全页像素对照（仍 NOT PASS）；详见 `docs/UI-PARITY-STATUS.md`。未发布新版本，v0.4.0-beta.2 产物不变。
 

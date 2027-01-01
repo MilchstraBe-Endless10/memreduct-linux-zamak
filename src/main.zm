@@ -545,6 +545,8 @@ extern fn mr_preferences_set_language(language: i64) -> i64
 extern fn mr_preferences_set_theme(theme: i64) -> i64
 extern fn mr_preferences_set_always_on_top(always_on_top: i64) -> i64
 extern fn mr_preferences_set_confirm_clear(confirm_clear: i64) -> i64
+extern fn mr_preferences_start_minimized() -> i64
+extern fn mr_preferences_set_start_minimized(start_minimized: i64) -> i64
 # User-level XDG autostart entry (Load on system startup, resource 117).
 # Scalar-only FFI; the C bridge owns the fixed path and refuses unsafe objects.
 extern fn mr_autostart_enabled() -> i64
@@ -580,6 +582,7 @@ extern fn mr_gui_set_always_on_top(on: i64) -> i64
 # wrapper instead of passing C strings across the FFI boundary.
 extern fn mr_tray_probe() -> i64
 extern fn mr_tray_start_default(zh: i64) -> i64
+extern fn mr_tray_host_available() -> i64
 extern fn mr_tray_poll() -> i64
 # Face refresh: percent/tier/psi in the bridge's quantity convention
 # (percent*100 clamped 0..10000, tier already computed by tray.tray_tier,
@@ -589,6 +592,7 @@ extern fn mr_tray_update(percent_hundredths: i64, tier: i64, psi_centi: i64, zh:
 # Shows the main window from the tray menu (deiconify + present, see
 # native/gui_window.c). Returns 1 when a main toplevel was presented.
 extern fn mr_gui_show_main_window() -> i64
+extern fn mr_gui_set_start_minimized(on: i64, tray_available: i64) -> i64
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
 extern fn mr_gui_settings_scroll_x() -> i64
@@ -744,6 +748,7 @@ struct MainWindow:
     always_on_top: bool
     confirm_clear: bool
     autostart: bool
+    start_minimized: bool
     settings_open: bool
     settings: settings_ui.State
     # Q17 per-app high-pressure reclaim. `pulse_view` is 0 (no panel), 1 (panel
@@ -1113,13 +1118,15 @@ fn persist_theme(s: &mut MainWindow, theme: i64):
 fn sync_persisted_window_preferences(s: &mut MainWindow):
     let stored_top = mr_preferences_always_on_top()
     let stored_confirm = mr_preferences_confirm_clear()
+    let stored_start_minimized = mr_preferences_start_minimized()
     if stored_top == 0 or stored_top == 1: s.always_on_top = stored_top == 1
     if stored_confirm == 0 or stored_confirm == 1: s.confirm_clear = stored_confirm == 1
+    if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
     s.autostart = mr_autostart_enabled() == 1
     let applied = mr_gui_set_always_on_top(if s.always_on_top: 1 else: 0)
     if s.test_mode: mr_runtime_emit(f"CI_KEEP_ABOVE enabled={s.always_on_top} applied={applied != 0} source=preferences")
     if s.settings_open:
-        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, s.autostart, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
+        settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, s.autostart, s.start_minimized, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
 
 fn persist_always_on_top(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
@@ -1131,6 +1138,12 @@ fn persist_confirm_clear(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
     let result = mr_preferences_set_confirm_clear(value)
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=confirm_clear value={value} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+
+fn persist_start_minimized(s: &mut MainWindow, on: bool):
+    let value = if on: 1 else: 0
+    let result = mr_preferences_set_start_minimized(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=start_minimized value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
 
 fn autostart_feedback(zh: bool, enabled: bool, result: i64) -> string:
@@ -5595,9 +5608,9 @@ fn sample_for_ui(s: &mut MainWindow) -> memory.Snapshot!string:
         fail "injected non-privileged CI sample failure"
     memory.sample()?
 
-fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool, autostart: bool, load_status: i64) -> settings_ui.State:
+fn settings_initial(test_mode: bool, always_on_top: bool, confirm_clear: bool, autostart: bool, start_minimized: bool, load_status: i64) -> settings_ui.State:
     let mut settings = settings_ui.initial(test_mode)
-    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear, autostart, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
+    settings_ui.set_preferences(&mut settings, always_on_top, confirm_clear, autostart, start_minimized, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
     settings_ui.set_load_status(&mut settings, load_status)
     settings
 
@@ -5615,7 +5628,9 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
     s.pressed = 0.0
     if open:
         s.autostart = mr_autostart_enabled() == 1
-        s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear, s.autostart, s.preferences_load_status)
+        let stored_start_minimized = mr_preferences_start_minimized()
+        if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
+        s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear, s.autostart, s.start_minimized, s.preferences_load_status)
         s.settings.status = preferences_load_feedback(s.zh, s.preferences_load_status)
         let widget_preview = mr_runtime_widget_preview_resource()
         if widget_preview != 0:
@@ -6715,6 +6730,7 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
             elif action == 19: persist_auto_psi_guard_centi(s, s.settings.auto_psi_guard_centi)
             elif action == 20: persist_auto_mechanism_mask(s, s.settings.auto_mechanism_mask)
             elif action == 21: persist_autostart(s, s.settings.autostart)
+            elif action == 22: persist_start_minimized(s, s.settings.start_minimized)
             if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target} action={action}")
         s.settings_canvas.redraw()
         s.canvas.redraw()
@@ -6762,6 +6778,8 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         persist_auto_mechanism_mask(s, s.settings.auto_mechanism_mask)
     elif action == 21:
         persist_autostart(s, s.settings.autostart)
+    elif action == 22:
+        persist_start_minimized(s, s.settings.start_minimized)
     s.settings_canvas.redraw()
     s.canvas.redraw()
 
@@ -6825,6 +6843,7 @@ fn main():
     let mut initial_dark = false
     let mut initial_always_on_top = false
     let mut initial_confirm_clear = true
+    let mut initial_start_minimized = false
     # F-05 默认为关：读不出设置时 initial_auto_enabled 保持 false。这里只读不写
     # —— 缺失的设置文件不能因为「自动模式有默认值」而被创建出来。
     let mut initial_auto_enabled = false
@@ -6835,6 +6854,7 @@ fn main():
         initial_dark = mr_preferences_theme() == 1
         initial_always_on_top = mr_preferences_always_on_top() == 1
         initial_confirm_clear = mr_preferences_confirm_clear() != 0
+        initial_start_minimized = mr_preferences_start_minimized() == 1
         initial_auto_enabled = mr_preferences_auto_enabled() == 1
         let stored_threshold = mr_preferences_auto_threshold()
         let stored_cooldown = mr_preferences_auto_cooldown_min()
@@ -6883,7 +6903,7 @@ fn main():
         mr_runtime_emit(f"CI_FONT_POLICY result={font_policy} family={font_family} size_pt=8")
         mr_runtime_emit(f"CI_MAIN_BACKGROUND initialized={main_background_ready}")
         mr_runtime_emit(f"CI_KEEP_ABOVE enabled={initial_top_value} applied={main_keep_above != 0} source=preferences")
-        mr_runtime_emit(f"CI_PREFERENCES_EXTENDED always_on_top={initial_top_value} confirm_clear={initial_confirm_value}")
+        mr_runtime_emit(f"CI_PREFERENCES_EXTENDED always_on_top={initial_top_value} confirm_clear={initial_confirm_value} start_minimized={initial_start_minimized}")
         mr_runtime_emit(f"CI_AUTOSTART enabled={initial_autostart} source=entry")
         mr_runtime_emit(f"CI_PREFERENCES load_status={preferences_status} language={initial_language_value} theme={initial_theme_value} can_save={mr_preferences_can_save() != 0}")
         mr_runtime_emit(f"CI_CLEAN_SIM enabled={clean_simulation} mock_bridge_connected={clean_simulation} production_bridge_connected={clean_production}")
@@ -6954,11 +6974,12 @@ fn main():
         bal_scope_index: -1, bal_scope_count: 0, bal_scope_scroll: 0, bal_focus: 0,
         preferences_load_status: preferences_status,
         always_on_top: initial_always_on_top, confirm_clear: initial_confirm_clear, autostart: initial_autostart,
+        start_minimized: initial_start_minimized,
         auto_enabled: initial_auto_enabled, auto_threshold: initial_auto_threshold,
         auto_cooldown_min: initial_auto_cooldown_min,
         auto_tick_ms: -1, auto_last_run_ms: -1,
         auto_last_reason: "disabled", auto_ticks: 0, auto_runs: 0, auto_trace_last: "",
-        settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, initial_autostart, preferences_status),
+        settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, initial_autostart, initial_start_minimized, preferences_status),
         pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
         flow_risk_ok: false,
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,
@@ -7059,8 +7080,15 @@ fn main():
     # tick(). probe/start 每个都只在进程里跑一次，不构成轮询。
     let tray_probe = mr_tray_probe()
     let tray_started = mr_tray_start_default(if initial_zh: 1 else: 0)
+    let mut start_minimized_tray_host = 0
+    if initial_start_minimized and tray_started == 1:
+        start_minimized_tray_host = mr_tray_host_available()
+    let start_minimized_scheduled = mr_gui_set_start_minimized(
+        if initial_start_minimized: 1 else: 0,
+        if start_minimized_tray_host == 1: 1 else: 0)
     if test_mode:
         mr_runtime_emit(f"CI_TRAY_START probe={tray_probe} started={tray_started}")
+        mr_runtime_emit(f"CI_START_MINIMIZED requested={initial_start_minimized} tray_started={tray_started == 1} tray_host={start_minimized_tray_host == 1} scheduled={start_minimized_scheduled != 0}")
     if mr_runtime_start_balanced_picker() != 0:
         bal_refresh(&mut state)
         bal_rescan(&mut state)

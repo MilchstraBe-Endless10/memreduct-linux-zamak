@@ -85,6 +85,39 @@ extern unsigned long g_signal_connect_data(
     void *destroy_data,
     int connect_flags);
 
+/* GIO is already linked transitively by GTK3; declare the few D-Bus entry
+ * points used for the read-only tray-host probe structurally, matching the
+ * header-free bridge idiom above. */
+typedef struct _GDBusConnection GDBusConnection;
+typedef struct _GVariant GVariant;
+extern GDBusConnection *g_dbus_connection_new_for_address_sync(
+    const char *address,
+    int flags,
+    void *observer,
+    void *cancellable,
+    void **error);
+extern int g_dbus_connection_close_sync(GDBusConnection *connection,
+                                        void *cancellable,
+                                        void **error);
+extern GVariant *g_dbus_connection_call_sync(
+    GDBusConnection *connection,
+    const char *bus_name,
+    const char *object_path,
+    const char *interface_name,
+    const char *method_name,
+    GVariant *parameters,
+    const void *reply_type,
+    int flags,
+    int timeout_msec,
+    void *cancellable,
+    void **error);
+extern GVariant *g_variant_new(const char *format_string, ...);
+extern GVariant *g_variant_get_child_value(GVariant *value, size_t index);
+extern GVariant *g_variant_get_variant(GVariant *value);
+extern int g_variant_get_boolean(GVariant *value);
+extern void g_variant_unref(GVariant *value);
+extern void g_object_unref(void *object);
+
 /* libayatana-appindicator3 entry points, resolved with dlsym. */
 typedef void *(*MrAppIndicatorNew)(const char *id, const char *icon_name, int category);
 typedef void (*MrAppIndicatorSetStatus)(void *indicator, int status);
@@ -102,6 +135,10 @@ typedef void (*MrAppIndicatorSetIconThemePath)(void *indicator, const char *icon
  * AppIndicatorStatus); the library is dlopened so the enums are not includeable. */
 #define MR_APP_INDICATOR_CATEGORY_APPLICATION_STATUS 0
 #define MR_APP_INDICATOR_STATUS_ACTIVE 1
+
+/* G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT (1<<0) |
+   G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION (1<<3). */
+#define MR_GDBUS_CONNECTION_FLAGS_CLIENT_BUS 9
 
 #ifdef MR_TRAY_TESTING
 /* Test seam: the single candidate is the stub library path baked in at
@@ -693,6 +730,73 @@ int64_t mr_tray_update(int64_t percent_hundredths, int64_t tier, int64_t psi_cen
         tray_set_tier_icon(clamped_tier);
     }
     return 1;
+}
+
+/* Read-only tray-host probe for Start minimized. libappindicator can be
+ * loaded and create an indicator even when no StatusNotifier host is
+ * registered; hiding the only window in that state would leave the app with
+ * no way back. Query the session bus for the watcher's host property before
+ * allowing the startup hide. No DBus address or a failed query answers 0, so
+ * the caller keeps the main window visible. */
+static int tray_watcher_host_registered(GDBusConnection *connection,
+                                        const char *service,
+                                        const char *interface_name)
+{
+    GVariant *parameters = g_variant_new("(ss)", interface_name,
+                                         "IsStatusNotifierHostRegistered");
+    if (parameters == NULL) {
+        return 0;
+    }
+    GVariant *result = g_dbus_connection_call_sync(
+        connection,
+        service,
+        "/StatusNotifierWatcher",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        parameters,
+        NULL,
+        0,
+        500,
+        NULL,
+        NULL);
+    if (result == NULL) {
+        return 0;
+    }
+    int registered = 0;
+    GVariant *boxed = g_variant_get_child_value(result, 0);
+    if (boxed != NULL) {
+        GVariant *value = g_variant_get_variant(boxed);
+        if (value != NULL) {
+            registered = g_variant_get_boolean(value) != 0;
+            g_variant_unref(value);
+        }
+        g_variant_unref(boxed);
+    }
+    g_variant_unref(result);
+    return registered;
+}
+
+int64_t mr_tray_host_available(void)
+{
+    const char *address = getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == NULL || address[0] == '\0') {
+        return 0;
+    }
+    GDBusConnection *connection = g_dbus_connection_new_for_address_sync(
+        address, MR_GDBUS_CONNECTION_FLAGS_CLIENT_BUS, NULL, NULL, NULL);
+    if (connection == NULL) {
+        return 0;
+    }
+    int available = tray_watcher_host_registered(
+        connection, "org.kde.StatusNotifierWatcher", "org.kde.StatusNotifierWatcher");
+    if (available == 0) {
+        available = tray_watcher_host_registered(
+            connection, "org.freedesktop.StatusNotifierWatcher",
+            "org.freedesktop.StatusNotifierWatcher");
+    }
+    (void)g_dbus_connection_close_sync(connection, NULL, NULL);
+    g_object_unref(connection);
+    return available ? 1 : 0;
 }
 
 int64_t mr_tray_poll(void)

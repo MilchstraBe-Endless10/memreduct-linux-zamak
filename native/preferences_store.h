@@ -118,6 +118,11 @@ int64_t mr_preferences_set_auto_mechanism_mask(int64_t mask);
    Sparse like the other schema 2 fields, so a default file stays 36 bytes. */
 int64_t mr_preferences_clean_target_tenths(void);
 int64_t mr_preferences_set_clean_target_tenths(int64_t tenths);
+/* Start minimized: hide the main window at launch only when a StatusNotifier
+   host is available (the tray "Show window" action restores it). Sparse like
+   the other schema 2 fields; default 0 keeps the canonical 36-byte file. */
+int64_t mr_preferences_start_minimized(void);
+int64_t mr_preferences_set_start_minimized(int64_t start_minimized);
 int64_t mr_preferences_reset(void);
 /* ADR-0004 section 3: explicit "back up and restore defaults" recovery.
    Only a readable corrupt file or a future-schema file can be recovered: the
