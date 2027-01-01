@@ -1,6 +1,6 @@
 # R22 — v0.4.0-beta.2 发布准备与发布记录
 
-状态：**v0.4.0-beta.1 已发布；v0.4.0-beta.2 发布准备进行中（PR #87 已合并到 `main`，产物与说明见第 8 节）。**
+状态：**v0.4.0-beta.2 已发布（2027-01-01；PR #88 已合并到 `main`，产物与说明见第 8 节）；v0.4.0-beta.1 为历史发布。**
 日期：2027-01-01；Issue #79；基线：`main` @ `669c4e9b26776c6aa55287bd3e70eb6b20bb83fe`（PR #87 合并提交；v0.4.0-beta.1 基线为 `7cc2f5d`）。
 
 ## 1. 发布决定
@@ -79,7 +79,13 @@ R11 之后的 Draft 堆叠链按顺序转 Ready、改 base 为 `main` 并用 mer
 ## 8. v0.4.0-beta.2 发布记录
 
 - 版本：`v0.4.0-beta.2`（第二个公开测试版）；`zam.toml` manifest 保持 `0.4.0`；发布说明 `docs/release-notes/v0.4.0-beta.2.{en,zh-CN}.md`。
-- PR：`release/v0.4.0-beta.2` → `main`（发布准备 PR，合并后记录）；`main` 基线 `669c4e9`。
+- PR：`release/v0.4.0-beta.2` → `main`（发布准备 PR #88，已合并为 `e390dbcb583a9259f1e57c669ffdb5a5ef499103`）；`main` 基线 `669c4e9`。
 - 产物：与 v0.4.0-beta.1 逐字节相同——GUI `1edea555ea881c5ecc0bd02faaed42d93143fa0f7a551c39853a8fc090d71b99`（2,940,304 B）、helper `00d0debcdd8204eeeedabdbbca2a7d0236da3acdf7e8d182c130bc2574f34e68`、policy `1f4eced31a2c8da2fb9f67f7af3c5c8e518d95f8138ad7441f43396a5394b029`；原生源码与 manifest 未变；安装器预检与 manifest 在 beta.2 树上复验通过。
 - Tarball：`artifacts/release-prep/release/memreduct-zamak-0.4.0-beta.2-x86_64.tar.gz`；SHA-256：`82a8775a7db73c5ffc5f826c7117d0b716ad44102e296551beb850d197886d49`；`packaging/PKGBUILD.release` 绑定该 SHA-256。
 - R19-C 结果见第 7 节（完整 10/10、无安全违规、verdict INCONCLUSIVE、不宣称净收益）。
+
+## 9. 发布后 R19-C 机制端点与窗口分析（2027-01-01）
+
+- 在 v0.4.0-beta.2 发布后，R19-C 分析脚本增加独立机制端点（`mechanism_verdict`/`mechanism_supported`/`claims.scope_file_reduction_claimed`），主判定仍以宿主 MemAvailable T1 为准；安全门未放宽，生产二进制与 tarball 未改变。
+- 对 `~/.capy/work/r19c-mlock-full-out/records.json` 只读重分析，派生文件 `~/.capy/work/r19c-mlock-full-out-analysis-mechanism.json`（SHA-256 `9ffd99d93a4024cb831e123ec21b39286aceb86fe3873fdc7ec4fb0c37e9dbd2`）；原始 manifest 四项校验全部 OK。宿主 `verdict=INCONCLUSIVE`、`net_benefit_claimed=false` 不变；机制端点 `PASS`：Quick T1 scope file Control 校正均值 `-113.64 MiB`（95% CI `[-145.91, -81.37]`），Smart `-120.16 MiB`（95% CI `[-161.28, -79.04]`）。
+- 30/60/300 s 窗口探索见 `docs/R19-C-EFFECT-EXPERIMENT.md` 第 5 节：Control 原始 MemAvailable 漂移均值 T1/30/60/300 为 `-77.71/-421.96/-434.35/-411.11 MiB`，stdev 约 93–260 MiB；仅 Smart 60s 的 95% CI `[+40.33, +437.51] MiB` 不跨 0，属于单一非主终点窗口，不能作为 PASS；不宣称持续收益或净收益。

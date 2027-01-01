@@ -515,6 +515,62 @@ class R19CAnalysisTest(unittest.TestCase):
         self.assertIn("benefit_not_distinguishable_from_drift", out["reasons"])
         self.assertFalse(out["claims"]["net_benefit_claimed"])
 
+    def test_scope_mechanism_endpoint_is_separate_from_host_benefit(self):
+        records = make_records(quick_gain=0, smart_gain=0)
+        for rec in records:
+            if rec["arm"] in ("quick", "smart"):
+                for key in ("t1", "30", "60", "300"):
+                    rec["samples"][key]["scope"]["file"] = 192 * MIB
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertTrue(out["mechanism_supported"])
+        self.assertEqual(out["mechanism_verdict"], "PASS")
+        self.assertFalse(out["claims"]["net_benefit_claimed"])
+        self.assertTrue(out["claims"]["scope_file_reduction_claimed"])
+        for arm in ("quick", "smart"):
+            verdict = out["arm_verdicts"][arm]
+            self.assertTrue(verdict["scope_reduction_supported"])
+            self.assertEqual(verdict["mechanism_verdict"], "PASS")
+            self.assertLessEqual(verdict["t1_scope_file_adjusted"]["mean"],
+                                 -64 * MIB)
+            self.assertLess(verdict["t1_scope_file_adjusted"]["ci95_high"], 0)
+
+    def test_mechanism_endpoint_requires_scope_reduction_in_both_arms(self):
+        records = make_records(quick_gain=0, smart_gain=0)
+        for rec in records:
+            if rec["arm"] == "quick":
+                for key in ("t1", "30", "60", "300"):
+                    rec["samples"][key]["scope"]["file"] = 192 * MIB
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "INCONCLUSIVE")
+        self.assertFalse(out["mechanism_supported"])
+        self.assertEqual(out["mechanism_verdict"], "INCONCLUSIVE")
+        self.assertTrue(out["arm_verdicts"]["quick"]["scope_reduction_supported"])
+        self.assertFalse(out["arm_verdicts"]["smart"]["scope_reduction_supported"])
+        self.assertFalse(out["claims"]["scope_file_reduction_claimed"])
+
+    def test_mechanism_endpoint_ignores_common_scope_drift(self):
+        records = make_records(quick_gain=0, smart_gain=0)
+        for rec in records:
+            for key in ("t1", "30", "60", "300"):
+                rec["samples"][key]["scope"]["file"] = 192 * MIB
+        out = r19c.analyze(records)
+        self.assertFalse(out["mechanism_supported"])
+        self.assertEqual(out["mechanism_verdict"], "INCONCLUSIVE")
+        self.assertFalse(out["claims"]["scope_file_reduction_claimed"])
+
+    def test_mechanism_endpoint_fails_on_safety_violation(self):
+        records = make_records(quick_gain=0, smart_gain=0, quick_psi=20.0)
+        for rec in records:
+            if rec["arm"] in ("quick", "smart"):
+                for key in ("t1", "30", "60", "300"):
+                    rec["samples"][key]["scope"]["file"] = 192 * MIB
+        out = r19c.analyze(records)
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertEqual(out["mechanism_verdict"], "FAIL")
+        self.assertFalse(out["mechanism_supported"])
+        self.assertFalse(out["claims"]["scope_file_reduction_claimed"])
+
     def test_one_supported_arm_is_partial_inconclusive(self):
         records = make_records(quick_gain=20, smart_gain=0)
         out = r19c.analyze(records)
