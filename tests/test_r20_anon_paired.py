@@ -411,6 +411,8 @@ class R20ClassificationAndAnalysisTest(unittest.TestCase):
         self.assertIn('"--allow-anon"', text)
         self.assertNotIn('"--no-anon"', text)
         self.assertIn("scope_memory_high_then_max", text)
+        self.assertIn("prime_done_monotonic", text)
+        self.assertIn("prime_done, t0_start", text)
 
 
 if __name__ == "__main__":

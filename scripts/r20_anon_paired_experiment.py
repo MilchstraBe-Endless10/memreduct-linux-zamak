@@ -980,11 +980,14 @@ def run_arm(block, arm, args, cfg, plan):
             record["invalid_reasons"].append("anon_priming_failed")
             record["action"] = {"kind": "skipped_priming_failed"}
             return record
+        prime_done = time.monotonic()
+        record["prime_done_monotonic"] = prime_done
         if fixture.get("age_s", 0) > 0:
             time.sleep(fixture["age_s"])
+        time.sleep(0.25)
         t0_start = time.monotonic()
         t0 = r19c.snapshot(fx["cgroup"], fx["progress_path"],
-                           fx["ready"].get("start_monotonic"), t0_start, 1,
+                           prime_done, t0_start, 1,
                            samples_path=fx["samples_path"])
         record["samples"]["t0"] = t0
         t0_gate = r19c._safety_gate(t0, t0, cfg)
