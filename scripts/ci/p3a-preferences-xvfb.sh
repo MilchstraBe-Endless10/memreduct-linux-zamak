@@ -213,7 +213,7 @@ wait_main_window() {
 start_app() {
   local label="$1" config_home="$2"
   app_log="$artifact_dir/$label.log"
-  env HOME="$home_dir" XDG_CONFIG_HOME="$config_home" GDK_BACKEND=x11 GTK_THEME=Adwaita:light \
+  env -u DBUS_SESSION_BUS_ADDRESS HOME="$home_dir" XDG_CONFIG_HOME="$config_home" GDK_BACKEND=x11 GTK_THEME=Adwaita:light \
     GDK_SCALE=1 GDK_DPI_SCALE=1 GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR="$runtime_dir" \
     stdbuf -oL "$app" >"$app_log" 2>&1 &
   app_pid="$!"
@@ -337,7 +337,9 @@ assert_zram_readonly_row() {
 #   在 F-04 之后不再是 Windows-only：它是真的会落盘并跨重启生效的开关；117
 #   「Load on system startup」也已成为显式用户级 XDG autostart 开关（仅用户点击
 #   才写入/删除 $XDG_CONFIG_HOME/autostart/memreduct-zamak.desktop，不写偏好
-#   文件）；真正被产品有意禁用的是 118/119/121，点击只回状态栏，不写任何文件。
+#   文件）；118「Start minimized」现在也会持久化到稀疏 schema-2 偏好，并在
+#   启动时仅当 StatusNotifier 宿主可用才隐藏窗口；真正被产品有意禁用的是
+#   119/121，点击只回状态栏，不写任何文件。
 #   它们当时「点不到」的真因不是本机缺少指针注入、也不是 GTK 吞键，而是设置窗
 #   几何被 pin 成 client 高度 335，canvas 实际只有 548x279，而命中测试仍按
 #   558x335 计算 —— 绘制与命中两套坐标系。修复 native/gui_window.c 之后
@@ -382,16 +384,17 @@ capture_state() {
   sleep 0.1
 }
 assert_config() {
-  local language="$1" theme="$2" label="$3" always_on_top="${4:-}" confirm_clear="${5:-}"
+  local language="$1" theme="$2" label="$3" always_on_top="${4:-}" confirm_clear="${5:-}" start_minimized="${6:-}"
   local expected mode owner
   expected="$runtime_dir/expected-$label.conf"
   # Schema 2 is sparse: the schema line is only bumped when at least one
   # extension line exists, and only non-default lines are ever written.
-  if [[ "${always_on_top:-0}" == 1 || "${confirm_clear:-1}" == 0 ]]; then
+  if [[ "${always_on_top:-0}" == 1 || "${confirm_clear:-1}" == 0 || "${start_minimized:-0}" == 1 ]]; then
     {
       printf 'schema=2\nlanguage=%s\ntheme=%s\n' "$language" "$theme"
       if [[ "${always_on_top:-0}" == 1 ]]; then printf 'always_on_top=1\n'; fi
       if [[ "${confirm_clear:-1}" == 0 ]]; then printf 'confirm_clear=0\n'; fi
+      if [[ "${start_minimized:-0}" == 1 ]]; then printf 'start_minimized=1\n'; fi
     } >"$expected"
   else
     printf 'schema=1\nlanguage=%s\ntheme=%s\n' "$language" "$theme" >"$expected"
@@ -753,6 +756,45 @@ exercise_always_on_top_persists() {
   }
   assert_keep_above false always-on-top-off
   ok "always_on_top_off_bytes=33 previous_sha256=$before_sha now_sha256=$(sha256sum "$config_file" | awk '{print $1}')"
+  close_settings
+}
+exercise_start_minimized_persists_without_tray_host() {
+  local visible
+  open_settings
+  settings_click 50 "$SETTINGS_NAV_TOP"
+  assert_config en light start-minimized-before
+  # 118 is "Start minimized". Clicking it only persists the setting; it must
+  # not hide the currently open window.
+  settings_click 300 77
+  sleep 0.25
+  assert_config en light start-minimized-on 0 1 1
+  close_settings
+  close_app
+  # P3A runs with DBUS_SESSION_BUS_ADDRESS unset, so no StatusNotifier host
+  # exists. The setting must survive the restart, but the main window must
+  # stay visible instead of becoming unreachable.
+  start_app start-minimized-restart "$test_xdg"
+  assert_config en light start-minimized-restart 0 1 1
+  visible="$(xdotool search --onlyvisible --name '^Mem Reduct$' 2>/dev/null | head -n 1 || true)"
+  [[ -n "$visible" ]] || {
+    printf 'Start minimized hid the main window without a tray host.\n' >&2
+    cat "$app_log" >&2
+    return 1
+  }
+  ok "start_minimized_persisted_no_tray_host_window_visible=true"
+  printf 'resource=118 start_minimized=true persisted=true no_tray_host_fallback=visible\n' \
+    | tee -a "$artifact_dir/preferences-state-matrix.txt"
+  open_settings
+  settings_click 50 "$SETTINGS_NAV_TOP"
+  settings_click 300 77
+  sleep 0.25
+  assert_config en light start-minimized-off
+  [[ "$(stat -c '%s' "$config_file")" == 33 ]] || {
+    printf 'Turning start_minimized back off left a non-canonical %s-byte file.\n' \
+      "$(stat -c '%s' "$config_file")" >&2
+    return 1
+  }
+  ok "start_minimized_off_bytes=33"
   close_settings
 }
 exercise_confirmation_cancel_writes_nothing() {
@@ -1196,6 +1238,7 @@ exercise_auto_mode_toggle_and_stop() {
 }
 
 exercise_always_on_top_persists
+exercise_start_minimized_persists_without_tray_host
 exercise_confirmation_cancel_writes_nothing
 exercise_auto_mode_toggle_and_stop
 
@@ -1506,7 +1549,7 @@ printf '\n===== LEG B (GUI-driven persistence, this lane) =====\n'
 printf 'leg_b_passed: main-window View/Language menu mouse path writes and restarts for four states;'
 printf ' settings navigation rows via mouse/keyboard; settings open/close via F2/Escape/Close-button;'
 printf ' settings live-sync redraw; settings window reuse; settings ComboBox mouse+keyboard language select;'
-printf ' disabled-item status feedback with unchanged bytes; Always-on-top click->schema2 bytes->restart keeps _NET_WM_STATE_ABOVE->toggle-off back to 33 bytes;'
+printf ' disabled-item status feedback with unchanged bytes; Always-on-top click->schema2 bytes->restart keeps _NET_WM_STATE_ABOVE->toggle-off back to 33 bytes; Start-minimized click->sparse schema2->restart without tray host keeps main visible->toggle-off back to 33 bytes;'
 printf ' clean confirmation opened and cancelled with zero writes (preferences sha + drop_caches unchanged); Reset confirm dialog cancel+confirm.\n'
 if (( not_run_count > 0 )); then
   printf 'leg_b_not_run=%s (see %s)\n' "$not_run_count" "$artifact_dir/not-run.txt"
@@ -1518,6 +1561,6 @@ if (( not_run_count > 0 )); then
 else
   printf 'leg_b=PASS\n' | tee "$artifact_dir/result.txt"
 fi
-printf 'PASS(real): normal-mode XDG save/restart for all four language/theme pairs; View/theme menu cancel preserved bytes; schema-2 always_on_top persisted across restart; clean confirmation cancel wrote nothing.'
+printf 'PASS(real): normal-mode XDG save/restart for all four language/theme pairs; View/theme menu cancel preserved bytes; schema-2 always_on_top persisted across restart; schema-2 start_minimized persisted with no-tray-host fallback; clean confirmation cancel wrote nothing.'
 printf ' MEMREDUCT_CI was unset throughout; no real user/system config or privileged operation was used.\n'
 printf 'LEG A (preference ABI) is a separate script: scripts/ci/p3a-preferences-abi.sh.\n'

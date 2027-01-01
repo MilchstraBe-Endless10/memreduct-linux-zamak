@@ -6,7 +6,43 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
-## Implemented in this change: user-level XDG autostart
+## Implemented in this change: Start minimized
+
+- `native/preferences_store.{c,h}` add the sparse schema 2 boolean
+  `start_minimized` (default 0, so the canonical default file stays 36 bytes;
+  invalid arguments are rejected, malformed values are corrupt, reset clears
+  the extension).
+- `native/gui_window.c` adds `mr_gui_set_start_minimized(on, tray_available)`.
+  On the first idle after the main window is mapped it hides the window only
+  when the preference is on and a tray host was confirmed; without a host the
+  window stays visible so it cannot become unreachable. The setting takes
+  effect on the next launch. `mr_gui_show_main_window()` calls
+  `gtk_widget_show()` then `gtk_window_present()`, so the tray "Show window"
+  action restores the hidden window; no GTK window-state control symbol is
+  added to the production wrapper.
+- `native/tray_bridge.c` adds `mr_tray_host_available()`: a read-only session
+  D-Bus query for `org.kde.StatusNotifierWatcher` (with a freedesktop-name
+  fallback) property `IsStatusNotifierHostRegistered`. A missing bus address,
+  failed query or unregistered host answers 0.
+- `src/settings_resources.zm` enables resource 118
+  (`IDC_STARTMINIMIZED_CHK`); `src/settings_ui.zm` exposes the checkbox state
+  and returns action 22 from a mouse click or Space on focused resource 118;
+  `src/main.zm` seeds it from the store, persists only on explicit
+  click/Space, and schedules the startup hide after `mr_tray_start_default`.
+  If the tray bridge or host is unavailable, the window stays visible.
+- `scripts/ci/p3a-preferences-xvfb.sh` toggles 118, verifies sparse
+  `start_minimized=1` across a restart with `DBUS_SESSION_BUS_ADDRESS` unset
+  and the main window still visible (no-host fallback), then toggles back to
+  the canonical 33-byte file. `tests/test_start_minimized.py` covers the
+  sparse field, validation/reset, native wiring, the tray-host guard and the
+  P3A contract; `tests/test_tray_bridge.py` pins the no-bus probe and a
+  private-bus registered-host probe. A local Xvfb smoke with a fake
+  `org.kde.StatusNotifierWatcher` confirmed the hide path
+  (`tray_host=true`, `applied=1`, `mapped=0`), and a native GTK harness
+  confirmed `mr_gui_show_main_window()` restores visibility; real desktop
+  tray-host verification remains PARTIAL.
+
+## Implemented previously: user-level XDG autostart
 
 - `native/autostart_store.c` / `native/autostart_store.h` implement the
   explicit user-level autostart bridge for settings resource 117
@@ -22,10 +58,11 @@ baseline. It complements, and does not rewrite, the historical
   objects, and writes atomically via a temporary file, `fsync`, `rename`, and
   directory `fsync`. The generated entry uses the resolved `/proc/self/exe`
   path with Desktop Entry quoting and `%` escaping.
-- `src/settings_resources.zm` enables resource 117 while leaving 118
+- `src/settings_resources.zm` enabled resource 117; at that change 118
   (`Start minimized`), 119 (`Skip UAC`) and 121 (`Periodically check for
-  updates`) disabled. `src/settings_ui.zm` exposes the autostart checkbox
-  state and returns action 21 from mouse click or Space on focused resource
+  updates`) stayed disabled (118 is implemented in the section above).
+  `src/settings_ui.zm` exposes the autostart checkbox state and returns
+  action 21 from mouse click or Space on focused resource
   117; `src/main.zm` seeds the checkbox from the actual entry on startup,
   applies the requested toggle through the native bridge, re-reads the actual
   state, updates the status bar, and emits test markers without touching the
@@ -66,8 +103,8 @@ baseline. It complements, and does not rewrite, the historical
 | Item | Current status | Notes |
 |---|---|---|
 | Shift+Tab reverse navigation | Implemented | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
-| Autostart (Load on system startup) | Implemented in this change | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
-| Start minimized | NOT IMPLEMENTED | Resource 118 remains Linux-disabled; startup still always shows the main window |
+| Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
+| Start minimized | Implemented in this change | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
 | Global hotkey (Windows default Ctrl+F1) | NOT IMPLEMENTED | Settings controls 131/132 remain Linux-disabled; no global-hotkey backend |
 | Minimize to tray / tray close behavior | NOT IMPLEMENTED | Tray backend exists; minimize-to-tray routing is not wired |
 | Tray icon/menu real-host verification | PARTIAL | Hermetic bridge tests and Xvfb markers exist; real StatusNotifier host interaction and sparkline drawing are not verified |

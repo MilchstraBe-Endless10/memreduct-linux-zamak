@@ -120,6 +120,8 @@ required_symbols=(
   mr_preferences_can_save
   mr_preferences_always_on_top
   mr_preferences_confirm_clear
+  mr_preferences_start_minimized
+  mr_preferences_set_start_minimized
   mr_preferences_set_language
   mr_preferences_set_theme
   mr_preferences_set_always_on_top
