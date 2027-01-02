@@ -211,12 +211,12 @@ class AutostartUiWiringTest(unittest.TestCase):
     def test_manifest_lists_autostart_store(self):
         self.assertIn('"native/autostart_store.c"', (ROOT / "zam.toml").read_text())
 
-    def test_resources_117_and_118_are_enabled_and_others_stay_disabled(self):
+    def test_resources_117_118_121_are_enabled_and_others_stay_disabled(self):
         resources = RESOURCES_ZM.read_text()
-        for enabled_id in (117, 118):
+        for enabled_id in (117, 118, 121):
             line = next(l for l in resources.splitlines() if f'id == {enabled_id}:' in l and 'item(' in l)
             self.assertTrue(line.rstrip().endswith(", true)"), line)
-        for disabled_id in (119, 121):
+        for disabled_id in (119,):
             line = next(l for l in resources.splitlines() if f'id == {disabled_id}:' in l and 'item(' in l)
             self.assertTrue(line.rstrip().endswith(", false)"), line)
 

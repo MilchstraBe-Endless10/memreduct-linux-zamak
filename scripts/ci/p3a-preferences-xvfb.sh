@@ -338,8 +338,9 @@ assert_zram_readonly_row() {
 #   「Load on system startup」也已成为显式用户级 XDG autostart 开关（仅用户点击
 #   才写入/删除 $XDG_CONFIG_HOME/autostart/memreduct-zamak.desktop，不写偏好
 #   文件）；118「Start minimized」现在也会持久化到稀疏 schema-2 偏好，并在
-#   启动时仅当 StatusNotifier 宿主可用才隐藏窗口；真正被产品有意禁用的是
-#   119/121，点击只回状态栏，不写任何文件。
+#   启动时仅当 StatusNotifier 宿主可用才隐藏窗口；121「Periodically check for
+#   updates」已作为稀疏 schema-2 偏好启用（见更新检查改动）；真正被产品有意
+#   禁用的是 119，点击只回状态栏，不写任何文件。
 #   它们当时「点不到」的真因不是本机缺少指针注入、也不是 GTK 吞键，而是设置窗
 #   几何被 pin 成 client 高度 335，canvas 实际只有 548x279，而命中测试仍按
 #   558x335 计算 —— 绘制与命中两套坐标系。修复 native/gui_window.c 之后

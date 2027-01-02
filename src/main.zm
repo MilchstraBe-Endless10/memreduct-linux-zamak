@@ -23,6 +23,12 @@ use std/string
 # zam.toml and checked by tests/test_menu_help_parity.py; the URL is the
 # reviewed public repository for this independent Linux port.
 const ABOUT_VERSION: string = "0.4.0"
+# Release tag used for the GitHub Releases update comparison. The manifest
+# version is the three-part 0.4.0 required by Zamak; the published release tag
+# is v0.4.0-beta.2. Keep this in sync with docs/release-notes and CHANGELOG.
+const UPDATE_CURRENT_VERSION: string = "0.4.0-beta.2"
+const UPDATE_AUTO_DELAY_MS: i64 = 5000
+const UPDATE_AUTO_INTERVAL_MS: i64 = 86400000
 const PROJECT_URL: string = "https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak"
 
 # Balanced clean (Issue #12): every string the entry point shows comes from a
@@ -616,6 +622,15 @@ extern fn mr_hotkey_poll() -> i64
 extern fn mr_hotkey_active() -> i64
 extern fn mr_hotkey_status() -> i64
 extern fn mr_hotkey_trigger() -> string
+# Issue #3 update check: asynchronous GitHub Releases Atom check over GIO TLS.
+# start() returns 1 when started, 0 when already checking, -1 on invalid input.
+extern fn mr_preferences_check_updates() -> i64
+extern fn mr_preferences_set_check_updates(enabled: i64) -> i64
+extern fn mr_update_check_start(current_version: &string) -> i64
+extern fn mr_update_check_status() -> i64
+extern fn mr_update_check_error() -> i64
+extern fn mr_update_check_latest_tag() -> string
+extern fn mr_update_check_release_url() -> string
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
 extern fn mr_gui_settings_scroll_x() -> i64
@@ -780,6 +795,17 @@ struct MainWindow:
     hotkey_enabled: bool
     hotkey_pending: bool
     hotkey_trigger: string
+    # Issue #3 update check (resource 121, menu 304/402). check_updates is the
+    # persisted automatic-check opt-out; update_status mirrors the native
+    # bridge state polled from tick; update_manual distinguishes explicit
+    # checks (which show up-to-date/error feedback) from background checks.
+    check_updates: bool
+    update_status: i64
+    update_error: i64
+    update_latest_tag: string
+    update_release_url: string
+    update_manual: bool
+    update_next_ms: i64
     settings_open: bool
     settings: settings_ui.State
     # Help > About modal. 1 while the independent-port attribution dialog is
@@ -1154,18 +1180,23 @@ fn sync_persisted_window_preferences(s: &mut MainWindow):
     let stored_confirm = mr_preferences_confirm_clear()
     let stored_start_minimized = mr_preferences_start_minimized()
     let stored_hotkey = mr_preferences_hotkey_clean_enable()
+    let stored_check_updates = mr_preferences_check_updates()
     if stored_top == 0 or stored_top == 1: s.always_on_top = stored_top == 1
     if stored_confirm == 0 or stored_confirm == 1: s.confirm_clear = stored_confirm == 1
     if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
+    if stored_check_updates == 0 or stored_check_updates == 1: s.check_updates = stored_check_updates == 1
     if stored_hotkey == 0 and s.hotkey_enabled and not s.hotkey_pending:
         mr_hotkey_set_enabled(0, if s.zh: 1 else: 0)
         s.hotkey_enabled = false
     s.autostart = mr_autostart_enabled() == 1
     let applied = mr_gui_set_always_on_top(if s.always_on_top: 1 else: 0)
     if s.test_mode: mr_runtime_emit(f"CI_KEEP_ABOVE enabled={s.always_on_top} applied={applied != 0} source=preferences")
+    if s.check_updates and s.update_next_ms < 0 and not s.test_mode:
+        s.update_next_ms = s.elapsed_ms + 1000
     if s.settings_open:
         settings_ui.set_preferences(&mut s.settings, s.always_on_top, s.confirm_clear, s.autostart, s.start_minimized, mr_preferences_auto_hysteresis(), mr_preferences_auto_interval_enable(), mr_preferences_auto_interval_min(), mr_preferences_auto_psi_guard_centi(), mr_preferences_auto_mechanism_mask())
         settings_ui.set_hotkey(&mut s.settings, s.hotkey_available, s.hotkey_enabled, s.hotkey_trigger)
+        settings_ui.set_update_check(&mut s.settings, s.check_updates)
 
 fn persist_always_on_top(s: &mut MainWindow, on: bool):
     let value = if on: 1 else: 0
@@ -1184,6 +1215,26 @@ fn persist_start_minimized(s: &mut MainWindow, on: bool):
     let result = mr_preferences_set_start_minimized(value)
     if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=start_minimized value={value} status={result} known={mr_preferences_values_known() != 0}")
     apply_stored_preferences(s, result)
+
+fn persist_check_updates(s: &mut MainWindow, on: bool):
+    let value = if on: 1 else: 0
+    let result = mr_preferences_set_check_updates(value)
+    if s.test_mode: mr_runtime_emit(f"CI_PREFERENCE_SAVE field=check_updates value={value} status={result} known={mr_preferences_values_known() != 0}")
+    apply_stored_preferences(s, result)
+    if result == 0 or result == 1 or result == 4:
+        s.status = label(s.zh,
+            if s.check_updates: "Periodic update checks enabled" else: "Periodic update checks disabled",
+            if s.check_updates: "自动检查更新已开启" else: "自动检查更新已关闭")
+    if s.settings_open:
+        settings_ui.set_update_check(&mut s.settings, s.check_updates)
+        s.settings.status = s.status
+        s.settings_canvas.redraw()
+    if s.check_updates:
+        if not s.test_mode and s.update_status != 1: s.update_next_ms = s.elapsed_ms
+    else:
+        s.update_next_ms = -1
+    if s.test_mode: mr_runtime_emit(f"CI_UPDATE_PREFERENCE enabled={s.check_updates} scheduled={s.update_next_ms >= 0}")
+    s.canvas.redraw()
 
 fn hotkey_feedback(zh: bool, status: i64) -> string:
     if status == 1: return label(zh, "Global hotkey unavailable: the desktop portal does not provide GlobalShortcuts.", "全局热键不可用：桌面 portal 未提供 GlobalShortcuts。")
@@ -3130,12 +3181,12 @@ fn draw_root_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, disabled: &ui.C
         let row3 = ui_geometry.root_menu_item_rect(&r, s.menu, 2)
         draw_menu_item(s, p, &row3, 303.0, label(s.zh, "Skip \"User Account Control\" prompt warning", "跳过“用户账户控制（UAC）”提示"), false, fg, disabled, hot)
         let row4 = ui_geometry.root_menu_item_rect(&r, s.menu, 3)
-        draw_menu_item(s, p, &row4, 304.0, label(s.zh, "Periodically check for updates (recommended)", "自动检查更新（推荐）"), false, fg, disabled, hot)
-        draw_menu_check(p, &row4, true, disabled)
+        draw_menu_item(s, p, &row4, 304.0, label(s.zh, "Periodically check for updates (recommended)", "自动检查更新（推荐）"), true, fg, disabled, hot)
+        draw_menu_check(p, &row4, s.check_updates, fg)
     else:
         draw_menu_item(s, p, &row1, 401.0, label(s.zh, "Website", "项目网站"), true, fg, disabled, hot)
         let row2 = ui_geometry.root_menu_item_rect(&r, s.menu, 1)
-        draw_menu_item(s, p, &row2, 402.0, label(s.zh, "Check for updates", "检查更新"), false, fg, disabled, hot)
+        draw_menu_item(s, p, &row2, 402.0, label(s.zh, "Check for updates", "检查更新"), true, fg, disabled, hot)
         let row3 = ui_geometry.root_menu_item_rect(&r, s.menu, 2)
         draw_menu_item(s, p, &row3, 403.0, label(s.zh, "About", "关于"), true, fg, disabled, hot)
         draw_menu_shortcut(p, &row3, "F1", fg)
@@ -5795,6 +5846,7 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
         s.settings = settings_initial(s.test_mode, s.always_on_top, s.confirm_clear, s.autostart, s.start_minimized, s.preferences_load_status)
         s.hotkey_trigger = mr_hotkey_trigger()
         settings_ui.set_hotkey(&mut s.settings, s.hotkey_available, s.hotkey_enabled, s.hotkey_trigger)
+        settings_ui.set_update_check(&mut s.settings, s.check_updates)
         s.settings.status = preferences_load_feedback(s.zh, s.preferences_load_status)
         if s.hotkey_enabled and not s.hotkey_available:
             s.settings.status = hotkey_feedback(s.zh, 1)
@@ -5808,6 +5860,93 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
         s.status = preferences_load_feedback(s.zh, s.preferences_load_status)
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_WINDOW mode=main settings_hidden=true")
     s.canvas.redraw()
+
+fn update_error_feedback(zh: bool, error: i64) -> string:
+    if error == 1: return label(zh, "Update check failed: network or TLS error. No update status is claimed.", "更新检查失败：网络或 TLS 错误；未声称更新状态。")
+    if error == 2: return label(zh, "Update check failed: GitHub returned an unexpected HTTP status.", "更新检查失败：GitHub 返回了非预期 HTTP 状态。")
+    if error == 4: return label(zh, "Update check failed: the release feed response was too large.", "更新检查失败：发布源响应过大。")
+    if error == 5: return label(zh, "Update check failed: the release version tag could not be compared.", "更新检查失败：无法比较发布版本标签。")
+    if error == 6: return label(zh, "Update check failed: could not start the background check.", "更新检查失败：无法启动后台检查。")
+    if error == 7: return label(zh, "Update check failed: the version argument was invalid.", "更新检查失败：版本参数无效。")
+    return label(zh, "Update check failed: the release feed could not be parsed.", "更新检查失败：无法解析发布源。")
+
+fn update_available_text(zh: bool, latest_tag: string, current_version: string) -> string:
+    return label(zh,
+        f"Update available: {latest_tag} (current {current_version}). Use Help > Check for updates to open the release page; nothing was downloaded or installed.",
+        f"有可用更新：{latest_tag}（当前 {current_version}）。再次选择“帮助 > 检查更新”可打开发布页；未自动下载或安装。")
+
+fn update_up_to_date_text(zh: bool, latest_tag: string, current_version: string) -> string:
+    return label(zh,
+        f"No newer release found (latest {latest_tag}; current {current_version}).",
+        f"未发现更新的版本（最新 {latest_tag}；当前 {current_version}）。")
+
+fn open_update_release(s: &mut MainWindow):
+    let url = s.update_release_url
+    if url == "":
+        s.status = label(s.zh, "No update release page is available; check for updates first.", "暂无更新发布页；请先检查更新。")
+    elif s.test_mode:
+        mr_runtime_emit(f"CI_UPDATE_ACTION action=open_release url={url} launched=false test_mode=true")
+        s.status = label(s.zh, "Update release page requested (test mode: no browser launched)", "已请求打开更新发布页（测试模式：未启动浏览器）")
+    else:
+        let opened = mr_uri_open(url) != 0
+        if opened:
+            s.status = label(s.zh, "Opened the update release page in the default browser.", "已在默认浏览器打开更新发布页。")
+        else:
+            s.status = label(s.zh, "Could not open the update release page; no browser was launched.", "无法打开更新发布页；未启动浏览器。")
+    s.canvas.redraw()
+
+fn start_update_check(s: &mut MainWindow, manual: bool):
+    if s.test_mode:
+        s.update_manual = manual
+        if manual:
+            s.status = label(s.zh, "Update check is skipped in test mode; no network request was made.", "测试模式跳过更新检查；未发起网络请求。")
+            mr_runtime_emit("CI_UPDATE_CHECK action=manual started=false network=false test_mode=true")
+        s.canvas.redraw()
+        return
+    let started = mr_update_check_start(UPDATE_CURRENT_VERSION)
+    if started == 1:
+        s.update_manual = manual
+        s.update_status = 1
+        s.update_error = 0
+        s.update_latest_tag = ""
+        s.update_release_url = ""
+        s.status = label(s.zh, "Checking for updates...", "正在检查更新...")
+    elif started == 0:
+        if manual:
+            s.update_manual = true
+            s.status = label(s.zh, "An update check is already in progress.", "更新检查正在进行中。")
+    else:
+        s.update_status = 4
+        s.update_error = 6
+        s.status = update_error_feedback(s.zh, 6)
+    s.canvas.redraw()
+
+fn process_update_check(s: &mut MainWindow):
+    let status = mr_update_check_status()
+    if status == s.update_status: return
+    s.update_status = status
+    if status == 1:
+        s.status = label(s.zh, "Checking for updates...", "正在检查更新...")
+        s.canvas.redraw()
+    elif status == 2:
+        s.update_latest_tag = mr_update_check_latest_tag()
+        s.update_release_url = mr_update_check_release_url()
+        if s.update_manual:
+            s.status = update_up_to_date_text(s.zh, s.update_latest_tag, UPDATE_CURRENT_VERSION)
+        if s.test_mode: mr_runtime_emit(f"CI_UPDATE_CHECK status=up_to_date latest={s.update_latest_tag} current={UPDATE_CURRENT_VERSION} manual={s.update_manual}")
+        s.canvas.redraw()
+    elif status == 3:
+        s.update_latest_tag = mr_update_check_latest_tag()
+        s.update_release_url = mr_update_check_release_url()
+        s.status = update_available_text(s.zh, s.update_latest_tag, UPDATE_CURRENT_VERSION)
+        if s.test_mode: mr_runtime_emit(f"CI_UPDATE_CHECK status=available latest={s.update_latest_tag} current={UPDATE_CURRENT_VERSION} url={s.update_release_url} manual={s.update_manual}")
+        s.canvas.redraw()
+    elif status == 4:
+        s.update_error = mr_update_check_error()
+        if s.update_manual:
+            s.status = update_error_feedback(s.zh, s.update_error)
+        if s.test_mode: mr_runtime_emit(f"CI_UPDATE_CHECK status=error error={s.update_error} manual={s.update_manual}")
+        s.canvas.redraw()
 
 fn open_project_website(s: &mut MainWindow):
     s.popup = 0
@@ -6007,6 +6146,14 @@ fn tick(s: &mut MainWindow):
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_CLOSE_REQUEST_HANDLED main_visible=true")
     let hotkey_event = mr_hotkey_poll()
     if hotkey_event != 0: process_hotkey_event(s, hotkey_event)
+    process_update_check(s)
+    if not s.check_updates:
+        s.update_next_ms = -1
+    elif not s.test_mode:
+        if s.update_next_ms < 0: s.update_next_ms = s.elapsed_ms + UPDATE_AUTO_DELAY_MS
+        if s.elapsed_ms >= s.update_next_ms and s.update_status != 1:
+            s.update_next_ms = s.elapsed_ms + UPDATE_AUTO_INTERVAL_MS
+            start_update_check(s, false)
     # R10-C tray: the menu handlers in the C bridge only set atomic flags; the
     # GUI thread drains them here, once per tick. Poll answers -1 when the
     # tray never started (no appindicator library, start failed), so "no
@@ -6561,9 +6708,18 @@ fn activate(s: &mut MainWindow, target: f64):
     elif target == 303.0:
         s.popup = 0
         s.status = label(s.zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
-    elif target == 304.0 or target == 402.0:
+    elif target == 304.0:
         s.popup = 0
-        s.status = label(s.zh, "Update check is not implemented; no network request was made.", "更新检查尚未实现；未发起网络请求。")
+        s.menu = 0
+        persist_check_updates(s, not s.check_updates)
+        if s.test_mode: mr_runtime_emit(f"CI_MENU_ACTION action=check_updates enabled={s.check_updates}")
+    elif target == 402.0:
+        s.popup = 0
+        s.menu = 0
+        if s.update_status == 3 and s.update_latest_tag != "":
+            open_update_release(s)
+        else:
+            start_update_check(s, true)
     elif target == 401.0:
         open_project_website(s)
     elif target == 403.0:
@@ -6985,6 +7141,7 @@ fn settings_mouse(s: &mut MainWindow, event: &ui.Mouse):
             elif action == 21: persist_autostart(s, s.settings.autostart)
             elif action == 22: persist_start_minimized(s, s.settings.start_minimized)
             elif action == 23: persist_hotkey_enabled(s, s.settings.hotkey_enabled)
+            elif action == 24: persist_check_updates(s, s.settings.check_updates)
             if s.test_mode: mr_runtime_emit(f"CI_SETTINGS_MOUSE_ACTION target={target} action={action}")
         s.settings_canvas.redraw()
         s.canvas.redraw()
@@ -7036,6 +7193,8 @@ fn settings_key(s: &mut MainWindow, event: &ui.Key):
         persist_start_minimized(s, s.settings.start_minimized)
     elif action == 23:
         persist_hotkey_enabled(s, s.settings.hotkey_enabled)
+    elif action == 24:
+        persist_check_updates(s, s.settings.check_updates)
     s.settings_canvas.redraw()
     s.canvas.redraw()
 
@@ -7084,6 +7243,23 @@ fn test_shared_theme_and_language_changes_redraw_open_settings():
     assert(not settings_canvas_needs_redraw(false, 601.0))
     assert(not settings_canvas_needs_redraw(true, 204.0))
 
+fn test_update_check_texts_and_release_version():
+    assert(UPDATE_CURRENT_VERSION == "0.4.0-beta.2")
+    let available = update_available_text(false, "v0.4.0-beta.3", UPDATE_CURRENT_VERSION)
+    assert(available.contains("Update available: v0.4.0-beta.3"))
+    assert(available.contains("nothing was downloaded or installed"))
+    let available_zh = update_available_text(true, "v0.4.0-beta.3", UPDATE_CURRENT_VERSION)
+    assert(available_zh.contains("有可用更新：v0.4.0-beta.3"))
+    assert(available_zh.contains("未自动下载或安装"))
+    assert(update_up_to_date_text(false, "v0.4.0-beta.2", UPDATE_CURRENT_VERSION).contains("No newer release found"))
+    assert(update_error_feedback(false, 1).contains("network or TLS error"))
+    assert(update_error_feedback(true, 2).contains("非预期 HTTP 状态"))
+    assert(update_error_feedback(false, 3).contains("could not be parsed"))
+    assert(update_error_feedback(false, 4).contains("too large"))
+    assert(update_error_feedback(false, 5).contains("version tag"))
+    assert(update_error_feedback(false, 6).contains("background check"))
+    assert(update_error_feedback(false, 7).contains("version argument"))
+
 fn test_font_policy_name_reports_only_a_confirmed_result():
     assert(font_policy_name(0) == "unavailable")
     assert(font_policy_name(1) == "Liberation Sans")
@@ -7106,6 +7282,7 @@ fn main():
     let mut initial_always_on_top = false
     let mut initial_confirm_clear = true
     let mut initial_start_minimized = false
+    let mut initial_check_updates = true
     # F-05 默认为关：读不出设置时 initial_auto_enabled 保持 false。这里只读不写
     # —— 缺失的设置文件不能因为「自动模式有默认值」而被创建出来。
     let mut initial_auto_enabled = false
@@ -7117,6 +7294,7 @@ fn main():
         initial_always_on_top = mr_preferences_always_on_top() == 1
         initial_confirm_clear = mr_preferences_confirm_clear() != 0
         initial_start_minimized = mr_preferences_start_minimized() == 1
+        initial_check_updates = mr_preferences_check_updates() == 1
         initial_auto_enabled = mr_preferences_auto_enabled() == 1
         let stored_threshold = mr_preferences_auto_threshold()
         let stored_cooldown = mr_preferences_auto_cooldown_min()
@@ -7131,6 +7309,7 @@ fn main():
         let stored_target = mr_preferences_clean_target_tenths()
         if stored_target == 0 or (stored_target >= 40 and stored_target <= 160): initial_target_tenths = stored_target
     let initial_autostart = mr_autostart_enabled() == 1
+    let initial_update_next_ms = if initial_check_updates and not test_mode: UPDATE_AUTO_DELAY_MS else: -1
     let width = ui_geometry.main_window_width_px()
     let height = ui_geometry.main_window_height_px()
     let window = ui.window("Mem Reduct", width, height)
@@ -7250,6 +7429,9 @@ fn main():
         start_minimized: initial_start_minimized, tray_routing: false,
         hotkey_available: hotkey_available, hotkey_enabled: initial_hotkey_enabled,
         hotkey_pending: hotkey_pending, hotkey_trigger: hotkey_trigger_text,
+        check_updates: initial_check_updates, update_status: 0, update_error: 0,
+        update_latest_tag: "", update_release_url: "", update_manual: false,
+        update_next_ms: initial_update_next_ms,
         auto_enabled: initial_auto_enabled, auto_threshold: initial_auto_threshold,
         auto_cooldown_min: initial_auto_cooldown_min,
         auto_tick_ms: -1, auto_last_run_ms: -1,
@@ -7350,8 +7532,10 @@ fn main():
     )
     state.status = preferences_load_feedback(initial_zh, preferences_status)
     settings_ui.set_hotkey(&mut state.settings, state.hotkey_available, state.hotkey_enabled, state.hotkey_trigger)
+    settings_ui.set_update_check(&mut state.settings, state.check_updates)
     if test_mode:
         mr_runtime_emit(f"CI_HOTKEY_START available={hotkey_available} stored={stored_hotkey_enabled} started={hotkey_started == 1} pending={hotkey_pending} active={mr_hotkey_active() == 1} trigger={state.hotkey_trigger}")
+        mr_runtime_emit(f"CI_UPDATE_START enabled={initial_check_updates} current={UPDATE_CURRENT_VERSION} test_mode={test_mode} scheduled={initial_update_next_ms >= 0}")
     if mr_runtime_start_settings() != 0: set_settings_open(&mut state, true)
     # R10-C tray: probe first (library present?), then start once. The menu
     # lives entirely in the C bridge; the GUI thread only drains its flags in

@@ -190,7 +190,7 @@ pub fn lookup(page: i64, id: i64) -> ControlSpec:
         if id == 118: return item(page, id, "checkbox", "Button", "IDC_STARTMINIMIZED_CHK", "BS_AUTOCHECKBOX", 8.0, 36.0, 244.0, 10.0, 0.0, true)
         if id == 120: return item(page, id, "checkbox", "Button", "IDC_REDUCTCONFIRMATION_CHK", "BS_AUTOCHECKBOX", 8.0, 48.0, 244.0, 10.0, 0.0, true)
         if id == 119: return item(page, id, "checkbox", "Button", "IDC_SKIPUACWARNING_CHK", "BS_AUTOCHECKBOX", 8.0, 60.0, 244.0, 10.0, 0.0, false)
-        if id == 121: return item(page, id, "checkbox", "Button", "IDC_CHECKUPDATES_CHK", "BS_AUTOCHECKBOX", 8.0, 72.0, 244.0, 10.0, 0.0, false)
+        if id == 121: return item(page, id, "checkbox", "Button", "IDC_CHECKUPDATES_CHK", "BS_AUTOCHECKBOX", 8.0, 72.0, 244.0, 10.0, 0.0, true)
         if id == 108: return item(page, id, "groupbox", "Button", "IDC_TITLE_2", "BS_GROUPBOX", 0.0, 92.0, 260.0, 32.0, 0.0, false)
         if id == 122: return item(page, id, "static", "Static", "IDC_LANGUAGE_HINT", "SS_CENTERIMAGE", 8.0, 104.0, 112.0, 12.0, 0.0, false)
         if id == 123: return item(page, id, "combobox", "ComboBox", "IDC_LANGUAGE", "CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP", 128.0, 104.0, 124.0, 30.0, 13.0, true)
@@ -413,7 +413,7 @@ fn test_settingsproc_check_states_and_non_elevated_disables_are_recorded():
         assert(not lookup(1, id).win32_non_elevated_enabled)
     assert(lookup(0, 116).resource_style_enabled and lookup(0, 116).win32_non_elevated_enabled and lookup(0, 116).linux_enabled)
     assert(lookup(0, 120).resource_style_enabled and lookup(0, 120).linux_enabled and lookup(0, 120).checked)
-    assert(lookup(0, 117).linux_enabled and lookup(0, 118).linux_enabled and not lookup(0, 119).linux_enabled and not lookup(0, 121).linux_enabled)
+    assert(lookup(0, 117).linux_enabled and lookup(0, 118).linux_enabled and lookup(0, 121).linux_enabled and not lookup(0, 119).linux_enabled)
     assert(lookup(0, 123).resource_style_enabled and lookup(0, 123).win32_non_elevated_enabled and lookup(0, 123).linux_enabled)
     assert(lookup(1, 125).resource_style_enabled and not lookup(1, 125).win32_non_elevated_enabled and not lookup(1, 125).linux_enabled)
 
