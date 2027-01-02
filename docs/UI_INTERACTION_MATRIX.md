@@ -20,19 +20,19 @@ P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd4
 | IDM_MAIN=100；IDS_HELP=7 | 主菜单根项 Help | Help / 帮助 | 点击后显示下级菜单；DlgProc | Canvas 内绘制并命中；English/简体中文；无权限 | NATIVE | M-MENU-01 |
 | IDM_SETTINGS=155 | File 命令 | Settings… / 设置… | WM_COMMAND→_r_settings_createwindow；F2 加速 | 打开五页设置；无权限 | NATIVE | M-MENU-02、K-01 |
 | IDM_EXIT=156 | File 命令 | Exit / 退出 | WM_COMMAND 结束应用 | 正常退出；无权限 | NATIVE | M-MENU-02 |
-| IDM_ALWAYSONTOP_CHK=157 | View 勾选项 | Always on top / 窗口始终置顶 | WM_COMMAND 写设置并切换窗口置顶状态 | GTK keep-above 可能受 Wayland compositor 限制；无权限 | NOT_IMPLEMENTED | M-MENU-03 |
-| IDM_USEDARKTHEME=159 | View 勾选项 | Use dark theme / 夜间模式 | 写主题设置并重绘 | 切换应用 Canvas 浅/暗调色板并在 View 显示勾选；当前只对本次会话有效；无权限 | NATIVE | M-MENU-03、SHOT-01 |
-| IDM_REDUCTCONFIRMATION_CHK=161 | View 勾选项 | Confirm memory cleaning start / 在内存清理前手动确认 | 改 IsShowReductConfirmation | Linux 清理前确认；无权限 | NOT_IMPLEMENTED | M-CLEAN-01 |
-| IDX_LANGUAGE=1000 起 | View 子菜单 | Language (Language) / 语言…… (Language)；动态 locale 名称 | DlgProc 动态列 locale；WM_COMMAND→locale apply | English/简体中文运行时切换；动态名称与勾选状态可见；仅会话状态，不保存；无权限 | NATIVE | M-LANG-01 |
-| IDM_LOADONSTARTUP_CHK=158 | Settings 勾选项 | Load on system startup / 开机自启 | WM_COMMAND→autorun helper | 只可考虑用户级 XDG Autostart；不装 root 服务 | NOT_IMPLEMENTED | M-SET-01 |
-| IDM_STARTMINIMIZED_CHK=160 | Settings 勾选项 | Start minimized / 最小化启动（不显示窗口） | 改启动可见状态 | 桌面启动器与托盘能力相关；无权限 | NOT_IMPLEMENTED | M-SET-01 |
+| IDM_ALWAYSONTOP_CHK=157 | View 勾选项 | Always on top / 窗口始终置顶 | WM_COMMAND 写设置并切换窗口置顶状态 | 与设置 116 共用持久化偏好和 `mr_gui_set_always_on_top`；GTK keep-above 可能受 Wayland compositor 限制；无权限 | EQUIVALENT | M-MENU-03 |
+| IDM_USEDARKTHEME=159 | View 勾选项 | Use dark theme / 夜间模式 | 写主题设置并重绘 | 切换应用 Canvas 浅/暗调色板并在 View 显示勾选；持久化 `theme` 到 schema 2 偏好；无权限 | NATIVE | M-MENU-03、SHOT-01 |
+| IDM_REDUCTCONFIRMATION_CHK=161 | View 勾选项 | Confirm memory cleaning start / 在内存清理前手动确认 | 改 IsShowReductConfirmation | 与设置 120 共用持久化 `confirm_clear` 和清理确认流程；无权限 | EQUIVALENT | M-CLEAN-01 |
+| IDX_LANGUAGE=1000 起 | View 子菜单 | Language (Language) / 语言…… (Language)；动态 locale 名称 | DlgProc 动态列 locale；WM_COMMAND→locale apply | English/简体中文运行时切换并持久化 `language`；动态名称与勾选状态可见；无权限 | NATIVE | M-LANG-01 |
+| IDM_LOADONSTARTUP_CHK=158 | Settings 勾选项 | Load on system startup / 开机自启 | WM_COMMAND→autorun helper | 与设置 117 共用用户级 XDG Autostart 条目；不装 root 服务 | EQUIVALENT | M-SET-01 |
+| IDM_STARTMINIMIZED_CHK=160 | Settings 勾选项 | Start minimized / 最小化启动（不显示窗口） | 改启动可见状态 | 与设置 118 共用稀疏 `start_minimized` 偏好；仅确认 StatusNotifier 宿主后隐藏；无权限 | EQUIVALENT | M-SET-01 |
 | IDM_SKIPUACWARNING_CHK=162 | Settings 勾选项 | Skip “User Account Control” prompt warning / 跳过“用户账户控制（UAC）”提示 | Windows UAC 专用选项 | 不得映射成跳过 Polkit；无权限 | UNSUPPORTED | M-SET-02 |
 | IDM_CHECKUPDATES_CHK=163 | Settings 勾选项 | Periodically check for updates (recommended) / 自动检查更新（推荐） | 更新检查 enable toggle | Linux 更新源/签名与网络行为待设计；无权限 | NOT_IMPLEMENTED | M-UPDATE-01 |
-| IDM_WEBSITE=164；IDM_TRAY_WEBSITE=172 | Help / Tray 命令 | Website / 项目网站 | WM_COMMAND 调浏览器 | 打开已审核项目 URL；无特权 | NOT_IMPLEMENTED | M-HELP-01 |
+| IDM_WEBSITE=164；IDM_TRAY_WEBSITE=172 | Help / Tray 命令 | Website / 项目网站 | WM_COMMAND 调浏览器 | Implemented: opens the reviewed project URL through the native GIO bridge (`native/uri_open.c`, explicit https only); test mode launches no browser | EQUIVALENT | M-HELP-01 |
 | IDM_CHECKUPDATES=165 | Help 命令 | Check for updates / 检查更新 | 启动检查更新状态机 | 未接入签名更新源时明确提示，不报假成功；无权限 | NOT_IMPLEMENTED | M-UPDATE-01 |
-| IDM_ABOUT=166；IDM_TRAY_ABOUT=173 | Help / Tray 命令 | About / 关于…… | WM_COMMAND 显示 About；F1 加速 | 显示独立移植和上游署名；无权限 | NOT_IMPLEMENTED | M-HELP-02 |
-| IDS_DONATE=11 | About 对话框资源/链接文案 | Give thanks! / 捐赠...... | 3.5.2 的 About 命令调用共享 helper _r_show_aboutmessage；IDS_DONATE 文案存在于资源表，但其运行时使用、可见位置和链接目标须由 release 截图/实机确认 | 保留独立项目身份与上游署名；不代表 Linux 项目募捐/跳转行为已实现；无权限 | NOT_IMPLEMENTED | M-HELP-02、WIN-SHOT-ABOUT |
-| IDA_MAIN=1 | 主窗口加速键 | F1→About；F2→Settings；Alt+F4→Show/Hide | resource.rc ACCELERATORS | 本地快捷键可在窗口焦点内映射；Wayland 不授予全局热键；无权限 | NOT_IMPLEMENTED | K-01 |
+| IDM_ABOUT=166；IDM_TRAY_ABOUT=173 | Help / Tray 命令 | About / 关于…… | WM_COMMAND 显示 About；F1 加速 | Implemented: About modal shows independent-port disclaimer, version, upstream 3.5.2 attribution, GPL-3.0-or-later and project URL; F1 and tray open the same modal | EQUIVALENT | M-HELP-02 |
+| IDS_DONATE=11 | About 对话框资源/链接文案 | Give thanks! / 捐赠...... | 3.5.2 的 About 命令调用共享 helper _r_show_aboutmessage；IDS_DONATE 文案存在于资源表，但其运行时使用、可见位置和链接目标须由 release 截图/实机确认 | Linux About 模态框不声称捐赠链接；保留独立项目身份与上游署名 | NOT_IMPLEMENTED | M-HELP-02、WIN-SHOT-ABOUT |
+| IDA_MAIN=1 | 主窗口加速键 | F1→About；F2→Settings；Alt+F4→Show/Hide | resource.rc ACCELERATORS | F1 打开 About、F2 打开设置；WM close 走托盘路由；Alt+F4 显示/隐藏不是 Wayland 全局保证 | EQUIVALENT | K-01 |
 | IDA_MAIN 未列出 | 主窗口 Enter/Escape | 3.5.2 固定资源未显式列入 IDA_MAIN；所核文件无显式应用级绑定 | 不把 Win32 对话框默认行为臆测成应用处理器 | 必须通过 Windows release 实机确定；无权限 | NOT_IMPLEMENTED | K-02 |
 | IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_1=18；IDS_ITEM_1..3=21..23 | 主窗口物理内存行 | Physical memory / 物理内存；Usage / 已用；Available / 空闲；Total available / 总计 | _app_timercallback 更新 owner-draw 列表 | P2B Canvas 已实现三组纵向布局；`/proc/meminfo` 读取 MemTotal/MemAvailable，Usage=Total−Available；百分比和容量随采样刷新。真实 Wayland Canvas 为 325×357，主窗 client 为 337×369；Windows 与 GTK 主窗仍无状态/外框对齐的 1:1 验收；无权限 | EQUIVALENT | M-METRIC-01、M-MAIN-01 |
 | IDD_MAIN=100；IDC_LISTVIEW=102；IDS_GROUP_2=19；IDS_ITEM_1..3=21..23 | 主窗口 Swap 行 | Pagefile / 虚拟内存；Usage / 已用；Available / 空闲；Total available / 总计 | _app_timercallback 更新 owner-draw 列表 | P2B Canvas 显示 `Pagefile / Swap`（English）或 `交换空间`（简中）；来源为 SwapTotal/SwapFree，不等同 Windows Pagefile；主窗像素几何仍待校准；无权限 | EQUIVALENT | M-METRIC-01、M-MAIN-01 |
@@ -53,16 +53,16 @@ P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd4
 | Resource ID | 窗口 / 控件类型 | 上游文本 English / 简体中文 | 触发及 3.5.2 处理 | Linux 映射 / 权限 | 状态 | 验证 |
 |---|---|---|---|---|---|---|
 | IDD_SETTINGS_GENERAL=101；IDD_SETTINGS_MEMORY=102；IDD_SETTINGS_APPEARANCE=103；IDD_SETTINGS_TRAY=104；IDD_SETTINGS_ADVANCED=105；IDC_NAV=104 | 左侧页面导航 | General / 常规；Memory cleaning / 内存清理；Appearance / 外观；Tray icon / 托盘图标；Advanced / 高级 | 共用 settings shell；页面切换发 RM_INITIALIZE | Zamak Canvas 独立设置顶层，五个子页可通过鼠标和方向键切换；无权限 | EQUIVALENT | S-NAV-01 |
-| IDC_RESET=105；IDS_RESET=82；IDS_QUESTION_RESET=83 | 设置壳 Reset 按钮与确认框 | Reset / 重置；Are you really sure you want to reset all application settings? / 确定要将所有设置恢复默认吗？ | settings framework 处理 Reset；先二次确认，取消不保存，确认恢复全部默认值 | 显示原版确认流程；没有持久化配置，确认/取消均不改状态或系统；无权限 | EQUIVALENT | S-RESET-01 |
+| IDC_RESET=105；IDS_RESET=82；IDS_QUESTION_RESET=83 | 设置壳 Reset 按钮与确认框 | Reset / 重置；Are you really sure you want to reset all application settings? / 确定要将所有设置恢复默认吗？ | settings framework 处理 Reset；先二次确认，取消不保存，确认恢复全部默认值 | 显示原版确认流程；确认后备份并恢复默认偏好，取消不改状态或系统；无权限 | EQUIVALENT | S-RESET-01 |
 | IDC_CLOSE=106；IDS_CLOSE=28 | 设置壳 Close 按钮与窗口关闭 | Close / 关闭 | settings framework 关闭设置窗口 | 关闭独立设置顶层并返回主窗口；Escape 与窗口管理器关闭请求也有处理；无权限 | EQUIVALENT | S-CLOSE-01 |
 | IDC_TITLE_1=107、IDC_TITLE_2=108、IDC_TITLE_3=109、IDC_TITLE_4=110、IDC_TITLE_5=111、IDC_TITLE_6=112、IDC_TITLE_7=113、IDC_TITLE_8=114、IDC_TITLE_9=115；IDS_TITLE_1..9=29..37；IDS_TITLE_ADVANCED=85 | 设置页分组标题 | General configuration / 选项；Language / 语言；Memory regions to be cleaned / 要清理的内存区域；Memory management / 自动管理内存；Hotkeys (global) / 快捷键（通用）；Style / 个性化；Color indication / 颜色指示；Mouse control / 鼠标控制；Balloon tips / 气泡提示（Windows 通知）；Advanced / 高级 | SettingsProc RM_LOCALIZE 设置标题和冒号 | Canvas 按各官方子页顺序保留字段分组；几何换算仍为 PROVISIONAL；无权限 | EQUIVALENT | S-GEOM-01、S-TEXT-01 |
-| IDC_ALWAYSONTOP_CHK=116；IDS_ALWAYSONTOP_CHK=38 | General 复选框 | Always on top / 窗口始终置顶 | SettingsProc 状态加载、WM_COMMAND 更新 | GTK keep-above 可能被 Wayland 拒绝；无权限 | NOT_IMPLEMENTED | S-GEN-01 |
-| IDC_LOADONSTARTUP_CHK=117；IDS_LOADONSTARTUP_CHK=39 | General 复选框 | Load on system startup / 开机自启 | autorun helper | 仅用户级 XDG Autostart 可作为候选；无 root 服务 | NOT_IMPLEMENTED | S-GEN-01 |
-| IDC_STARTMINIMIZED_CHK=118；IDS_STARTMINIMIZED_CHK=40 | General 复选框 | Start minimized / 最小化启动（不显示窗口） | 持久化启动状态 | 启动器/托盘依赖；无权限 | NOT_IMPLEMENTED | S-GEN-01 |
-| IDC_REDUCTCONFIRMATION_CHK=120；IDS_REDUCTCONFIRMATION_CHK=41 | General 复选框 | Confirm memory cleaning start / 在内存清理前手动确认 | 更新 IsShowReductConfirmation | 在安全动作前显示确认；无权限 | NOT_IMPLEMENTED | S-GEN-01 |
+| IDC_ALWAYSONTOP_CHK=116；IDS_ALWAYSONTOP_CHK=38 | General 复选框 | Always on top / 窗口始终置顶 | SettingsProc 状态加载、WM_COMMAND 更新 | 持久化 `always_on_top` 并调用 `mr_gui_set_always_on_top`；主菜单 201 共用同一路径；GTK keep-above 可能被 Wayland 拒绝 | EQUIVALENT | S-GEN-01 |
+| IDC_LOADONSTARTUP_CHK=117；IDS_LOADONSTARTUP_CHK=39 | General 复选框 | Load on system startup / 开机自启 | autorun helper | 用户级 XDG Autostart 条目（`native/autostart_store.c`）；不写系统/root 路径，不改偏好文件；主菜单 301 共用 | EQUIVALENT | S-GEN-01 |
+| IDC_STARTMINIMIZED_CHK=118；IDS_STARTMINIMIZED_CHK=40 | General 复选框 | Start minimized / 最小化启动（不显示窗口） | 持久化启动状态 | 稀疏 `start_minimized` 偏好；仅确认 StatusNotifier 宿主后首次 idle 隐藏，托盘 Show window 恢复；主菜单 302 共用 | EQUIVALENT | S-GEN-01 |
+| IDC_REDUCTCONFIRMATION_CHK=120；IDS_REDUCTCONFIRMATION_CHK=41 | General 复选框 | Confirm memory cleaning start / 在内存清理前手动确认 | 更新 IsShowReductConfirmation | 持久化 `confirm_clear`；清理前显示确认模态框，取消不执行；主菜单 203 共用 | EQUIVALENT | S-GEN-01 |
 | IDC_SKIPUACWARNING_CHK=119；IDS_SKIPUACWARNING_CHK=42 | General 复选框 | Skip “User Account Control” prompt warning / 跳过“用户账户控制（UAC）”提示 | Windows UAC helper，仅特定权限下启用 | 不提供跳过 Polkit 的替代开关 | UNSUPPORTED | S-GEN-02 |
-| IDC_CHECKUPDATES_CHK=121；IDS_CHECKUPDATES_CHK=43 | General 复选框 | Periodically check for updates (recommended) / 自动检查更新（推荐） | 更新服务状态切换 | Linux 更新渠道待签名/来源评审；无权限 | NOT_IMPLEMENTED | S-GEN-03 |
-| IDC_LANGUAGE_HINT=122；IDC_LANGUAGE=123；IDS_LANGUAGE_HINT=44 | General 语言控件 | Select language: / 选择语言：；选项来自上游 locale 清单 | _r_locale_enum；运行时重新本地化全部窗口 | 设置窗可在 English 与简体中文之间即时切换；不写入持久化配置；无权限 | EQUIVALENT | M-LANG-01 |
+| IDC_CHECKUPDATES_CHK=121；IDS_CHECKUPDATES_CHK=43 | General 复选框 | Periodically check for updates (recommended) / 自动检查更新（推荐） | 更新服务状态切换 | 未实现；不引入联网组件，主菜单 304/402 同样禁用并说明未发起网络请求 | NOT_IMPLEMENTED | S-GEN-03 |
+| IDC_LANGUAGE_HINT=122；IDC_LANGUAGE=123；IDS_LANGUAGE_HINT=44 | General 语言控件 | Select language: / 选择语言：；选项来自上游 locale 清单 | _r_locale_enum；运行时重新本地化全部窗口 | 设置窗可在 English 与简体中文之间即时切换并持久化；无权限 | EQUIVALENT | M-LANG-01 |
 | IDC_REGIONS=124，第0–7行 | Memory 区域勾选列表 | 八个区域名称见第1节；3.5.2 main.h 写死英文，中文列均无上游译文 | SettingsProc RM_INITIALIZE 初始化列表；WM_NOTIFY 修改 ReductMask2 | 八项均保留原版顺序并禁用；点击只说明 Linux 能力限制，不修改配置或触发清理 | UNSUPPORTED | S-MEM-01 |
 | IDC_AUTOREDUCTENABLE_CHK=125；IDC_AUTOREDUCTVALUE_CTRL=126；IDC_AUTOREDUCTVALUE=127；IDS_AUTOREDUCTENABLE_CHK=51 | Memory 阈值复选框/数值框/微调器 | Clean when above: (%) / 占用达阈值时清理（%）；范围1–99，默认90，开关默认关 | _app_timercallback 达阈值时自动清理；3.5.2 无冷却，后续源码才加30秒冷却 | P1 用户态策略原型存在但 P2 安全验收前不得提供自动特权调用 | NOT_IMPLEMENTED | S-MEM-02 |
 | IDC_AUTOREDUCTINTERVALENABLE_CHK=128；IDC_AUTOREDUCTINTERVALVALUE_CTRL=129；IDC_AUTOREDUCTINTERVALVALUE=130；IDS_AUTOREDUCTINTERVALENABLE_CHK=52 | Memory 定时复选框/数值框/微调器 | Clean every: (min.) / 每隔指定时间清理（分钟）；范围1–1440，默认30，开关默认关 | _app_timercallback 检查 StatisticLastReduct | Linux 自动请求/冷却尚未独立审查；不启用 | NOT_IMPLEMENTED | S-MEM-03 |
@@ -87,8 +87,8 @@ P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd4
 
 | Resource ID | 窗口 / 控件类型 | 上游文本 English / 简体中文 | 触发及 3.5.2 处理 | Linux 映射 / 权限 | 状态 | 验证 |
 |---|---|---|---|---|---|---|
-| IDM_TRAY=101；IDM_TRAY_SHOW=167；IDS_TRAY_SHOW=12 | Tray 根菜单显示/隐藏 | Show/Hide / 显示/隐藏 | WM_CONTEXTMENU 构建；WM_COMMAND 切换窗口 | StatusNotifierItem/AppIndicator 菜单；无权限 | NOT_IMPLEMENTED | T-MENU-01 |
-| IDM_TRAY_CLEAN=168；IDS_CLEAN=17 | Tray 菜单清理动作 | Clean memory… / 清理内存… | SOURCE_MANUAL，确认/权限/结果路径 | 每次安全审查后的单一 Linux 动作授权；需要特权时 Polkit | NOT_IMPLEMENTED | M-CLEAN-01、T-CLEAN-01 |
+| IDM_TRAY=101；IDM_TRAY_SHOW=167；IDS_TRAY_SHOW=12 | Tray 根菜单显示/隐藏 | Show/Hide / 显示/隐藏 | WM_CONTEXTMENU 构建；WM_COMMAND 切换窗口 | StatusNotifierItem/AppIndicator 菜单的 Show window 项（poll 1）恢复主窗口；真实宿主 PARTIAL | EQUIVALENT（真实宿主 PARTIAL） | T-MENU-01 |
+| IDM_TRAY_CLEAN=168；IDS_CLEAN=17 | Tray 菜单清理动作 | Clean memory… / 清理内存… | SOURCE_MANUAL，确认/权限/结果路径 | Tray Clean now（poll 3）复用 `clean_menu_row_1` 与主窗口清理路径；真实宿主 PARTIAL | EQUIVALENT（真实宿主 PARTIAL） | M-CLEAN-01、T-CLEAN-01 |
 | IDM_WORKINGSET_CHK=175 | Tray 区域勾选项 | Working set / 上游无简中；建议“工作集” | WM_CONTEXTMENU check state；WM_COMMAND 改 ReductMask2 | 无 Linux 等价；不静默勾选后无动作 | UNSUPPORTED | T-REGION-01 |
 | IDM_SYSTEMFILECACHE_CHK=176 | Tray 区域勾选项 | System file cache / 上游无简中；建议“系统文件缓存” | 同上 | drop_caches 不是等价项 | UNSUPPORTED | T-REGION-01 |
 | IDM_MODIFIEDFILECACHE_CHK=177 | Tray 区域勾选项 | Modified file cache / 上游无简中；建议“已修改文件缓存” | 同上 | 无直接等价 | UNSUPPORTED | T-REGION-01 |
@@ -99,11 +99,11 @@ P2C-4R1 的历史验收基线是 PR #7 HEAD `556a727c100aad4af1a25c48c10513c4dd4
 | IDM_COMBINEMEMORYLISTS_CHK=182 | Tray 区域勾选项 | Combine memory lists (win10+) / 上游无简中；建议“合并内存列表（Windows 10+）” | 同上；旧 Windows 禁用 | Linux 不适用 | UNSUPPORTED | T-REGION-01 |
 | IDM_TRAY_DISABLE_1=169；IDS_TRAY_DISABLE=13；IDX_TRAY_POPUP_1=2000起 | 阈值子菜单 | Clean when above / 清理界限；Disable / 禁用；百分比动态条目 | _app_generate_menu 生成默认 10%–80% 十位步进及当前值邻域；选项写 AutoreductValue | Linux 保持关闭；不自动触发 | NOT_IMPLEMENTED | T-AUTO-01 |
 | IDM_TRAY_DISABLE_2=170；IDX_TRAY_POPUP_2=3000起 | 间隔子菜单 | Clean every / 清理间隔；Disable / 禁用；分钟动态条目 | 动态生成并写 AutoreductIntervalValue | Linux 保持关闭 | NOT_IMPLEMENTED | T-AUTO-02 |
-| IDM_TRAY_SETTINGS=171 | Tray 设置命令 | Settings… / 设置… | _r_settings_createwindow | 打开同一五页设置；无权限 | NOT_IMPLEMENTED | T-MENU-01 |
-| IDM_TRAY_WEBSITE=172；IDM_TRAY_ABOUT=173；IDM_TRAY_EXIT=174 | Tray 帮助/退出命令 | Website / 项目网站；About / 关于……；Exit / 退出 | WM_COMMAND | 同主菜单动作；无权限 | NOT_IMPLEMENTED | T-MENU-01 |
+| IDM_TRAY_SETTINGS=171 | Tray 设置命令 | Settings… / 设置… | _r_settings_createwindow | Tray Settings...（poll 4）打开同一五页设置；无权限；真实宿主 PARTIAL | EQUIVALENT（真实宿主 PARTIAL） | T-MENU-01 |
+| IDM_TRAY_WEBSITE=172；IDM_TRAY_ABOUT=173；IDM_TRAY_EXIT=174 | Tray 帮助/退出命令 | Website / 项目网站；About / 关于……；Exit / 退出 | WM_COMMAND | Tray Settings/Website/About/Exit 菜单项已接入（poll 4/5/6/2）；Website 走 `native/uri_open.c`，About 打开同一模态框，Exit 走 close_window；真实宿主 PARTIAL | EQUIVALENT（真实宿主 PARTIAL） | T-MENU-01 |
 | RM_TRAYICON：WM_LBUTTONDOWN / WM_MBUTTONDOWN / WM_CONTEXTMENU | Tray 单击/中键/右键 | 单击/中键动作来自 IDS_TRAY_ACTION_1..3；右键显示完整菜单 | _app_memoryclean、_r_wnd_toggle、Windows taskmgr.exe、_r_menu_popup | SNI 可提供菜单/激活，但中键和右键能力需逐桌面证明；清理动作需特权 | NOT_IMPLEMENTED | T-CLICK-01 |
 | RM_TRAYICON：NIN_KEYSELECT | Tray 键盘激活 | 无独立标签 | 切换主窗口显隐 | 保留可键盘操作；协议依赖 | NOT_IMPLEMENTED | T-KEY-01 |
-| _app_iconcreate / _app_timercallback；IDS_GROUP_1..3 | Tray 动态图标和提示 | 物理内存百分比；tooltip 三组名称与百分比 | 使用 70/90 阈值颜色，状态变化时重绘图标 | 动态 SNI 图标/tooltip；system working set 数据语义不可伪造 | NOT_IMPLEMENTED | T-ICON-01 |
+| _app_iconcreate / _app_timercallback；IDS_GROUP_1..3 | Tray 动态图标和提示 | 物理内存百分比；tooltip 三组名称与百分比 | 使用 70/90 阈值颜色，状态变化时重绘图标 | 托盘桥按 tier 切换图标并写 60 槽 sparkline PNG；system working set 数据语义不可伪造；真实宿主 PARTIAL | EQUIVALENT（真实宿主 PARTIAL） | T-ICON-01 |
 | IDS_QUESTION=72；IDS_QUESTION_FLAG_CHK=74 | 清理确认对话框 | Are you sure you want to clean the memory? / 确定要清理内存吗？；Do not ask again / 不再提示 | 手动清理前显示；取消不执行；确认框可保存不再询问 | 明确列出将执行的 Linux 操作；Polkit 再独立授权 | NOT_IMPLEMENTED | M-CLEAN-01 |
 | IDS_QUESTION_WARNING=73 | 危险区域警告 | 上游警告启用 Standby/Modified list 可能冻结近一分钟；简中说明可能无响应数分钟 | 启用高风险选项时二次确认 | 不支持选项禁用并说明原因；不能照搬不相干的 Windows 警告 | UNSUPPORTED | M-CLEAN-05 |
 | IDS_STATUS_NOPRIVILEGES=76 | 权限拒绝结果 | Required administrator privileges, please run program as administrator! / 需要管理员权限，请以管理员模式运行！ | UAC 被拒绝时错误通知 | Linux 使用 Polkit 拒绝/取消分开反馈，不以 GUI root 运行 | NOT_IMPLEMENTED | M-CLEAN-06 |

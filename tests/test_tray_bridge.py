@@ -67,6 +67,9 @@ class TrayBridgeTest(unittest.TestCase):
                      "mr_tray_poll", "mr_tray_host_available",
                      "mr_tray_test_activate_show",
                      "mr_tray_test_activate_clean", "mr_tray_test_activate_quit",
+                     "mr_tray_test_activate_settings",
+                     "mr_tray_test_activate_website",
+                     "mr_tray_test_activate_about",
                      "mr_tray_test_reset", "mr_tray_test_history_len",
                      "tray_gtk_menu_child_count",
                      "tray_gtk_child_is_separator", "tray_gtk_child_sensitive",
@@ -253,14 +256,18 @@ GLib.MainLoop().run()
 
     def test_start_builds_documented_menu(self):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
-        self.assertEqual(self.lib.tray_gtk_menu_child_count(), 6)
+        self.assertEqual(self.lib.tray_gtk_menu_child_count(), 10)
         self.assertEqual(self._label(0), "内存 —")
         self.assertEqual(self.lib.tray_gtk_child_sensitive(0), 0)
         self.assertEqual(self.lib.tray_gtk_child_is_separator(1), 1)
         self.assertEqual(self._label(2), "显示主窗口")
         self.assertEqual(self._label(3), "立即清理")
         self.assertEqual(self.lib.tray_gtk_child_is_separator(4), 1)
-        self.assertEqual(self._label(5), "退出")
+        self.assertEqual(self._label(5), "设置...")
+        self.assertEqual(self._label(6), "项目网站")
+        self.assertEqual(self._label(7), "关于")
+        self.assertEqual(self.lib.tray_gtk_child_is_separator(8), 1)
+        self.assertEqual(self._label(9), "退出")
         self.assertEqual(self.stub.tray_stub_menu_set(), 1)
         self.assertEqual(self.stub.tray_stub_title_set(), 1)
         self.assertEqual(self.stub.tray_stub_status(), 1)
@@ -271,14 +278,18 @@ GLib.MainLoop().run()
         self.assertEqual(self.lib.mr_tray_start_default(0), 1)
         self.assertEqual(self.stub.tray_stub_new_calls(), 1)
 
-    def test_actions_bind_to_show_clean_quit(self):
+    def test_actions_bind_to_show_clean_help_quit(self):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
-        self.assertEqual(self.lib.tray_gtk_connect_count(), 3)
-        self.assertEqual(self.lib.tray_gtk_connect_signal(0).decode("utf-8"),
-                         "activate")
+        self.assertEqual(self.lib.tray_gtk_connect_count(), 6)
+        for index in range(6):
+            self.assertEqual(self.lib.tray_gtk_connect_signal(index).decode("utf-8"),
+                             "activate")
         self.assertEqual(self.lib.tray_gtk_connect_child_index(0), 2)
         self.assertEqual(self.lib.tray_gtk_connect_child_index(1), 3)
         self.assertEqual(self.lib.tray_gtk_connect_child_index(2), 5)
+        self.assertEqual(self.lib.tray_gtk_connect_child_index(3), 6)
+        self.assertEqual(self.lib.tray_gtk_connect_child_index(4), 7)
+        self.assertEqual(self.lib.tray_gtk_connect_child_index(5), 9)
 
     # -- update: status text, tiers, language ----------------------------
 
@@ -377,7 +388,10 @@ GLib.MainLoop().run()
         self.assertEqual(self._status(), "Memory 10.7% · PSI unknown")
         self.assertEqual(self._label(2), "Show window")
         self.assertEqual(self._label(3), "Clean now")
-        self.assertEqual(self._label(5), "Quit")
+        self.assertEqual(self._label(5), "Settings...")
+        self.assertEqual(self._label(6), "Website")
+        self.assertEqual(self._label(7), "About")
+        self.assertEqual(self._label(9), "Quit")
         self.assertEqual(self.lib.mr_tray_update(520, 0, 240, 0), 1)
         self.assertEqual(self._status(), "Memory 5.2% · PSI 2.4% elevated")
 
@@ -390,13 +404,22 @@ GLib.MainLoop().run()
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
         self.assertEqual(self.lib.mr_tray_poll(), 0)
 
-    def test_poll_show_clean_quit_then_consumed(self):
+    def test_poll_show_clean_help_quit_then_consumed(self):
         self.assertEqual(self.lib.mr_tray_start_default(1), 1)
         self.lib.mr_tray_test_activate_show()
         self.assertEqual(self.lib.mr_tray_poll(), 1)
         self.assertEqual(self.lib.mr_tray_poll(), 0)
         self.lib.mr_tray_test_activate_clean()
         self.assertEqual(self.lib.mr_tray_poll(), 3)
+        self.assertEqual(self.lib.mr_tray_poll(), 0)
+        self.lib.mr_tray_test_activate_settings()
+        self.assertEqual(self.lib.mr_tray_poll(), 4)
+        self.assertEqual(self.lib.mr_tray_poll(), 0)
+        self.lib.mr_tray_test_activate_website()
+        self.assertEqual(self.lib.mr_tray_poll(), 5)
+        self.assertEqual(self.lib.mr_tray_poll(), 0)
+        self.lib.mr_tray_test_activate_about()
+        self.assertEqual(self.lib.mr_tray_poll(), 6)
         self.assertEqual(self.lib.mr_tray_poll(), 0)
         self.lib.mr_tray_test_activate_quit()
         self.assertEqual(self.lib.mr_tray_poll(), 2)

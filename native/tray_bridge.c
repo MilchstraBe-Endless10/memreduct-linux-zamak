@@ -13,7 +13,8 @@
  * - The menu handlers only set one volatile flag each. Handlers run in the
  *   GTK main loop and mr_tray_poll() is called from the 1 s GUI tick, also in
  *   the GTK main loop, so there is no cross-thread access; volatile keeps the
- *   flags from being cached across the FFI call.
+ *   flags from being cached across the FFI call. Show window, Clean now,
+ *   Settings, Website, About and Quit each have their own flag and poll code.
  * - Zero CI hooks: no environment probes, no diagnostic strings. This file
  *   compiles unchanged into the production build, which the leak gates in
  *   scripts/ci/build-production-gui.sh verify.
@@ -157,6 +158,9 @@ static const char *const tray_library_names[] = {
 static volatile int take_show_window;
 static volatile int take_clean_request;
 static volatile int take_quit_request;
+static volatile int take_settings_request;
+static volatile int take_website_request;
+static volatile int take_about_request;
 
 /* Lifecycle cache: -2 = not yet attempted, otherwise the probe/start result. */
 static void *tray_library;
@@ -180,6 +184,9 @@ static int tray_current_tier;
 static GtkWidget *tray_status_item;
 static GtkWidget *tray_show_item;
 static GtkWidget *tray_clean_item;
+static GtkWidget *tray_settings_item;
+static GtkWidget *tray_website_item;
+static GtkWidget *tray_about_item;
 static GtkWidget *tray_quit_item;
 static int tray_menu_zh = -1;
 
@@ -476,6 +483,21 @@ static void tray_quit_activate(void)
     take_quit_request = 1;
 }
 
+static void tray_settings_activate(void)
+{
+    take_settings_request = 1;
+}
+
+static void tray_website_activate(void)
+{
+    take_website_request = 1;
+}
+
+static void tray_about_activate(void)
+{
+    take_about_request = 1;
+}
+
 static int tray_load(void)
 {
     if (tray_probe_result != -2) {
@@ -625,9 +647,13 @@ int64_t mr_tray_start(const char *title, const char *icon_name, int64_t zh)
     tray_status_item = gtk_menu_item_new_with_label(tray_status_label);
     tray_show_item = gtk_menu_item_new_with_label(is_zh ? "显示主窗口" : "Show window");
     tray_clean_item = gtk_menu_item_new_with_label(is_zh ? "立即清理" : "Clean now");
+    tray_settings_item = gtk_menu_item_new_with_label(is_zh ? "设置..." : "Settings...");
+    tray_website_item = gtk_menu_item_new_with_label(is_zh ? "项目网站" : "Website");
+    tray_about_item = gtk_menu_item_new_with_label(is_zh ? "关于" : "About");
     tray_quit_item = gtk_menu_item_new_with_label(is_zh ? "退出" : "Quit");
     if (tray_status_item == NULL || tray_show_item == NULL || tray_clean_item == NULL ||
-        tray_quit_item == NULL) {
+        tray_settings_item == NULL || tray_website_item == NULL ||
+        tray_about_item == NULL || tray_quit_item == NULL) {
         tray_start_result = -1;
         return -1;
     }
@@ -639,13 +665,23 @@ int64_t mr_tray_start(const char *title, const char *icon_name, int64_t zh)
     gtk_menu_shell_append((GtkMenuShell *)menu, tray_show_item);
     gtk_menu_shell_append((GtkMenuShell *)menu, tray_clean_item);
     gtk_menu_shell_append((GtkMenuShell *)menu, gtk_separator_menu_item_new());
+    gtk_menu_shell_append((GtkMenuShell *)menu, tray_settings_item);
+    gtk_menu_shell_append((GtkMenuShell *)menu, tray_website_item);
+    gtk_menu_shell_append((GtkMenuShell *)menu, tray_about_item);
+    gtk_menu_shell_append((GtkMenuShell *)menu, gtk_separator_menu_item_new());
     gtk_menu_shell_append((GtkMenuShell *)menu, tray_quit_item);
     gtk_widget_show(tray_status_item);
     gtk_widget_show(tray_show_item);
     gtk_widget_show(tray_clean_item);
+    gtk_widget_show(tray_settings_item);
+    gtk_widget_show(tray_website_item);
+    gtk_widget_show(tray_about_item);
     gtk_widget_show(tray_quit_item);
     g_signal_connect_data(tray_show_item, "activate", tray_show_activate, NULL, NULL, 0);
     g_signal_connect_data(tray_clean_item, "activate", tray_clean_activate, NULL, NULL, 0);
+    g_signal_connect_data(tray_settings_item, "activate", tray_settings_activate, NULL, NULL, 0);
+    g_signal_connect_data(tray_website_item, "activate", tray_website_activate, NULL, NULL, 0);
+    g_signal_connect_data(tray_about_item, "activate", tray_about_activate, NULL, NULL, 0);
     g_signal_connect_data(tray_quit_item, "activate", tray_quit_activate, NULL, NULL, 0);
 
     tray_indicator = fn_app_indicator_new("memreduct-linux",
@@ -688,6 +724,12 @@ int64_t mr_tray_update(int64_t percent_hundredths, int64_t tier, int64_t psi_cen
                                 is_zh ? "显示主窗口" : "Show window");
         gtk_menu_item_set_label((GtkMenuItem *)tray_clean_item,
                                 is_zh ? "立即清理" : "Clean now");
+        gtk_menu_item_set_label((GtkMenuItem *)tray_settings_item,
+                                is_zh ? "设置..." : "Settings...");
+        gtk_menu_item_set_label((GtkMenuItem *)tray_website_item,
+                                is_zh ? "项目网站" : "Website");
+        gtk_menu_item_set_label((GtkMenuItem *)tray_about_item,
+                                is_zh ? "关于" : "About");
         gtk_menu_item_set_label((GtkMenuItem *)tray_quit_item, is_zh ? "退出" : "Quit");
     } else {
         tray_format_status(percent_hundredths, psi_centi, is_zh);
@@ -813,6 +855,18 @@ int64_t mr_tray_poll(void)
         take_clean_request = 0;
         return 3;
     }
+    if (take_settings_request) {
+        take_settings_request = 0;
+        return 4;
+    }
+    if (take_website_request) {
+        take_website_request = 0;
+        return 5;
+    }
+    if (take_about_request) {
+        take_about_request = 0;
+        return 6;
+    }
     return 0;
 }
 
@@ -836,6 +890,24 @@ int64_t mr_tray_test_activate_clean(void)
 int64_t mr_tray_test_activate_quit(void)
 {
     tray_quit_activate();
+    return 0;
+}
+
+int64_t mr_tray_test_activate_settings(void)
+{
+    tray_settings_activate();
+    return 0;
+}
+
+int64_t mr_tray_test_activate_website(void)
+{
+    tray_website_activate();
+    return 0;
+}
+
+int64_t mr_tray_test_activate_about(void)
+{
+    tray_about_activate();
     return 0;
 }
 
@@ -875,6 +947,9 @@ void mr_tray_test_reset(void)
     take_show_window = 0;
     take_clean_request = 0;
     take_quit_request = 0;
+    take_settings_request = 0;
+    take_website_request = 0;
+    take_about_request = 0;
     fn_app_indicator_new = NULL;
     fn_app_indicator_set_status = NULL;
     fn_app_indicator_set_menu = NULL;
@@ -885,6 +960,9 @@ void mr_tray_test_reset(void)
     tray_status_item = NULL;
     tray_show_item = NULL;
     tray_clean_item = NULL;
+    tray_settings_item = NULL;
+    tray_website_item = NULL;
+    tray_about_item = NULL;
     tray_quit_item = NULL;
     tray_history_len = 0;
     tray_history_head = 0;

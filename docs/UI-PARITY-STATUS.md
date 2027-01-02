@@ -6,7 +6,36 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
-## Implemented in this change: Global hotkey
+## Implemented in this change: Main menu, Help and tray actions
+
+- `src/main.zm` View and Settings menu rows now use the same persisted/native
+  actions as the settings dialog instead of placeholder text: `201` Always on
+  top and `203` Confirm memory cleaning start show the saved check state and
+  call `persist_always_on_top` / `persist_confirm_clear`; `301` Load on system
+  startup and `302` Start minimized call the existing XDG autostart and sparse
+  `start_minimized` handlers and show the actual state. `303` Skip UAC and
+  `304` update check stay disabled; the latter reports that no network request
+  was made.
+- `401` Website and the new tray `Website` item open the reviewed public
+  repository through `native/uri_open.c` (`mr_uri_open`), which accepts only
+  explicit `https://` URLs and calls GIO's default URI handler without a
+  shell; failures are reported and no browser is claimed. Test mode records
+  `CI_HELP_ACTION` without launching anything.
+- `403` About, `F1` and the new tray `About` item open a modal dialog showing
+  the independent-port disclaimer, `Mem Reduct Linux — Zamak Native`, version
+  `0.4.0`, upstream 3.5.2 attribution, GPL-3.0-or-later license and the project
+  URL. Close/Escape/Enter/Space close it; no donation link is claimed.
+- `native/tray_bridge.c` adds Settings/Website/About menu rows (poll codes
+  4/5/6) alongside Show window/Clean now/Quit and relabels all of them on
+  language switch. `src/main.zm` routes them to the settings window, the
+  Website helper and the About modal. Real StatusNotifier host verification
+  remains PARTIAL.
+- `tests/test_menu_help_parity.py` covers the native URI bridge
+  validation/failure path, menu wiring, modal input contract, tray poll
+  routing and documentation; `tests/test_tray_bridge.py` pins the ten-child
+  tray menu and six actions.
+
+## Implemented previously: Global hotkey
 
 - `native/hotkey_bridge.{c,h}` implement the XDG Desktop Portal
   `org.freedesktop.portal.GlobalShortcuts` backend. `mr_hotkey_probe()` asks
@@ -167,9 +196,11 @@ baseline. It complements, and does not rewrite, the historical
 | Shift+Tab reverse navigation | Implemented | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
 | Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
 | Start minimized | Implemented | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
-| Global hotkey (Windows default Ctrl+F1) | Implemented in this change | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly |
+| Global hotkey (Windows default Ctrl+F1) | Implemented | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly |
+| Main menu settings/help actions | Implemented | View/Settings rows 201/203/301/302 share the persisted/native actions with the settings dialog; 401 Website and 403 About/F1 work; 303/304/402 stay disabled and explain why |
+| Website / About | Implemented | The reviewed project URL opens through the native GIO bridge; the About modal shows the independent-port disclaimer, version and GPL license; no donation link is claimed |
 | Minimize to tray / tray close behavior | Implemented | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
-| Tray icon/menu real-host verification | PARTIAL | Hermetic bridge tests and Xvfb markers exist; real StatusNotifier host interaction and sparkline drawing are not verified |
+| Tray icon/menu real-host verification | PARTIAL | Tray menu now includes Settings/Website/About; hermetic bridge tests and Xvfb markers exist, but real StatusNotifier host interaction and sparkline drawing are not verified |
 | Update check | NOT IMPLEMENTED | No update-check backend or UI |
 | Full-page pixel parity vs 3.5.2 | NOT PASS | Historical R10 pixel comparison remains NOT PASS; no new pixel-parity claim here |
 

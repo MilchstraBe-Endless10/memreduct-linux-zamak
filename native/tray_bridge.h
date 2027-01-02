@@ -10,11 +10,11 @@
  * is not required and none is requested.
  *
  * The tray menu actions do not call back into Zamak: the menu handlers only
- * set one of three volatile flags, take_show_window / take_clean_request /
- * take_quit_request, and the 1 s GUI tick in main.zm polls those flags and
- * routes them through the same set_settings_open(false) / activate(501.0) /
- * close_window paths the window itself uses. Zero callbacks crossing the FFI
- * boundary into Zamak code, zero window enumeration from the bridge.
+ * set one volatile flag each, and the 1 s GUI tick in main.zm polls those
+ * flags and routes them through the same mr_gui_show_main_window /
+ * activate(501.0) / set_settings_open(true) / Help / close_window paths the
+ * window itself uses. Zero callbacks crossing the FFI boundary into Zamak
+ * code, zero window enumeration from the bridge.
  *
  * Every function answers -1 when the bridge is not usable (no library, no
  * symbol, no menu yet), except the read-only mr_tray_host_available() probe,
@@ -29,10 +29,10 @@
 int64_t mr_tray_probe(void);
 
 /* Creates the indicator with a menu: an insensitive status row (filled by
- * mr_tray_update), a separator, Show window, Clean now, a separator, Quit.
- * Returns 1 on success, -1 on failure. Safe to call more than once: the
- * second call is a no-op that reports the cached result. Idempotent, no CI
- * hooks. */
+ * mr_tray_update), a separator, Show window, Clean now, a separator,
+ * Settings..., Website, About, a separator, Quit. Returns 1 on success, -1
+ * on failure. Safe to call more than once: the second call is a no-op that
+ * reports the cached result. Idempotent, no CI hooks. */
 int64_t mr_tray_start(const char *title, const char *icon_name, int64_t zh);
 
 /* FFI convenience wrapper for the Zamak GUI: the .zm side declares only
@@ -53,8 +53,8 @@ int64_t mr_tray_update(int64_t percent_hundredths, int64_t tier,
                        int64_t psi_centi, int64_t zh);
 
 /* Poll interface for the 1 s GUI tick. Each call consumes at most one pending
- * action: 1 = show window, 2 = quit, 3 = clean now. Returns 0 when nothing
- * pending. */
+ * action: 1 = show window, 2 = quit, 3 = clean now, 4 = settings,
+ * 5 = website, 6 = about. Returns 0 when nothing pending. */
 int64_t mr_tray_poll(void);
 
 /* Read-only check for Start minimized: 1 only when a session D-Bus address is
