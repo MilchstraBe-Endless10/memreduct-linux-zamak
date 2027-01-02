@@ -6,6 +6,47 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
+## Implemented in this change: User-confirmed update install
+
+- `native/update_install.{c,h}` add the explicitly user-confirmed download,
+  verification and user-level install follow-up to the update check. Menu 402
+  opens a confirmation modal (default focus Cancel; Install / Release page /
+  Cancel; Tab/Shift+Tab/Escape) instead of opening the release page directly.
+  Only Install starts the async worker, which downloads the fixed GitHub
+  Release `memreduct-zamak-<version>-x86_64.tar.gz` and `.sha256` assets over
+  bounded GIO TLS HTTPS (10 s timeout, 32 MiB archive cap, at most 4
+  redirects restricted to HTTPS `github.com`,
+  `release-assets.githubusercontent.com` and
+  `objects.githubusercontent.com`). It verifies the published `.sha256` and
+  tarball SHA-256, validates the embedded `production-release-sha256.txt` and
+  `SHA256SUMS` binding for the GUI binary, and parses gzip/tar entirely in
+  memory with size caps. No shell, root/sudo/pkexec, system path write or
+  auto-run is used; test seams compile only with
+  `MR_UPDATE_INSTALL_TESTING`.
+- The only installed file is the GUI binary at
+  `$HOME/.local/bin/memreduct-zamak`, written through `openat2`/`O_NOFOLLOW`
+  and ownership/permission checks, a same-directory temporary file, `fsync`,
+  read-back SHA-256, `renameat` and directory `fsync`. Symlinks,
+  group/world-writable roots/directories/targets and unsafe backups are
+  refused. The previous user binary is preserved as
+  `memreduct-zamak.backup` and restored if the atomic replace fails; the
+  running copy and system package files are never replaced.
+- The progress/result modal shows the installed path, verified SHA-256,
+  backup note and an explicit "running copy and system package files were not
+  replaced" message; successful results offer Close / Check again; the
+  running copy is not launched. Closing the window, tray Quit or File > Exit
+  is blocked while an install is active. Automatic checks still download and
+  install nothing. Test mode emits a no-network/no-install marker and never
+  fakes success.
+- `tests/test_update_install.py` covers the native bridge (fixture install,
+  backup, rollback after backup, checksum/manifest/tar tampering, unsafe
+  targets/directories, redirect allowlist, production symbol surface) and the
+  modal/docs wiring. A local production-compiled bridge fetched the live
+  `v0.4.0-beta.2` assets through GitHub redirects into an isolated temporary
+  HOME, verified SHA-256 `1edea555…` and installed the 2,940,304-byte GUI
+  binary (`0755`) with no extra files. Full-page pixel parity remains
+  **NOT PASS**; `v0.4.0-beta.2` release artifacts are unchanged.
+
 ## Implemented in this change: Update check
 
 - `native/update_check.{c,h}` implement the asynchronous GitHub Releases check
@@ -32,11 +73,13 @@ baseline. It complements, and does not rewrite, the historical
   tick without blocking the GUI, and manual checks report network/TLS, HTTP,
   parse, size, version and thread failures honestly; background failures stay
   silent and never claim success. Test mode skips the network entirely.
-  A result never downloads or replaces binaries: when a newer release is found
+  A check never downloads or replaces binaries: when a newer release is found
   the status bar names the available and current versions and says nothing was
-  downloaded or installed; an explicit second Help > Check for updates action
-  opens the reviewed release page through `mr_uri_open` (or reports that no
-  browser launched). No telemetry is sent.
+  downloaded or installed automatically; an explicit second Help > Check for
+  updates action opens the update confirmation modal (see the user-confirmed
+  install section above), where Release page opens the reviewed page through
+  `mr_uri_open` (or reports that no browser launched) and Install starts the
+  verified user-level install. No telemetry is sent.
 - `tests/test_update_check.py` covers sparse preference round-trips and
   validation, semver ordering, the async state machine, HTTP/chunked/parse
   errors, URL validation, settings/main wiring and documentation;
@@ -293,11 +336,12 @@ baseline. It complements, and does not rewrite, the historical
 | Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
 | Start minimized | Implemented | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
 | Global hotkey (Windows default Ctrl+F1) | Implemented | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly; real session portal version 1 probe available=true, BindShortcuts confirmation dialog remains manual |
-| Main menu settings/help actions | Implemented | View/Settings rows 201/203/301/302 share the persisted/native actions with the settings dialog; 401 Website and 403 About/F1 work; 303 Skip UAC stays disabled; 304 toggles periodic update checks and 402 runs an explicit check / opens the release page |
+| Main menu settings/help actions | Implemented | View/Settings rows 201/203/301/302 share the persisted/native actions with the settings dialog; 401 Website and 403 About/F1 work; 303 Skip UAC stays disabled; 304 toggles periodic update checks and 402 runs an explicit check / opens the update confirmation modal |
 | Website / About | Implemented | The reviewed project URL opens through the native GIO bridge; the About modal shows the independent-port disclaimer, version and GPL license; no donation link is claimed |
 | Minimize to tray / tray close behavior | Implemented | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
 | Tray icon/menu real-host verification | VERIFIED | Verified on real Hyprland/quickshell StatusNotifier host: SNI registration, 32×32 sparkline icon path/PNG, 60-sample curve + bar repaint, EN/zh-CN labels, all six menu actions, production Settings/About, start-minimized, close-to-tray restore and Quit exit 0 |
-| Update check | Implemented | Asynchronous GIO TLS GitHub Releases Atom check (bounded, 10 s timeout); sparse schema-2 `check_updates` default on; resource 121 and menu 304/402 wired; automatic check after 5 s then every 24 h; manual check available when periodic checks are off; update available requires an explicit second action to open the release page; nothing is auto-downloaded, installed, or replaced; manual errors are honest and background failures never claim success; test mode makes no network request |
+| Update check | Implemented | Asynchronous GIO TLS GitHub Releases Atom check (bounded, 10 s timeout); sparse schema-2 `check_updates` default on; resource 121 and menu 304/402 wired; automatic check after 5 s then every 24 h; manual check available when periodic checks are off; an available update opens the explicit confirmation modal; checks themselves download, install, or replace nothing; manual errors are honest and background failures never claim success; test mode makes no network request |
+| Update install (user-confirmed) | Implemented | Menu 402 confirmation modal (default Cancel; Install / Release page / Cancel); Install downloads the fixed GitHub Release tarball + `.sha256` over bounded HTTPS, verifies SHA-256 and embedded manifest/SHA256SUMS, and atomically installs only the GUI binary to `$HOME/.local/bin/memreduct-zamak` with backup/rollback; no root/sudo/pkexec/shell/system writes/auto-run; test mode skips network/install; live production fetch verified `v0.4.0-beta.2` into an isolated HOME |
 | Full-page pixel parity vs 3.5.2 | NOT PASS | Fresh Windows 3.5.2 reference baseline captured (run 53265350237); 20 settings client-area pairs measured and main geometry mismatch recorded; light deltas 15.38%–25.06%, dark zh-CN 48.61%–73.67% includes Windows mixed-language behavior; see docs/UI-PIXEL-BASELINE.md |
 
 No release artifact was rebuilt or republished for these changes;

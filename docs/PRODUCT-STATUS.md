@@ -1,5 +1,13 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — 用户确认的更新下载、校验与用户级安装（Issue #3）
+
+- 新增 `native/update_install.{c,h}`：仅在用户在更新确认模态框显式点击“安装”后启动后台线程，按固定 GitHub Release 资产路径下载 `memreduct-zamak-<version>-x86_64.tar.gz` 与 `.sha256`；有界 GIO TLS HTTPS（10 s 超时、归档上限 32 MiB、最多 4 次重定向且仅允许 HTTPS `github.com` / `release-assets.githubusercontent.com` / `objects.githubusercontent.com`），不构造 shell、不使用 root/sudo/pkexec、不写系统目录、不自动运行下载文件。
+- 校验发布 `.sha256` 格式与归档 SHA-256，校验归档内 `production-release-sha256.txt` 与 `SHA256SUMS` 对 GUI 二进制与清单文件的绑定；gzip 解压与 tar 解析全部在内存中完成并有上限（64 MiB 解压、GUI 16 MiB、清单 16 KiB、SHA256SUMS 64 KiB），不向磁盘解包任意路径。
+- 仅将 GUI 二进制原子安装到 `$HOME/.local/bin/memreduct-zamak`：`openat2`/`O_NOFOLLOW` + `RESOLVE_BENEATH` 拒绝 symlink，校验目录/目标/备份所有权与非 group/world writable；同目录临时文件 + 写全 + `fchmod 0755` + `fsync` + 读回 SHA-256 + `renameat` + 目录 `fsync`；原有用户二进制保留为 `memreduct-zamak.backup`，原子替换失败时恢复；不替换当前运行副本或系统包文件。测试注入（fetch/install root/redirect/fail-after-backup）仅在 `MR_UPDATE_INSTALL_TESTING` 编译，生产构建不导出任何 `mr_update_install_test_*` 符号。
+- `src/main.zm`：Help > Check for updates（402）发现新版本时打开确认模态框（默认焦点“取消”，提供“安装 / 发布页 / 取消”，支持 Tab/Shift+Tab/Escape）；“安装”在测试模式仅发出 `CI_UPDATE_INSTALL action=install started=false network=false install=false test_mode=true`，不联网、不安装、不伪造成功；生产模式异步执行并在进度/结果模态框显示安装路径、已校验 SHA-256、备份说明与“当前运行副本与系统包文件未被替换”，成功结果提供“关闭 / 重新检查”，完成后需从已安装路径重启；安装进行中阻止关闭窗口、托盘退出与 File > Exit；自动更新检查仍只检查，不下载/安装。
+- 新增 `tests/test_update_install.py`（13 个原生桥测试覆盖真实结构 fixture 安装、二次安装备份、备份后失败回滚、校验和/清单/归档篡改、symlink/不安全目录拒绝、重定向白名单、生产符号面、模态框接线与文档）及 `main.zm` Zamak 单测；本地生产编译原生桥经真实 GitHub 重定向下载实时 `v0.4.0-beta.2` 资产到隔离临时 HOME，SHA-256 校验 `1edea555…` 通过并安装 2,940,304 字节 GUI（`0755`），目录仅含 `memreduct-zamak`。全页像素对照仍 **NOT PASS**；`v0.4.0-beta.2` 产物保持不变。
+
 ## 2027-01-02 UI parity — 更新检查（Issue #3）
 
 - 新增 `native/update_check.{c,h}`：后台线程通过 GIO TLS 对固定公开端点 `https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/releases.atom` 执行有界 HTTPS GET（10 s 超时、32 KiB 响应头、512 KiB 正文、1 MiB 原始响应上限、chunked 解码、仅解析首条 release entry、固定可信发布页 URL 前缀），按语义版本（含预发布排序）与当前发布版本比较；不下载、不安装、不构造 shell、不发送遥测，测试注入仅在 `MR_UPDATE_CHECK_TESTING` 编译。
