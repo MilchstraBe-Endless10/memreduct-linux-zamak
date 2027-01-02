@@ -262,9 +262,11 @@ class MenuHelpDocsTest(unittest.TestCase):
         self.assertIn("| Main menu settings/help actions | Implemented |", doc)
         self.assertIn("| Website / About | Implemented |", doc)
         for item in (
-            "Tray icon/menu real-host verification | PARTIAL",
+            "Tray icon/menu real-host verification | VERIFIED",
             "Update check | NOT IMPLEMENTED",
             "Full-page pixel parity vs 3.5.2 | NOT PASS",
+            "Implemented in this change: Real-host tray verification and pixel baseline",
+            "docs/UI-PIXEL-BASELINE.md",
         ):
             self.assertIn(item, doc)
         self.assertIn("v0.4.0-beta.2", doc)

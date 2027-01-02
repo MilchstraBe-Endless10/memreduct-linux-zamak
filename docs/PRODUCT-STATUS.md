@@ -1,5 +1,14 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — 真实托盘宿主验证与像素基线（Issue #3）
+
+- 真实 Hyprland 0.57.2 / Wayland 会话 + quickshell StatusNotifierWatcher/Host 验证：生产二进制注册 SNI 项、sparkline 图标名/路径与 32×32 PNG，宿主 `IsStatusNotifierHostRegistered=true`；实时 DBusMenu 读取中英文菜单（Settings/Website/About/Show window/Clean now/Quit）；通过真实 DBusMenu Event 触发六个动作，生产程序打开真实 Settings 窗口（558×382）、About 模态导致像素变化（`ABOUT_PIXEL_AE 4338.21`）、Quit 退出 0。
+- `start_minimized=1` 下主窗口从 Hyprland clients 隐藏且进程存活，托盘 Show window 恢复（337×416 mapped/visible）；真实 Hyprland close 请求隐藏主窗口且进程存活，托盘 Show window 恢复，Quit 退出 0；zh-CN 生产标签与退出验证通过。
+- 隐藏运行 190 s 后 sparkline 图标为 `memreduct-spark-t1-64.png`（32×32），63 个有色像素覆盖 x=2..30、y=5..8；真实顶栏前后截图差异 `AE 54.5464 (0.00109268)`，托盘 Quit 退出 0；完整 60 样本曲线与宿主重绘已验证。
+- 全局热键：真实会话只读查询 `org.freedesktop.portal.GlobalShortcuts` 版本 1，应用真实启动探测 `available=true`；真实 `BindShortcuts` 确认对话框仍需用户交互，未自动执行，不声称已完成真实绑定。
+- 新增 `.github/workflows/windows-ui-reference.yml`（opt-in workflow_dispatch/PR path 触发）与 `scripts/ci/compare_ui_pixel_baseline.py`；在 GitHub Actions Windows 2022 运行 `scripts/ci/windows-native-baseline.ps1`（run 53265350237，artifact `windows-native-3.5.2-reference`）取得官方 3.5.2 新参考图，并与当前 Linux 生产 P2C artifact 对比：light EN 16.44%–25.06%、light zh-CN 15.38%–24.54%、dark EN 15.42%–21.80%、dark zh-CN 48.61%–73.67%（Windows dark zh-CN 截图为中文导航+英文内容，含语义差异）；主窗口外框 Windows 352×407 vs Linux 337×415，无同尺寸主窗口指标。全页像素对照仍 **NOT PASS**，详见 `docs/UI-PIXEL-BASELINE.md` 与 `docs/UI-PARITY-STATUS.md`。
+- 未改动 UI 生产源码，未发布新版本；v0.4.0-beta.2 产物保持不变。更新检查仍为 NOT IMPLEMENTED（本轮未引入联网）；更新检查方案见交付说明。
+
 ## 2027-01-02 UI parity — 主菜单、帮助与托盘菜单（Issue #3）
 
 - 主窗口 View / Settings 菜单接入已有设置与原生桥：201「窗口始终置顶」、203「清理前确认」显示并切换持久化勾选；301「开机启动」、302「最小化启动」调用用户级 XDG autostart 与稀疏 `start_minimized` 偏好并显示实际状态。303 Skip UAC 与 304 自动检查更新保持禁用，后者说明未发起网络请求。

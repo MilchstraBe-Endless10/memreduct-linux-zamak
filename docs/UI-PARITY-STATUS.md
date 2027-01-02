@@ -6,6 +6,62 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
+## Implemented in this change: Real-host tray verification and pixel baseline
+
+- **Real desktop tray host verified** on the active Hyprland 0.57.2 / Wayland
+  session (`DISPLAY=:3`, `WAYLAND_DISPLAY=wayland-1`) with quickshell as the
+  real `org.kde.StatusNotifierWatcher`/host (PID 3458), using isolated
+  `HOME`/`XDG_CONFIG_HOME` and the real session bus. The production binary
+  registered its SNI item, exposed the sparkline icon name/path and a valid
+  32×32 PNG, and the real watcher reported
+  `IsStatusNotifierHostRegistered=true`. English and zh-CN menu labels were
+  read from the live DBusMenu, including `Settings...`, `Website`, `About`,
+  `Show window`, `Clean now`, `Quit` and the localized variants.
+- **Real host actions exercised** through the same DBusMenu `Event` calls the
+  host sends: the CI binary recorded all six tray action markers
+  (`CI_TRAY_ACTION ...`) and exited 0 on Quit; the production binary opened a
+  real Hyprland Settings window (`558×382`), changed rendered pixels when
+  About opened (`ABOUT_PIXEL_AE 4338.21`), and exited 0 on Quit. With
+  `start_minimized=1` the production binary hid its main window from Hyprland
+  clients while staying alive, and tray `Show window` restored it
+  (`337×416`, mapped/visible). A real Hyprland close request
+  (`hl.dsp.window.close`) hid the main window while the process stayed alive,
+  tray `Show window` restored it, and Quit exited 0. zh-CN production labels
+  and Quit were also verified.
+- **Full sparkline soak verified**: after a 190 s hidden production run the
+  icon was `memreduct-spark-t1-64.png` (32×32) with 63 opaque/colored pixels
+  spanning x=2..30 and y=5..8; the real bar changed between before/after
+  captures (`AE 54.5464 (0.00109268)`); tray Quit exited 0. Early-sample
+  captures had shown only a tiny orange dot; the full 60-sample curve is now
+  observed in the real host icon and bar.
+- **Global hotkey portal availability verified**: a read-only session query
+  returned `org.freedesktop.portal.GlobalShortcuts` version `1`; the app's
+  real-session startup probe recorded `available=true`. The real
+  `BindShortcuts` confirmation dialog still requires user interaction and was
+  not automated; no binding is claimed here.
+- **Fresh Windows 3.5.2 pixel baseline captured**: the opt-in
+  `.github/workflows/windows-ui-reference.yml` ran
+  `scripts/ci/windows-native-baseline.ps1` on `windows-2022` (run
+  `53265350237`, artifact `windows-native-3.5.2-reference`), producing fresh
+  official-release reference captures for main, menus and all five settings
+  pages in English/zh-CN and light/dark. `scripts/ci/compare_ui_pixel_baseline.py`
+  compared them with the current Linux production P2C artifact (source hashes
+  match the current UI source): light English 16.44%–25.06% changed pixels,
+  light zh-CN 15.38%–24.54%, dark English 15.42%–21.80%, and dark zh-CN
+  48.61%–73.67% (the Windows dark zh-CN captures show Chinese navigation but
+  English content labels, so this bucket includes a semantic mismatch). Main
+  window outer geometry is 352×407 on Windows vs 337×415 on Linux, so no
+  same-size main-window metric is claimed. Full-page parity remains
+  **NOT PASS**; see `docs/UI-PIXEL-BASELINE.md` for the table and provenance.
+- **Tests/docs**: `scripts/ci/real-host-tray-verify.py` (modes
+  `ci-actions`, `prod`, `start-minimized`, `zh`, `close-to-tray`,
+  `sparkline-soak`), `scripts/ci/compare_ui_pixel_baseline.py` and
+  `.github/workflows/windows-ui-reference.yml` are added;
+  `docs/UI-PIXEL-BASELINE.md` records the baseline and
+  `tests/test_ui_pixel_baseline.py` pins the contract. No UI source code
+  changed and no release artifact was rebuilt; `v0.4.0-beta.2` remains
+  unchanged.
+
 ## Implemented in this change: Main menu, Help and tray actions
 
 - `src/main.zm` View and Settings menu rows now use the same persisted/native
@@ -196,13 +252,13 @@ baseline. It complements, and does not rewrite, the historical
 | Shift+Tab reverse navigation | Implemented | Real X11 bridge verified by the P2E lane; settings and main windows both covered |
 | Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
 | Start minimized | Implemented | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
-| Global hotkey (Windows default Ctrl+F1) | Implemented | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly |
+| Global hotkey (Windows default Ctrl+F1) | Implemented | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly; real session portal version 1 probe available=true, BindShortcuts confirmation dialog remains manual |
 | Main menu settings/help actions | Implemented | View/Settings rows 201/203/301/302 share the persisted/native actions with the settings dialog; 401 Website and 403 About/F1 work; 303/304/402 stay disabled and explain why |
 | Website / About | Implemented | The reviewed project URL opens through the native GIO bridge; the About modal shows the independent-port disclaimer, version and GPL license; no donation link is claimed |
 | Minimize to tray / tray close behavior | Implemented | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
-| Tray icon/menu real-host verification | PARTIAL | Tray menu now includes Settings/Website/About; hermetic bridge tests and Xvfb markers exist, but real StatusNotifier host interaction and sparkline drawing are not verified |
+| Tray icon/menu real-host verification | VERIFIED | Verified on real Hyprland/quickshell StatusNotifier host: SNI registration, 32×32 sparkline icon path/PNG, 60-sample curve + bar repaint, EN/zh-CN labels, all six menu actions, production Settings/About, start-minimized, close-to-tray restore and Quit exit 0 |
 | Update check | NOT IMPLEMENTED | No update-check backend or UI |
-| Full-page pixel parity vs 3.5.2 | NOT PASS | Historical R10 pixel comparison remains NOT PASS; no new pixel-parity claim here |
+| Full-page pixel parity vs 3.5.2 | NOT PASS | Fresh Windows 3.5.2 reference baseline captured (run 53265350237); 20 settings client-area pairs measured and main geometry mismatch recorded; light deltas 15.38%–25.06%, dark zh-CN 48.61%–73.67% includes Windows mixed-language behavior; see docs/UI-PIXEL-BASELINE.md |
 
 No release artifact was rebuilt or republished for this change;
 `v0.4.0-beta.2` binaries and tarball remain unchanged.
