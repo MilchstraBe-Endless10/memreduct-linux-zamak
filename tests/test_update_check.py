@@ -479,7 +479,10 @@ class UpdateCheckSourceTest(unittest.TestCase):
         self.assertIn("draw_menu_check(p, &row4, s.check_updates, fg)", self.main)
         self.assertIn('draw_menu_item(s, p, &row2, 402.0, label(s.zh, "Check for updates", "检查更新"), true, fg, disabled, hot)', self.main)
         self.assertIn("elif target == 304.0:\n        s.popup = 0\n        s.menu = 0\n        persist_check_updates(s, not s.check_updates)", self.main)
-        self.assertIn("elif target == 402.0:\n        s.popup = 0\n        s.menu = 0\n        if s.update_status == 3 and s.update_latest_tag != \"\":\n            open_update_release(s)\n        else:\n            start_update_check(s, true)", self.main)
+        self.assertIn("elif target == 402.0:\n        s.popup = 0\n        s.menu = 0\n        if s.update_status == 3 and s.update_latest_tag != \"\":\n            open_update_confirm(s)\n        else:\n            start_update_check(s, true)", self.main)
+        self.assertIn("fn open_update_confirm(s: &mut MainWindow):", self.main)
+        self.assertIn("fn start_update_install(s: &mut MainWindow):", self.main)
+        self.assertIn("process_update_install(s)", self.main)
 
     def test_auto_check_skips_test_mode_and_runs_only_when_enabled(self):
         tick = self.main.split("fn tick(s: &mut MainWindow):", 1)[1]

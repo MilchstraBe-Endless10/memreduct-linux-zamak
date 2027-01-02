@@ -631,6 +631,15 @@ extern fn mr_update_check_status() -> i64
 extern fn mr_update_check_error() -> i64
 extern fn mr_update_check_latest_tag() -> string
 extern fn mr_update_check_release_url() -> string
+# Issue #3 user-confirmed update install: downloads the fixed GitHub Release
+# tarball and .sha256 over HTTPS, verifies both and atomically installs only
+# the GUI binary under $HOME/.local/bin. No root/system write, no auto-run.
+extern fn mr_update_install_start(tag: &string, current_version: &string) -> i64
+extern fn mr_update_install_status() -> i64
+extern fn mr_update_install_error() -> i64
+extern fn mr_update_install_installed_path() -> string
+extern fn mr_update_install_sha256() -> string
+extern fn mr_update_install_backup_present() -> i64
 extern fn mr_gui_set_compat_font() -> i64
 extern fn mr_gui_take_settings_scroll_steps() -> i64
 extern fn mr_gui_settings_scroll_x() -> i64
@@ -806,6 +815,18 @@ struct MainWindow:
     update_release_url: string
     update_manual: bool
     update_next_ms: i64
+    # Issue #3 update install confirmation/progress modal (menu 402 only).
+    # update_view: 0 closed, 1 explicit confirmation, 2 progress/result.
+    # update_focus cycles Install(0)/Release page(1)/Cancel(2) in view 1 and
+    # Close(0)/Check again(1) on a successful result in view 2.
+    update_view: i64
+    update_focus: i64
+    update_install_status: i64
+    update_install_error: i64
+    update_install_path: string
+    update_install_sha256: string
+    update_install_backup: bool
+    update_installed_tag: string
     settings_open: bool
     settings: settings_ui.State
     # Help > About modal. 1 while the independent-port attribution dialog is
@@ -1875,6 +1896,30 @@ fn about_close_button(s: &MainWindow) -> ui.Rect:
 fn about_version_text(zh: bool) -> string:
     if zh: return "版本 " + ABOUT_VERSION
     "Version " + ABOUT_VERSION
+
+fn update_panel(s: &MainWindow) -> ui.Rect:
+    ui.rect((s.width - 304.0) / 2.0, (s.height - 218.0) / 2.0, 304.0, 218.0)
+
+fn update_confirm_button(s: &MainWindow, index: i64) -> ui.Rect:
+    let panel = update_panel(s)
+    let y = panel.bottom() - 34.0
+    if index == 0: return ui.rect(panel.x + 12.0, y, 82.0, 24.0)
+    if index == 1: return ui.rect(panel.x + 102.0, y, 104.0, 24.0)
+    ui.rect(panel.x + 214.0, y, 78.0, 24.0)
+
+fn update_close_button(s: &MainWindow) -> ui.Rect:
+    let panel = update_panel(s)
+    ui.rect(panel.right() - 90.0, panel.bottom() - 34.0, 78.0, 24.0)
+
+fn update_recheck_button(s: &MainWindow) -> ui.Rect:
+    let panel = update_panel(s)
+    ui.rect(panel.right() - 194.0, panel.bottom() - 34.0, 96.0, 24.0)
+
+fn update_install_terminal(s: &MainWindow) -> bool:
+    s.update_install_status == 5 or s.update_install_status == 6
+
+fn update_install_busy(s: &MainWindow) -> bool:
+    s.update_install_status >= 1 and s.update_install_status <= 4
 
 # The balanced entry is offered only when the backend is in this binary AND the
 # production gate is open AND the privileged helper answered preflight AND no
@@ -3028,6 +3073,16 @@ fn bal_hit(s: &MainWindow, x: f64, y: f64) -> f64:
     0.0
 
 fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
+    # The user-confirmed update modal is modal: only its own buttons answer.
+    if s.update_view == 1:
+        for index in 0..3:
+            if update_confirm_button(s, index).contains(x, y): return 981.0 + f64(index)
+        return 0.0
+    if s.update_view == 2:
+        if update_install_terminal(s):
+            if s.update_install_status == 5 and update_recheck_button(s).contains(x, y): return 985.0
+            if update_close_button(s).contains(x, y): return 984.0
+        return 0.0
     # Help > About is modal: only its Close button answers while it is open.
     if s.about_view == 1:
         if about_close_button(s).contains(x, y): return 980.0
@@ -3344,6 +3399,70 @@ fn draw_about(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Colo
     draw_outline(p, &close, border)
     p.text(close.x + 15.0, close.y + 6.0, label(s.zh, "Close", "关闭"), fg, size=8.0)
 
+fn draw_update_button(p: &ui.Painter, r: &ui.Rect, text: string, focused: bool, fg: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    if focused: p.fill_rect(r, hot)
+    else: p.fill_rect(r, surface)
+    draw_outline(p, r, border)
+    p.text_in(r, text, fg, size=8.0, bold=false, align=ui.CENTER)
+
+fn draw_update_modal(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    if s.update_view == 0: return
+    let panel = update_panel(s)
+    p.fill_rect(&panel, surface)
+    draw_outline(p, &panel, border)
+    let x = panel.x + 10.0
+    let max_w = panel.w - 20.0
+    if s.update_view == 1:
+        let title = label(s.zh, "Install update " + s.update_latest_tag, "安装更新 " + s.update_latest_tag)
+        p.text(x, panel.y + 9.0, title, fg, size=8.0)
+        let mut y = panel.y + 27.0
+        y = draw_wrapped_text(p, x, y, label(s.zh,
+            "Download the official GitHub release archive and verify its SHA-256 and embedded manifest.",
+            "下载官方 GitHub 发布归档，并校验其 SHA-256 与内嵌发布清单。"), max_w, secondary, 8.0, 3)
+        y = draw_wrapped_text(p, x, y, label(s.zh,
+            "Install only the GUI binary to ~/.local/bin/memreduct-zamak. No root or system package files are changed; the running copy is not replaced.",
+            "仅将 GUI 二进制安装到 ~/.local/bin/memreduct-zamak。不修改 root 或系统包文件；不替换当前运行副本。"), max_w, secondary, 8.0, 4)
+        y = draw_wrapped_text(p, x, y, label(s.zh,
+            "The previous user binary is kept as memreduct-zamak.backup.",
+            "原有用户二进制保留为 memreduct-zamak.backup。"), max_w, secondary, 8.0, 2)
+        y = draw_wrapped_text(p, x, y, f"Current: {UPDATE_CURRENT_VERSION} -> {s.update_latest_tag}", max_w, secondary, 7.0, 1)
+        let install = update_confirm_button(s, 0)
+        let release = update_confirm_button(s, 1)
+        let cancel = update_confirm_button(s, 2)
+        draw_update_button(p, &install, label(s.zh, "Install", "安装"), s.update_focus == 0 or s.hover == 981.0, fg, border, surface, hot)
+        draw_update_button(p, &release, label(s.zh, "Release page", "发布页"), s.update_focus == 1 or s.hover == 982.0, fg, border, surface, hot)
+        draw_update_button(p, &cancel, label(s.zh, "Cancel", "取消"), s.update_focus == 2 or s.hover == 983.0, fg, border, surface, hot)
+    else:
+        let title = label(s.zh, "Update " + s.update_latest_tag, "更新 " + s.update_latest_tag)
+        p.text(x, panel.y + 9.0, title, fg, size=8.0)
+        let mut y = panel.y + 27.0
+        if not update_install_terminal(s):
+            let progress = update_install_progress_text(s.zh, s.update_install_status)
+            y = draw_wrapped_text(p, x, y, progress, max_w, fg, 8.0, 2)
+            y = draw_wrapped_text(p, x, y, label(s.zh,
+                "Downloading, verifying and installing only the GUI binary to your user directory. No root or system files are changed.",
+                "正在下载、校验并仅将 GUI 二进制安装到用户目录。不修改 root 或系统文件。"), max_w, secondary, 8.0, 4)
+        elif s.update_install_status == 5:
+            y = draw_wrapped_text(p, x, y, f"Installed to {s.update_install_path}", max_w, fg, 8.0, 3)
+            if s.update_install_sha256 != "":
+                y = draw_wrapped_text(p, x, y, f"SHA-256: {s.update_install_sha256}", max_w, secondary, 7.0, 2)
+            if s.update_install_backup:
+                y = draw_wrapped_text(p, x, y, label(s.zh,
+                    "Previous binary saved as memreduct-zamak.backup.",
+                    "原二进制已保存为 memreduct-zamak.backup。"), max_w, secondary, 8.0, 2)
+            y = draw_wrapped_text(p, x, y, label(s.zh,
+                "The running copy and system package files were not replaced. Restart from the installed path to use the new version.",
+                "当前运行副本与系统包文件未被替换；请从已安装路径重新启动以使用新版本。"), max_w, secondary, 8.0, 3)
+        else:
+            let feedback = update_install_error_feedback(s.zh, s.update_install_error)
+            y = draw_wrapped_text(p, x, y, feedback, max_w, fg, 8.0, 5)
+        if update_install_terminal(s):
+            if s.update_install_status == 5:
+                let recheck = update_recheck_button(s)
+                draw_update_button(p, &recheck, label(s.zh, "Check again", "重新检查"), s.update_focus == 1 or s.hover == 985.0, fg, border, surface, hot)
+            let close = update_close_button(s)
+            draw_update_button(p, &close, label(s.zh, "Close", "关闭"), s.update_focus == 0 or s.hover == 984.0, fg, border, surface, hot)
+
 fn xproc_bytes(bytes: i64) -> string:
     if bytes < 0: return "unavailable"
     if bytes >= 1073741824:
@@ -3646,6 +3765,8 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_clean_result_panel(s, p, &fg, &secondary, &border, &surface, &hot)
     if s.about_view == 1:
         draw_about(s, p, &fg, &secondary, &border, &surface, &hot)
+    if s.update_view != 0:
+        draw_update_modal(s, p, &fg, &secondary, &border, &surface, &hot)
 
 # Whatever the status line says, it is one line tall. Trimming at a measured
 # width keeps the sentence readable instead of painting across the border; the
@@ -5840,6 +5961,8 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
     s.pressed = 0.0
     if open:
         s.about_view = 0
+        s.update_view = 0
+        s.update_focus = 0
         s.autostart = mr_autostart_enabled() == 1
         let stored_start_minimized = mr_preferences_start_minimized()
         if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
@@ -5872,8 +5995,46 @@ fn update_error_feedback(zh: bool, error: i64) -> string:
 
 fn update_available_text(zh: bool, latest_tag: string, current_version: string) -> string:
     return label(zh,
-        f"Update available: {latest_tag} (current {current_version}). Use Help > Check for updates to open the release page; nothing was downloaded or installed.",
-        f"有可用更新：{latest_tag}（当前 {current_version}）。再次选择“帮助 > 检查更新”可打开发布页；未自动下载或安装。")
+        f"Update available: {latest_tag} (current {current_version}). Use Help > Check for updates to review and install; nothing was downloaded or installed automatically.",
+        f"有可用更新：{latest_tag}（当前 {current_version}）。再次选择“帮助 > 检查更新”可查看并安装；未自动下载或安装。")
+
+fn update_install_status_name(status: i64) -> string:
+    if status == 1: return "downloading_checksum"
+    if status == 2: return "downloading_archive"
+    if status == 3: return "verifying"
+    if status == 4: return "installing"
+    if status == 5: return "installed"
+    if status == 6: return "error"
+    "idle"
+
+fn update_install_progress_text(zh: bool, status: i64) -> string:
+    if status == 1: return label(zh, "Downloading SHA-256 checksum...", "正在下载 SHA-256 校验文件...")
+    if status == 2: return label(zh, "Downloading release archive...", "正在下载发布归档...")
+    if status == 3: return label(zh, "Verifying SHA-256 and embedded release manifest...", "正在校验 SHA-256 与内嵌发布清单...")
+    if status == 4: return label(zh, "Installing to user directory...", "正在安装到用户目录...")
+    if status == 5: return label(zh, "Update installed.", "更新已安装。")
+    if status == 6: return label(zh, "Update install failed.", "更新安装失败。")
+    label(zh, "Preparing update...", "正在准备更新...")
+
+fn update_install_success_text(zh: bool, tag: string) -> string:
+    return label(zh,
+        f"Installed {tag} to your user directory; restart from the installed path to use it.",
+        f"已将 {tag} 安装到用户目录；请从已安装路径重新启动以使用新版本。")
+
+fn update_install_error_feedback(zh: bool, error: i64) -> string:
+    if error == 1: return label(zh, "Update install failed: network or TLS error; nothing was installed.", "更新安装失败：网络或 TLS 错误；未安装任何内容。")
+    if error == 2: return label(zh, "Update install failed: GitHub returned an unexpected HTTP status; nothing was installed.", "更新安装失败：GitHub 返回了非预期 HTTP 状态；未安装任何内容。")
+    if error == 3: return label(zh, "Update install failed: the published SHA-256 file was invalid; nothing was installed.", "更新安装失败：发布的 SHA-256 文件无效；未安装任何内容。")
+    if error == 4: return label(zh, "Update install failed: SHA-256 verification did not match; the download was discarded and nothing was installed.", "更新安装失败：SHA-256 校验不匹配；已丢弃下载内容，未安装任何内容。")
+    if error == 5: return label(zh, "Update install failed: the release archive was invalid; nothing was installed.", "更新安装失败：发布归档无效；未安装任何内容。")
+    if error == 6: return label(zh, "Update install failed: the embedded release manifest did not match the archive; nothing was installed.", "更新安装失败：内嵌发布清单与归档不匹配；未安装任何内容。")
+    if error == 7: return label(zh, "Update install failed: the user install directory or target is unsafe; nothing was installed.", "更新安装失败：用户安装目录或目标不安全；未安装任何内容。")
+    if error == 8: return label(zh, "Update install failed: could not write the user binary; the previous file was preserved or restored.", "更新安装失败：无法写入用户二进制；原文件已保留或恢复。")
+    if error == 9: return label(zh, "Update install failed: could not start the background install worker; nothing was installed.", "更新安装失败：无法启动后台安装任务；未安装任何内容。")
+    if error == 10: return label(zh, "Update install failed: the update tag or version was invalid; nothing was installed.", "更新安装失败：更新标签或版本无效；未安装任何内容。")
+    if error == 11: return label(zh, "Update install failed: the GitHub response could not be parsed; nothing was installed.", "更新安装失败：无法解析 GitHub 响应；未安装任何内容。")
+    if error == 12: return label(zh, "Update install failed: the download exceeded the size limit; nothing was installed.", "更新安装失败：下载超过大小限制；未安装任何内容。")
+    label(zh, "Update install failed; nothing was installed.", "更新安装失败；未安装任何内容。")
 
 fn update_up_to_date_text(zh: bool, latest_tag: string, current_version: string) -> string:
     return label(zh,
@@ -5894,6 +6055,84 @@ fn open_update_release(s: &mut MainWindow):
         else:
             s.status = label(s.zh, "Could not open the update release page; no browser was launched.", "无法打开更新发布页；未启动浏览器。")
     s.canvas.redraw()
+
+fn open_update_confirm(s: &mut MainWindow):
+    s.popup = 0
+    s.menu = 0
+    s.about_view = 0
+    s.pressed = 0.0
+    if s.update_install_status == 5 and s.update_installed_tag == s.update_latest_tag:
+        s.update_view = 2
+        s.update_focus = 0
+    else:
+        s.update_view = 1
+        s.update_focus = 2
+    if s.test_mode: mr_runtime_emit(f"CI_UPDATE_MODAL open=true view={s.update_view} tag={s.update_latest_tag} focus={s.update_focus}")
+    s.canvas.redraw()
+
+fn close_update_modal(s: &mut MainWindow):
+    s.update_view = 0
+    s.update_focus = 0
+    if s.test_mode: mr_runtime_emit("CI_UPDATE_MODAL open=false")
+    s.canvas.redraw()
+
+fn move_update_focus(s: &mut MainWindow, direction: i64):
+    s.update_focus = (s.update_focus + direction + 3) % 3
+    if s.test_mode:
+        let choice = if s.update_focus == 0: "install" else: if s.update_focus == 1: "release" else: "cancel"
+        mr_runtime_emit(f"CI_UPDATE_MODAL_FOCUS choice={choice}")
+
+fn start_update_install(s: &mut MainWindow):
+    if s.test_mode:
+        s.update_view = 0
+        s.update_focus = 0
+        s.status = label(s.zh, "Update install is skipped in test mode; nothing was downloaded or installed.", "测试模式跳过更新安装；未下载或安装任何内容。")
+        mr_runtime_emit(f"CI_UPDATE_INSTALL action=install started=false network=false install=false test_mode=true tag={s.update_latest_tag}")
+        s.canvas.redraw()
+        return
+    let previous_status = s.update_install_status
+    let started = mr_update_install_start(s.update_latest_tag, UPDATE_CURRENT_VERSION)
+    if started == 1:
+        s.update_install_status = 1
+        s.update_install_error = 0
+        s.update_install_path = ""
+        s.update_install_sha256 = ""
+        s.update_install_backup = false
+        s.update_view = 2
+        s.update_focus = 0
+        s.status = update_install_progress_text(s.zh, 1)
+    elif started == 0:
+        s.status = label(s.zh, "An update install is already in progress.", "更新安装正在进行中。")
+    else:
+        let thread_failed = mr_update_install_status() == 6 and mr_update_install_error() == 9 and previous_status != 6
+        s.update_install_status = 6
+        s.update_install_error = if thread_failed: 9 else: 10
+        s.update_view = 2
+        s.update_focus = 0
+        s.status = update_install_error_feedback(s.zh, s.update_install_error)
+    s.canvas.redraw()
+
+fn process_update_install(s: &mut MainWindow):
+    let status = mr_update_install_status()
+    if status == s.update_install_status: return
+    s.update_install_status = status
+    if status >= 1 and status <= 4:
+        s.status = update_install_progress_text(s.zh, status)
+        if s.test_mode: mr_runtime_emit(f"CI_UPDATE_INSTALL status={update_install_status_name(status)} error=0")
+        s.canvas.redraw()
+    elif status == 5:
+        s.update_install_path = mr_update_install_installed_path()
+        s.update_install_sha256 = mr_update_install_sha256()
+        s.update_install_backup = mr_update_install_backup_present() == 1
+        s.update_installed_tag = s.update_latest_tag
+        s.status = update_install_success_text(s.zh, s.update_latest_tag)
+        if s.test_mode: mr_runtime_emit(f"CI_UPDATE_INSTALL status=installed error=0 tag={s.update_latest_tag} path={s.update_install_path} sha256={s.update_install_sha256} backup={s.update_install_backup} auto_run=false")
+        s.canvas.redraw()
+    elif status == 6:
+        s.update_install_error = mr_update_install_error()
+        s.status = update_install_error_feedback(s.zh, s.update_install_error)
+        if s.test_mode: mr_runtime_emit(f"CI_UPDATE_INSTALL status=error error={s.update_install_error}")
+        s.canvas.redraw()
 
 fn start_update_check(s: &mut MainWindow, manual: bool):
     if s.test_mode:
@@ -5965,6 +6204,8 @@ fn open_project_website(s: &mut MainWindow):
 fn open_about(s: &mut MainWindow):
     s.popup = 0
     s.menu = 0
+    s.update_view = 0
+    s.update_focus = 0
     s.about_view = 1
     if s.test_mode: mr_runtime_emit("CI_ABOUT_PANEL open=true")
     s.canvas.redraw()
@@ -5994,6 +6235,11 @@ fn close_window_with_tray(s: &mut MainWindow, allow_tray: bool):
     if clean_operation_busy(s.clean_state):
         s.status = label(s.zh, "Wait for the current memory operation to finish before closing.", "请等待当前内存操作完成后再关闭。")
         if s.test_mode: mr_runtime_emit("CI_WINDOW_CLOSE blocked=operation-running helper_not_signaled=true")
+        s.canvas.redraw()
+        return
+    if update_install_busy(s):
+        s.status = label(s.zh, "Wait for the update install to finish before closing.", "请等待更新安装完成后再关闭。")
+        if s.test_mode: mr_runtime_emit("CI_WINDOW_CLOSE blocked=update-install-running")
         s.canvas.redraw()
         return
     if allow_tray and s.tray_routing and hide_main_to_tray(s, "close"):
@@ -6147,13 +6393,15 @@ fn tick(s: &mut MainWindow):
     let hotkey_event = mr_hotkey_poll()
     if hotkey_event != 0: process_hotkey_event(s, hotkey_event)
     process_update_check(s)
+    process_update_install(s)
     if not s.check_updates:
         s.update_next_ms = -1
     elif not s.test_mode:
         if s.update_next_ms < 0: s.update_next_ms = s.elapsed_ms + UPDATE_AUTO_DELAY_MS
         if s.elapsed_ms >= s.update_next_ms and s.update_status != 1:
-            s.update_next_ms = s.elapsed_ms + UPDATE_AUTO_INTERVAL_MS
-            start_update_check(s, false)
+            if s.update_view == 0:
+                s.update_next_ms = s.elapsed_ms + UPDATE_AUTO_INTERVAL_MS
+                start_update_check(s, false)
     # R10-C tray: the menu handlers in the C bridge only set atomic flags; the
     # GUI thread drains them here, once per tick. Poll answers -1 when the
     # tray never started (no appindicator library, start failed), so "no
@@ -6405,6 +6653,21 @@ fn clean_menu_row_1(s: &mut MainWindow) -> bool:
     return false
 
 fn activate(s: &mut MainWindow, target: f64):
+    if s.update_view == 1:
+        if target == 981.0: start_update_install(s)
+        elif target == 982.0:
+            s.update_view = 0
+            s.update_focus = 0
+            if s.test_mode: mr_runtime_emit("CI_UPDATE_MODAL open=false reason=release_page")
+            open_update_release(s)
+        elif target == 983.0: close_update_modal(s)
+        return
+    if s.update_view == 2:
+        if target == 985.0 and s.update_install_status == 5:
+            close_update_modal(s)
+            start_update_check(s, true)
+        elif target == 984.0 and update_install_terminal(s): close_update_modal(s)
+        return
     if s.about_view == 1:
         if target == 980.0: close_about(s)
         return
@@ -6677,6 +6940,11 @@ fn activate(s: &mut MainWindow, target: f64):
     elif target == 101.0:
         set_settings_open(s, true)
     elif target == 102.0:
+        if update_install_busy(s):
+            s.status = label(s.zh, "Wait for the update install to finish before exiting.", "请等待更新安装完成后再退出。")
+            if s.test_mode: mr_runtime_emit("CI_EXIT blocked=update-install-running")
+            s.canvas.redraw()
+            return
         if s.test_mode: mr_runtime_emit("CI_EXIT source=file_menu")
         ui.quit()
     elif target == 201.0:
@@ -6717,7 +6985,7 @@ fn activate(s: &mut MainWindow, target: f64):
         s.popup = 0
         s.menu = 0
         if s.update_status == 3 and s.update_latest_tag != "":
-            open_update_release(s)
+            open_update_confirm(s)
         else:
             start_update_check(s, true)
     elif target == 401.0:
@@ -6938,6 +7206,32 @@ fn key(s: &mut MainWindow, event: &ui.Key):
     let name = event.name()
     let shift_tab = reverse_tab_event(&name)
     if s.test_mode: mr_runtime_emit(f"CI_KEY name={name}")
+    if s.update_view == 1:
+        if name == "Escape" or name == "Esc" or name == "\x1b":
+            close_update_modal(s)
+        elif name == "Tab" or name == "\t" or shift_tab:
+            move_update_focus(s, if shift_tab: -1 else: 1)
+        elif name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "space" or name == " ":
+            activate(s, 981.0 + f64(s.update_focus))
+        s.canvas.redraw()
+        return
+    if s.update_view == 2:
+        if update_install_terminal(s):
+            if name == "Escape" or name == "Esc" or name == "\x1b":
+                close_update_modal(s)
+            elif name == "Tab" or name == "\t" or shift_tab:
+                if s.update_install_status == 5:
+                    s.update_focus = 1 - s.update_focus
+                    if s.test_mode:
+                        let choice = if s.update_focus == 0: "close" else: "recheck"
+                        mr_runtime_emit(f"CI_UPDATE_MODAL_FOCUS choice={choice}")
+            elif name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "space" or name == " ":
+                if s.update_install_status == 5 and s.update_focus == 1:
+                    activate(s, 985.0)
+                else:
+                    close_update_modal(s)
+        s.canvas.redraw()
+        return
     if s.about_view == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b" or name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "space" or name == " ":
             activate(s, 980.0)
@@ -7260,6 +7554,25 @@ fn test_update_check_texts_and_release_version():
     assert(update_error_feedback(false, 6).contains("background check"))
     assert(update_error_feedback(false, 7).contains("version argument"))
 
+fn test_update_install_texts_and_status_names():
+    assert(update_install_progress_text(false, 1).contains("SHA-256"))
+    assert(update_install_progress_text(true, 2).contains("发布归档"))
+    assert(update_install_progress_text(false, 3).contains("embedded release manifest"))
+    assert(update_install_progress_text(true, 4).contains("用户目录"))
+    assert(update_install_success_text(false, "v0.4.0-beta.3").contains("user directory"))
+    assert(update_install_success_text(true, "v0.4.0-beta.3").contains("已安装路径"))
+    assert(update_install_error_feedback(false, 1).contains("nothing was installed"))
+    assert(update_install_error_feedback(true, 4).contains("SHA-256 校验不匹配"))
+    assert(update_install_error_feedback(false, 6).contains("embedded release manifest"))
+    assert(update_install_error_feedback(true, 7).contains("不安全"))
+    assert(update_install_error_feedback(false, 8).contains("previous file was preserved or restored"))
+    assert(update_install_error_feedback(false, 12).contains("size limit"))
+    assert(update_install_status_name(0) == "idle")
+    assert(update_install_status_name(1) == "downloading_checksum")
+    assert(update_install_status_name(3) == "verifying")
+    assert(update_install_status_name(5) == "installed")
+    assert(update_install_status_name(6) == "error")
+
 fn test_font_policy_name_reports_only_a_confirmed_result():
     assert(font_policy_name(0) == "unavailable")
     assert(font_policy_name(1) == "Liberation Sans")
@@ -7432,6 +7745,9 @@ fn main():
         check_updates: initial_check_updates, update_status: 0, update_error: 0,
         update_latest_tag: "", update_release_url: "", update_manual: false,
         update_next_ms: initial_update_next_ms,
+        update_view: 0, update_focus: 0, update_install_status: 0,
+        update_install_error: 0, update_install_path: "", update_install_sha256: "",
+        update_install_backup: false, update_installed_tag: "",
         auto_enabled: initial_auto_enabled, auto_threshold: initial_auto_threshold,
         auto_cooldown_min: initial_auto_cooldown_min,
         auto_tick_ms: -1, auto_last_run_ms: -1,
