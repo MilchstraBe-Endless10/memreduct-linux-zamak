@@ -65,13 +65,13 @@ cd "$root"
 # Window title is the only product-visible identity this lane can assert.
 readonly window_title='Mem Reduct'
 # Product geometry contract. The toplevel is pinned to the 337x369 CLIENT area plus the
-# GTK header bar, so the server-side frame is taller than 369. Measured on this machine
-# (Xvfb 1024x768x24, GDK_BACKEND=x11, no WM): 337x415, stable across runs. The height is
-# accepted as a narrow band so a font/theme delta in the runner image is visible in the
-# artifacts instead of failing on one pixel.
-readonly expected_width=337
-readonly min_height=369
-readonly max_height=460
+# GTK header bar and GTK3 X11 CSD shadow margins (10 px on both axes), so the server-side
+# frame is 347x425 on this runner (Xvfb 1024x768x24, GDK_BACKEND=x11, no WM). The height
+# is accepted as a narrow band so a font/theme delta in the runner image is visible in
+# the artifacts instead of failing on one pixel.
+readonly expected_width=347
+readonly min_height=425
+readonly max_height=470
 # Residency window: a successful map is not enough. GTK can map and then wedge or crash;
 # the window must still be mapped and still be drawing after this many seconds.
 readonly residency_seconds="${P2B_RESIDENCY_SECONDS:-20}"

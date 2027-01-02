@@ -155,7 +155,7 @@ sleep 0.5
 # ---------------------------------------------------------------------------
 found=""
 y=340
-while (( y <= 412 )); do
+while (( y <= 430 )); do
   xdotool mousemove --window "$main_window_id" 165 "$y"
   sleep 0.1
   if grep -q "CI_MOUSE_HOVER target=19" "$artifact_dir/r7-client.log"; then found="$y"; break; fi

@@ -176,12 +176,13 @@ start_app() {
   local main_width main_height
   main_width="$(xwininfo -id "$main_id" | sed -n 's/^  Width: \([0-9][0-9]*\)$/\1/p')"
   main_height="$(xwininfo -id "$main_id" | sed -n 's/^  Height: \([0-9][0-9]*\)$/\1/p')"
-  [[ "$main_width" == 337 && "$main_height" == 415 ]] || fail "main toplevel is ${main_width}x${main_height}, expected 337x415 (337x369 client + 46 header)"
+  [[ "$main_width" == 347 && "$main_height" == 425 ]] || fail "main toplevel is ${main_width}x${main_height}, expected 347x425 (337x369 canvas + 46 header + 10 CSD shadow)"
   xdotool windowfocus --sync "$main_id"
   sleep 0.2
 }
 
 settings_bar_offset=0
+settings_canvas_x=5
 open_settings() {
   xdotool key --clearmodifiers F2
   wait_marker 'CI_SETTINGS_WINDOW mode=settings visible=true'
@@ -191,17 +192,18 @@ open_settings() {
   local toplevel_width toplevel_height
   toplevel_width="$(xwininfo -id "$settings_id" | sed -n 's/^  Width: \([0-9][0-9]*\)$/\1/p')"
   toplevel_height="$(xwininfo -id "$settings_id" | sed -n 's/^  Height: \([0-9][0-9]*\)$/\1/p')"
-  [[ "$toplevel_width" == 558 && "$toplevel_height" == 381 ]] || fail "settings toplevel is ${toplevel_width}x${toplevel_height}, expected 558x381 (558x335 canvas + 46 header)"
-  settings_bar_offset="$((toplevel_height - 335))"
-  [[ "$settings_bar_offset" == 46 ]] || fail "settings titlebar offset is $settings_bar_offset, expected 46"
+  [[ "$toplevel_width" == 568 && "$toplevel_height" == 391 ]] || fail "settings toplevel is ${toplevel_width}x${toplevel_height}, expected 568x391 (558x335 canvas + 46 header + 10 CSD shadow)"
+  settings_bar_offset="$((toplevel_height - 335 - 5))"
+  [[ "$settings_bar_offset" == 51 ]] || fail "settings canvas Y offset is $settings_bar_offset, expected 51 (46 header + 5 CSD shadow)"
   wait_marker 'CI_SETTINGS_PAGE idd=101'
 }
 
 # All settings pointer coordinates below are client-canvas coordinates; xdotool
-# --window is toplevel-relative, so add the measured 46 px header bar.
+# --window is toplevel-relative, so add the 5 px CSD shadow margin and the
+# measured 46 px header bar.
 settings_click_canvas() {
   local x="$1" y="$2"
-  xdotool mousemove --sync --window "$settings_id" "$x" "$(( y + settings_bar_offset ))"
+  xdotool mousemove --sync --window "$settings_id" "$(( x + settings_canvas_x ))" "$(( y + settings_bar_offset ))"
   sleep 0.08
   xdotool click 1
   sleep 0.25

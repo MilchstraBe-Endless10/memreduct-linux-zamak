@@ -145,7 +145,7 @@ printf 'main_window=%sx%s\n' "$width" "$height" | tee -a "$artifact_dir/environm
 titlebar_h="$(sed -nE 's/^CI_TREE tag=main_post_titlebar .*titlebar_h=([0-9]+) .*/\1/p' "$app_log" | head -n 1)"
 [[ "$titlebar_h" =~ ^[0-9]+$ ]] || { printf 'Could not read the actual GTK titlebar height.\n' >&2; exit 1; }
 clean_button_y=$((height - 24))
-clean_confirm_y=$((titlebar_h + 212))
+clean_confirm_y=$((titlebar_h + 5 + 212))
 printf 'titlebar_h=%s clean_button_window_y=%s clean_confirm_window_y=%s\n' \
   "$titlebar_h" "$clean_button_y" "$clean_confirm_y" | tee -a "$artifact_dir/environment.txt"
 
@@ -223,9 +223,9 @@ xdotool key --clearmodifiers Tab
 sleep 0.15
 require_marker 'CI_CLEAN_CONFIRM_FOCUS choice=confirm'
 
-# Confirm button center is canvas (151,212); window-space includes the measured
-# GTK titlebar height.
-xdotool mousemove --window "$window_id" 151 "$clean_confirm_y"
+# Confirm button center is canvas (151,212); window-space includes the 5 px
+# CSD shadow margin and the measured GTK titlebar height.
+xdotool mousemove --window "$window_id" $((151 + 5)) "$clean_confirm_y"
 sleep 0.1
 xdotool click 1
 
@@ -313,7 +313,7 @@ if [[ -n "$privileged_hits" || -n "$kernel_hits" ]]; then
 fi
 printf 'privileged_reference=none\n' | tee -a "$artifact_dir/markers.txt"
 
-xdotool mousemove --window "$window_id" 309 28
+xdotool mousemove --window "$window_id" 319 28
 xdotool click 1
 for _ in {1..100}; do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.1; done
 if kill -0 "$app_pid" 2>/dev/null; then

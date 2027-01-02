@@ -163,7 +163,7 @@ fi
 printf 'confirmation_opened=false helper_invoked=false\n' | tee -a "$artifact_dir/markers.txt"
 
 import -window "$window_id" "$artifact_dir/clean-disabled.png"
-xdotool mousemove --window "$window_id" 309 28
+xdotool mousemove --window "$window_id" 319 28
 xdotool click 1
 for _ in {1..100}; do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.1; done
 if kill -0 "$app_pid" 2>/dev/null; then

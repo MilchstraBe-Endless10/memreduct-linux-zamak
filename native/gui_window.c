@@ -1069,6 +1069,51 @@ static int main_content_height = 0;
 static int settings_content_width = 0;
 static int settings_content_height = 0;
 
+/* GTK3 X11 CSD includes the transparent shadow margins in the X11 toplevel
+ * geometry that geometry hints address. Wayland's surface geometry does not
+ * include those margins (historical Hyprland runs reported 337x369 content
+ * from the canvas-plus-header hint). Measure the margin from GTK's preferred
+ * sizes instead of hardcoding it, and only apply it on the X11 backend. */
+static void measure_x11_csd_insets(GtkWindow *window, int *inset_x, int *inset_y)
+{
+    *inset_x = 0;
+    *inset_y = 0;
+    if (window == NULL) {
+        return;
+    }
+    void *display = gdk_display_get_default();
+    const char *backend = display == NULL ? NULL : g_type_name_from_instance(display);
+    if (backend == NULL || strcmp(backend, "GdkX11Display") != 0) {
+        return;
+    }
+    GtkWidget *bar = gtk_window_get_titlebar(window);
+    GtkWidget *root = gtk_bin_get_child((GtkBin *)window);
+    if (bar == NULL) {
+        return;
+    }
+    int win_min_w = 0, win_nat_w = 0, win_min_h = 0, win_nat_h = 0;
+    int bar_min_w = 0, bar_nat_w = 0, bar_min_h = 0, bar_nat_h = 0;
+    int root_min_w = 0, root_nat_w = 0, root_min_h = 0, root_nat_h = 0;
+    gtk_widget_get_preferred_width((GtkWidget *)window, &win_min_w, &win_nat_w);
+    gtk_widget_get_preferred_height((GtkWidget *)window, &win_min_h, &win_nat_h);
+    gtk_widget_get_preferred_width(bar, &bar_min_w, &bar_nat_w);
+    gtk_widget_get_preferred_height(bar, &bar_min_h, &bar_nat_h);
+    if (root != NULL) {
+        gtk_widget_get_preferred_width(root, &root_min_w, &root_nat_w);
+        gtk_widget_get_preferred_height(root, &root_min_h, &root_nat_h);
+    }
+    const int content_min_w = bar_min_w > root_min_w ? bar_min_w : root_min_w;
+    const int content_min_h = bar_min_h + root_min_h;
+    const int shadow_w = win_min_w - content_min_w;
+    const int shadow_h = win_min_h - content_min_h;
+    if (shadow_w > 0 && shadow_w <= 32) {
+        *inset_x = shadow_w;
+    }
+    if (shadow_h > 0 && shadow_h <= 32) {
+        *inset_y = shadow_h;
+    }
+}
+
 static int apply_content_size_contract(GtkWindow *window, int content_width,
                                        int content_height, const char *tag)
 {
@@ -1387,14 +1432,18 @@ int64_t mr_gui_lock_window_sizes(int64_t main_width, int64_t main_height,
                 early_bar_h = nat_h > 0 ? nat_h : min_h;
             }
         }
-        const int early_total_h = (int)main_height + early_bar_h;
+        int main_csd_x = 0;
+        int main_csd_y = 0;
+        measure_x11_csd_insets(main_window, &main_csd_x, &main_csd_y);
+        const int early_total_w = (int)main_width + main_csd_x;
+        const int early_total_h = (int)main_height + early_bar_h + main_csd_y;
         MrGdkGeometry early;
         memset(&early, 0, sizeof(early));
-        early.min_width = (int)main_width;
+        early.min_width = early_total_w;
         early.min_height = early_total_h;
-        early.max_width = (int)main_width;
+        early.max_width = early_total_w;
         early.max_height = early_total_h;
-        early.base_width = (int)main_width;
+        early.base_width = early_total_w;
         early.base_height = early_total_h;
         early.width_inc = 1;
         early.height_inc = 1;
@@ -1402,6 +1451,11 @@ int64_t mr_gui_lock_window_sizes(int64_t main_width, int64_t main_height,
         gtk_window_set_geometry_hints(main_window, gtk_bin_get_child((GtkBin *)main_window), &early,
                                       MR_GDK_HINT_MIN_SIZE | MR_GDK_HINT_MAX_SIZE |
                                       MR_GDK_HINT_BASE_SIZE);
+        if (getenv("MEMREDUCT_CI") != NULL) {
+            fprintf(stderr, "CI_CSD_INSET tag=main x=%d y=%d hint=%dx%d\n",
+                    main_csd_x, main_csd_y, early_total_w, early_total_h);
+            fflush(stderr);
+        }
         /* Deliberately no gtk_window_resize() here: calling it right after the
          * hints re-negotiates and lands on 285x270 (measured). The hints alone
          * define the size.
@@ -1426,14 +1480,18 @@ int64_t mr_gui_lock_window_sizes(int64_t main_width, int64_t main_height,
                 settings_bar_h = nat_h > 0 ? nat_h : min_h;
             }
         }
-        const int settings_total_h = (int)settings_height + settings_bar_h;
+        int settings_csd_x = 0;
+        int settings_csd_y = 0;
+        measure_x11_csd_insets(settings_window_found, &settings_csd_x, &settings_csd_y);
+        const int settings_total_w = (int)settings_width + settings_csd_x;
+        const int settings_total_h = (int)settings_height + settings_bar_h + settings_csd_y;
         MrGdkGeometry settings_pin;
         memset(&settings_pin, 0, sizeof(settings_pin));
-        settings_pin.min_width = (int)settings_width;
+        settings_pin.min_width = settings_total_w;
         settings_pin.min_height = settings_total_h;
-        settings_pin.max_width = (int)settings_width;
+        settings_pin.max_width = settings_total_w;
         settings_pin.max_height = settings_total_h;
-        settings_pin.base_width = (int)settings_width;
+        settings_pin.base_width = settings_total_w;
         settings_pin.base_height = settings_total_h;
         settings_pin.width_inc = 1;
         settings_pin.height_inc = 1;
@@ -1441,7 +1499,12 @@ int64_t mr_gui_lock_window_sizes(int64_t main_width, int64_t main_height,
         gtk_window_set_geometry_hints(settings_window_found, NULL, &settings_pin,
                                       MR_GDK_HINT_MIN_SIZE | MR_GDK_HINT_MAX_SIZE |
                                       MR_GDK_HINT_BASE_SIZE);
-        gtk_window_resize(settings_window_found, (int)settings_width, settings_total_h);
+        gtk_window_resize(settings_window_found, settings_total_w, settings_total_h);
+        if (getenv("MEMREDUCT_CI") != NULL) {
+            fprintf(stderr, "CI_CSD_INSET tag=settings x=%d y=%d hint=%dx%d\n",
+                    settings_csd_x, settings_csd_y, settings_total_w, settings_total_h);
+            fflush(stderr);
+        }
         /* The settings dialog is modal in v3.5.2 and has no maximize affordance,
          * so it keeps the fixed path. */
         gtk_window_set_resizable(settings_window_found, 0);

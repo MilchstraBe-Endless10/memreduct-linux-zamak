@@ -112,9 +112,9 @@ win_y="$(printf '%s' "${win_geom#* }")"
 canvas_line="$(grep -m1 'CI_CONTENT_SIZE_APPLIED tag=main' "$artifact_dir/app.log" || true)"
 bar_h="$(printf '%s\n' "$canvas_line" | sed -E 's/.* bar_h=([0-9]+).*/\1/')"
 [[ "$bar_h" =~ ^[0-9]+$ ]] || bar_h=0
-canvas_dx="${win_x}"
-canvas_dy=$((win_y + bar_h))
-printf 'CANVAS_ORIGIN %s,%s bar_h=%s\n' "$canvas_dx" "$canvas_dy" "$bar_h" >>"$harness_log"
+canvas_dx=$((win_x + 5))
+canvas_dy=$((win_y + bar_h + 5))
+printf 'CANVAS_ORIGIN %s,%s bar_h=%s csd_shadow=5\n' "$canvas_dx" "$canvas_dy" "$bar_h" >>"$harness_log"
 button_line="$(grep -m1 'CI_CLEAN_BUTTON' "$artifact_dir/app.log" || true)"
 printf 'CI_CLEAN_BUTTON=%s\n' "$button_line" >>"$harness_log"
 

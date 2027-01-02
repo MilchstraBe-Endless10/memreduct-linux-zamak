@@ -154,13 +154,10 @@ forbid_marker 'backend=mock'
 
 # The button body opens the action menu. Page-cache confirmation is reachable
 # only after the user explicitly chooses that row.
-# The #11 CSD titlebar sits above the canvas, so window-space Y = canvas Y +
-# titlebar height. Derive the titlebar height from the app's own geometry
-# markers instead of assuming 47: CI_MAIN_CONTENT_INSET and the canvas alloc
-# in CI_TREE give the holder geometry. Empirically on this build the canvas
-# floor (button bottom edge) lands 1px above the window bottom minus the
-# holder border; the button rect is canvas_h-22..+21 with canvas_h=359, so
-# window Y ~= 47 + 347 = 394. Verify by hover before clicking.
+# The #11 CSD titlebar plus the 5 px top CSD shadow margin sit above the
+# canvas, so window-space Y = canvas Y + 51 (46 header + 5 shadow). The button
+# rect is canvas_h-22..+21 with canvas_h=369, so window Y ~= 51 + 347 = 398.
+# Verify by hover before clicking.
 hover_target_at() {
   local x="$1" y="$2"
   xdotool mousemove --window "$window_id" "$x" "$y"
@@ -171,7 +168,7 @@ hover_target_at() {
 # button); that makes the test independent of small geometry changes.
 found=""
 y=380
-while (( y <= 412 )); do
+while (( y <= 430 )); do
   xdotool mousemove --window "$window_id" 165 "$y"
   sleep 0.1
   if grep -q "CI_MOUSE_HOVER target=19" "$app_log"; then found="$y"; break; fi
@@ -262,7 +259,7 @@ grep 'CI_CLEAN result=uncertain' "$app_log" | tail -n 1 | tee -a "$artifact_dir/
 
 sleep 0.3
 import -window "$window_id" "$artifact_dir/clean-result.png"
-xdotool mousemove --window "$window_id" 309 28
+xdotool mousemove --window "$window_id" 319 28
 xdotool click 1
 for _ in {1..100}; do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.1; done
 if kill -0 "$app_pid" 2>/dev/null; then
