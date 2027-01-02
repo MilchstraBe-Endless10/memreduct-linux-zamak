@@ -1,0 +1,1183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>memreduct_zamak API</title>
+<style>:root { color-scheme: light dark; --fg: #1b1b1b; --muted: #666; --line: #ddd; --bg: #fff; --code: #f4f4f4; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e8e8e8; --muted: #999; --line: #333; --bg: #161616; --code: #222; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.6 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--fg); background: var(--bg); }
+header { padding: 2rem 1.5rem 1rem; border-bottom: 1px solid var(--line); }
+h1 { margin: 0 0 .25rem; font-size: 2rem; }
+.tagline { margin: 0; color: var(--muted); }
+nav { padding: 1rem 1.5rem; border-bottom: 1px solid var(--line); }
+nav ul { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0; padding: 0; list-style: none; }
+a { color: inherit; }
+main { padding: 1.5rem; max-width: 60rem; }
+section { margin-bottom: 3rem; }
+.source { color: var(--muted); font-size: .875rem; margin-top: -.5rem; }
+article { margin: 1.5rem 0; }
+h3 { margin: 0 0 .5rem; font-size: 1rem; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+code { background: var(--code); padding: .1rem .35rem; border-radius: .25rem; word-break: break-word; }
+.kind { color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; }
+dl { margin: 0; }
+dt { margin-top: .5rem; }
+dd { margin: .15rem 0 .5rem 1.25rem; color: var(--muted); }
+.empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<header><h1>memreduct_zamak</h1>
+<p class="tagline">Unofficial Linux-native memory cache manager built with Zamak</p>
+<p class="tagline">API reference</p></header>
+<nav>
+<ul>
+<li><a href="#auto-mode">auto_mode</a></li>
+<li><a href="#composition">composition</a></li>
+<li><a href="#diagnostics">diagnostics</a></li>
+<li><a href="#main">main</a></li>
+<li><a href="#memory">memory</a></li>
+<li><a href="#planner">planner</a></li>
+<li><a href="#policy">policy</a></li>
+<li><a href="#settings-resources">settings_resources</a></li>
+<li><a href="#settings-ui">settings_ui</a></li>
+<li><a href="#ui-geometry">ui_geometry</a></li>
+<li><a href="#zram">zram</a></li>
+</ul>
+</nav>
+<main>
+<section id="auto-mode">
+<h2>auto_mode</h2>
+<p class="source">/tmp/mrl-r7-ui/src/auto_mode.zm</p>
+<article id="auto-mode-default-threshold">
+<h3><span class="kind">fn</span> <code>pub fn default_threshold() -&gt; i64</code></h3>
+<p>与 native/preferences_store.c 的稀疏键默认值和取值范围一一对应。</p>
+<p>两边各写一遍是刻意的：Zam 侧必须在设置文件读不出来时也能给出安全默认</p>
+<p>（关、90%、30 分钟），不能依赖「文件里一定有」。</p>
+</article>
+<article id="auto-mode-default-cooldown-min">
+<h3><span class="kind">fn</span> <code>pub fn default_cooldown_min() -&gt; i64</code></h3>
+</article>
+<article id="auto-mode-threshold-valid">
+<h3><span class="kind">fn</span> <code>pub fn threshold_valid(threshold: i64) -&gt; bool</code></h3>
+</article>
+<article id="auto-mode-cooldown-valid">
+<h3><span class="kind">fn</span> <code>pub fn cooldown_valid(minutes: i64) -&gt; bool</code></h3>
+</article>
+<article id="auto-mode-cooldown-seconds">
+<h3><span class="kind">fn</span> <code>pub fn cooldown_seconds(minutes: i64) -&gt; f64</code></h3>
+</article>
+<article id="auto-mode-Decision">
+<h3><span class="kind">struct</span> <code>pub struct Decision</code></h3>
+<p>One decision, three parts: whether to run, a stable reason code for tests</p>
+<p>and CI markers, and the sentence the status line shows. The sentence is</p>
+<p>specific on purpose — &quot;the {cooldown} min cooldown still blocks it for {n}</p>
+<p>min&quot; is a fact the user can check; &quot;auto mode is on&quot; is not.</p>
+<dl>
+<dt><code>run: bool</code> <span class="kind">member</span></dt>
+<dt><code>reason: string</code> <span class="kind">member</span></dt>
+<dt><code>why_en: string</code> <span class="kind">member</span></dt>
+<dt><code>why_zh: string</code> <span class="kind">member</span></dt>
+<dt><code>pub fn label(&amp;self, zh: bool) -&gt; string</code> <span class="kind">method</span></dt>
+</dl>
+</article>
+<article id="auto-mode-cooldown-until">
+<h3><span class="kind">fn</span> <code>pub fn cooldown_until(last_run: f64, minutes: i64) -&gt; f64</code></h3>
+<p>Returns the moment the cooldown ends, or -1 when there is no previous run.</p>
+</article>
+<article id="auto-mode-evaluate">
+<h3><span class="kind">fn</span> <code>pub fn evaluate(s: &amp;memory.Snapshot, enabled: bool, threshold: i64, cooldown_min: i64, now: f64, last_run: f64) -&gt; Decision</code></h3>
+</article>
+<article id="auto-mode-evaluate-unavailable">
+<h3><span class="kind">fn</span> <code>pub fn evaluate_unavailable(enabled: bool, why_en: string, why_zh: string) -&gt; Decision</code></h3>
+<p>The same entry point for callers that could not read /proc/meminfo at all.</p>
+<p>Nothing runs on a snapshot that does not exist.</p>
+</article>
+</section>
+<section id="composition">
+<h2>composition</h2>
+<p class="source">/tmp/mrl-r7-ui/src/composition.zm</p>
+<article id="composition-class-safe">
+<h3><span class="kind">fn</span> <code>pub fn class_safe() -&gt; i64</code></h3>
+<p>Reclaimability classes, matching scripts/mem_composition.py's scales.</p>
+</article>
+<article id="composition-class-partial">
+<h3><span class="kind">fn</span> <code>pub fn class_partial() -&gt; i64</code></h3>
+</article>
+<article id="composition-class-cost">
+<h3><span class="kind">fn</span> <code>pub fn class_cost() -&gt; i64</code></h3>
+</article>
+<article id="composition-class-not">
+<h3><span class="kind">fn</span> <code>pub fn class_not() -&gt; i64</code></h3>
+</article>
+<article id="composition-Data">
+<h3><span class="kind">struct</span> <code>pub struct Data</code></h3>
+<dl>
+<dt><code>total: i64</code> <span class="kind">member</span></dt>
+<dd>All byte fields are -1 when the source is unreadable: &quot;not measured&quot; is a real answer and must never be merged into 0.</dd>
+<dt><code>available: i64</code> <span class="kind">member</span></dt>
+<dt><code>anon: i64</code> <span class="kind">member</span></dt>
+<dt><code>cached: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_file: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_file: i64</code> <span class="kind">member</span></dt>
+<dt><code>slab_reclaimable: i64</code> <span class="kind">member</span></dt>
+<dt><code>slab_unreclaimable: i64</code> <span class="kind">member</span></dt>
+<dt><code>pagetables: i64</code> <span class="kind">member</span></dt>
+<dt><code>pgrefault: i64</code> <span class="kind">member</span></dt>
+<dd>/proc/vmstat pgrefault, cumulative page count (not bytes), -1 unknown.</dd>
+<dt><code>psi_some_centi: i64</code> <span class="kind">member</span></dt>
+<dd>PSI memory some/full avg10, hundredths of a percent, -1 unknown.</dd>
+<dt><code>psi_full_centi: i64</code> <span class="kind">member</span></dt>
+<dt><code>zram_used: i64</code> <span class="kind">member</span></dt>
+<dd>zram0 mm_stat mem_used_total, bytes: physical RAM spent holding compressed swap. A cost accounting, never a release.</dd>
+<dt><code>swap_disk_used: i64</code> <span class="kind">member</span></dt>
+<dd>/proc/swaps rows of type partition/file, Used summed (bytes).</dd>
+<dt><code>ok: bool</code> <span class="kind">member</span></dt>
+<dd>1 when /proc/meminfo itself was readable; the panel needs this to decide whether it can show anything at all.</dd>
+</dl>
+</article>
+<article id="composition-empty">
+<h3><span class="kind">fn</span> <code>pub fn empty() -&gt; Data</code></h3>
+</article>
+<article id="composition-parse">
+<h3><span class="kind">fn</span> <code>pub fn parse(meminfo: &amp;string, vmstat: &amp;string, pressure: &amp;string,</code></h3>
+</article>
+<article id="composition-sample">
+<h3><span class="kind">fn</span> <code>pub fn sample() -&gt; Data!string</code></h3>
+<p>The live snapshot, read-only. Failure of individual sources degrades that</p>
+<p>field to -1; only a dead meminfo fails the snapshot, because the panel</p>
+<p>cannot render composition without it.</p>
+</article>
+<article id="composition-row-count">
+<h3><span class="kind">fn</span> <code>pub fn row_count() -&gt; i64</code></h3>
+<p>---- panel rows -----------------------------------------------------------</p>
+<p></p>
+<p>A fixed row table addressed by index, so the GUI and the CI marker can never</p>
+<p>disagree about what is on screen. Row order is stable; appending is allowed,</p>
+<p>reordering is not.</p>
+</article>
+<article id="composition-Row">
+<h3><span class="kind">struct</span> <code>pub struct Row</code></h3>
+<dl>
+<dt><code>key: string</code> <span class="kind">member</span></dt>
+<dt><code>bytes: i64          # -1 = source unavailable</code> <span class="kind">member</span></dt>
+<dt><code>klass: i64          # class_safe / class_partial / class_cost / class_not</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="composition-row">
+<h3><span class="kind">fn</span> <code>pub fn row(data: &amp;Data, index: i64) -&gt; Row</code></h3>
+</article>
+<article id="composition-class-label">
+<h3><span class="kind">fn</span> <code>pub fn class_label(klass: i64, zh: bool) -&gt; string</code></h3>
+<p>One-line &quot;why&quot; per row class, shown on the panel next to the number.</p>
+</article>
+<article id="composition-row-reason">
+<h3><span class="kind">fn</span> <code>pub fn row_reason(index: i64, zh: bool) -&gt; string</code></h3>
+<p>Stable per-row reason text (the D2 diagnosis reasons, shortened for the</p>
+<p>panel). The full text lives in scripts/mem_composition.py.</p>
+</article>
+<article id="composition-mib">
+<h3><span class="kind">fn</span> <code>pub fn mib(bytes: i64) -&gt; i64</code></h3>
+</article>
+</section>
+<section id="diagnostics">
+<h2>diagnostics</h2>
+<p class="source">/tmp/mrl-r7-ui/src/diagnostics.zm</p>
+<article id="diagnostics-SysSnapshot">
+<h3><span class="kind">struct</span> <code>pub struct SysSnapshot</code></h3>
+<p>---- contract §1.1: whole-machine snapshot --------------------------------</p>
+<p></p>
+<p>All *_kib fields are kibibytes as reported (meminfo rows are kB, /proc/swaps</p>
+<p>Size/Used are kB). mm_stat reports bytes; the zram fields convert to KiB by</p>
+<p>integer division (bytes // 1024), which truncates below 1 KiB -- recorded,</p>
+<p>not hidden. PSI is centi-percent (avg10 × 100). Rates are KiB per second</p>
+<p>over the caller's sampling window; a one-shot caller without a window</p>
+<p>leaves them -1 rather than guessing.</p>
+<dl>
+<dt><code>timestamp_unix: i64</code> <span class="kind">member</span></dt>
+<dt><code>memtotal_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>memavailable_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>anon_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>cached_file_kib: i64</code> <span class="kind">member</span></dt>
+<dd>Cached - Shmem: pure page cache. Needs BOTH lines; either missing makes the difference unknown, never &quot;Cached with zero shmem&quot;.</dd>
+<dt><code>shmem_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_file_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_file_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_anon_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_anon_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>slab_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>sreclaimable_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>page_tables_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>kernel_stack_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>psi_some_avg10_centi: i64</code> <span class="kind">member</span></dt>
+<dt><code>psi_full_avg10_centi: i64</code> <span class="kind">member</span></dt>
+<dt><code>zram_used_orig_kib: i64</code> <span class="kind">member</span></dt>
+<dd>zram mm_stat column 0 (orig_data_size) and column 1 (compr_data_size), in KiB. orig is what the pages weighed before compression, compr is what they cost in the pool; the RATIO is the only honest &quot;saving&quot;.</dd>
+<dt><code>zram_used_compr_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>swap_total_kib: i64</code> <span class="kind">member</span></dt>
+<dd>/proc/swaps partition/file rows only; zram devices are EXCLUDED so the same compressed page is never counted twice (mm_stat already has it).</dd>
+<dt><code>swap_used_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>pgactivate_kib_per_s: i64</code> <span class="kind">member</span></dt>
+<dd>vmstat pgactivate, and workingset_refault(_anon+_file, falling back to pgrefault_*), as KiB/second over the sampling window. A refault rate above zero is reclaim costing the user something RIGHT NOW.</dd>
+<dt><code>pgrefault_kib_per_s: i64</code> <span class="kind">member</span></dt>
+<dt><code>ok: bool</code> <span class="kind">member</span></dt>
+<dd>1 when meminfo itself was readable; without it no panel can render.</dd>
+</dl>
+</article>
+<article id="diagnostics-empty-sys">
+<h3><span class="kind">fn</span> <code>pub fn empty_sys() -&gt; SysSnapshot</code></h3>
+</article>
+<article id="diagnostics-ScopeSnapshot">
+<h3><span class="kind">struct</span> <code>pub struct ScopeSnapshot</code></h3>
+<p>---- contract §1.2: one user cgroup leaf ----------------------------------</p>
+<dl>
+<dt><code>scope_path: string</code> <span class="kind">member</span></dt>
+<dd>Absolute cgroupfs path of the LEAF unit. Ancestor slices (user.slice, user-&lt;uid&gt;.slice, user@&lt;uid&gt;.service, app.slice, session.slice) are attribution context and must never appear here.</dd>
+<dt><code>app_name: string</code> <span class="kind">member</span></dt>
+<dd>Naming heuristic from the unit name (chromium-....scope -&gt; chromium); scope_path stays the authoritative identity.</dd>
+<dt><code>memory_current_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>anon_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>file_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_file_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_file_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>sock_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>slab_bytes: i64</code> <span class="kind">member</span></dt>
+<dd>slab charged to this scope (memory.stat &quot;slab&quot;).</dd>
+<dt><code>zram_cost_bytes: i64</code> <span class="kind">member</span></dt>
+<dd>memory.stat zswapped (bytes of this scope currently compressed in the zram pool); falls back to &quot;zswap&quot; on older kernels; -1 when the kernel exposes neither. A cost accounting, never a release.</dd>
+<dt><code>psi_some_avg10_centi: i64</code> <span class="kind">member</span></dt>
+<dd>memory.pressure some avg10, centi-percent, -1 unreadable.</dd>
+<dt><code>delta_10s_bytes: i64</code> <span class="kind">member</span></dt>
+<dd>memory.current differences over the trailing window, from the watch ring (§1.4). Need &gt;= 2 samples AND full window coverage; -1 otherwise.</dd>
+<dt><code>delta_60s_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>delta_300s_bytes: i64</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="diagnostics-empty-scope">
+<h3><span class="kind">fn</span> <code>pub fn empty_scope(path: &amp;string, app: &amp;string) -&gt; ScopeSnapshot</code></h3>
+</article>
+<article id="diagnostics-swaps-kib">
+<h3><span class="kind">fn</span> <code>pub fn swaps_kib(text: &amp;string) -&gt; (i64, i64)</code></h3>
+</article>
+<article id="diagnostics-page-size">
+<h3><span class="kind">fn</span> <code>pub fn page_size() -&gt; i64</code></h3>
+<p>---- rates -----------------------------------------------------------------</p>
+</article>
+<article id="diagnostics-rate-kib-per-s">
+<h3><span class="kind">fn</span> <code>pub fn rate_kib_per_s(before: i64, after: i64, dt_ms: i64, page_bytes: i64) -&gt; i64</code></h3>
+</article>
+<article id="diagnostics-parse-sys">
+<h3><span class="kind">fn</span> <code>pub fn parse_sys(meminfo: &amp;string, vmstat: &amp;string, pressure: &amp;string,</code></h3>
+<p>---- system snapshot (pure) ------------------------------------------------</p>
+</article>
+<article id="diagnostics-apply-vmstat-rates">
+<h3><span class="kind">fn</span> <code>pub fn apply_vmstat_rates(data: &amp;mut SysSnapshot, before: &amp;string,</code></h3>
+</article>
+<article id="diagnostics-sample-sys">
+<h3><span class="kind">fn</span> <code>pub fn sample_sys() -&gt; SysSnapshot!string</code></h3>
+<p>The live whole-machine snapshot, read-only. Failure of individual sources</p>
+<p>degrades that field to -1; only a dead meminfo fails the snapshot.</p>
+</article>
+<article id="diagnostics-scope-current-bytes">
+<h3><span class="kind">fn</span> <code>pub fn scope_current_bytes(text: &amp;string) -&gt; i64</code></h3>
+<p>---- scope parsing (pure) --------------------------------------------------</p>
+</article>
+<article id="diagnostics-app-name-from-scope">
+<h3><span class="kind">fn</span> <code>pub fn app_name_from_scope(raw: &amp;string) -&gt; string</code></h3>
+</article>
+<article id="diagnostics-parse-scope">
+<h3><span class="kind">fn</span> <code>pub fn parse_scope(path: &amp;string, current_text: &amp;string, stat_text: &amp;string,</code></h3>
+</article>
+<article id="diagnostics-sample-scope">
+<h3><span class="kind">fn</span> <code>pub fn sample_scope(dir: &amp;string) -&gt; ScopeSnapshot</code></h3>
+</article>
+<article id="diagnostics-apply-scope-deltas">
+<h3><span class="kind">fn</span> <code>pub fn apply_scope_deltas(scope: &amp;mut ScopeSnapshot, delta10: i64,</code></h3>
+</article>
+<article id="diagnostics-scopes-under">
+<h3><span class="kind">fn</span> <code>pub fn scopes_under(base: &amp;string) -&gt; [ScopeSnapshot]!string</code></h3>
+</article>
+<article id="diagnostics-user-scope-bases">
+<h3><span class="kind">fn</span> <code>pub fn user_scope_bases(root: &amp;string, uid: i64) -&gt; [string]!string</code></h3>
+</article>
+<article id="diagnostics-scopes-current-sum">
+<h3><span class="kind">fn</span> <code>pub fn scopes_current_sum(scopes: &amp;[ScopeSnapshot]) -&gt; i64</code></h3>
+<p>---- attribution (§1.3) ----------------------------------------------------</p>
+</article>
+<article id="diagnostics-attribution-consistent">
+<h3><span class="kind">fn</span> <code>pub fn attribution_consistent(user_current: i64, scopes: &amp;[ScopeSnapshot]) -&gt; bool</code></h3>
+</article>
+<article id="diagnostics-delta-bytes">
+<h3><span class="kind">fn</span> <code>pub fn delta_bytes(earlier: i64, later: i64) -&gt; i64</code></h3>
+<p>---- deltas (§1.4, pure helpers; the ring lives in the watch tool) ---------</p>
+</article>
+<article id="diagnostics-mib">
+<h3><span class="kind">fn</span> <code>pub fn mib(bytes: i64) -&gt; i64</code></h3>
+</article>
+</section>
+<section id="main">
+<h2>main</h2>
+<p class="source">/tmp/mrl-r7-ui/src/main.zm</p>
+<article id="main-auto-age-text">
+<h3><span class="kind">fn</span> <code>pub fn auto_age_text(zh: bool, ago_seconds: f64) -&gt; string</code></h3>
+<p>秒数用 f64 传进来，除法也在 f64 里做（见 age_seconds_of_ms 的注释）。</p>
+</article>
+<article id="main-auto-mode-status-text">
+<h3><span class="kind">fn</span> <code>pub fn auto_mode_status_text(zh: bool, enabled: bool, threshold: i64, cooldown_min: i64, last_run_ms: i64, now_ms: i64) -&gt; string</code></h3>
+</article>
+</section>
+<section id="memory">
+<h2>memory</h2>
+<p class="source">/tmp/mrl-r7-ui/src/memory.zm</p>
+<article id="memory-Snapshot">
+<h3><span class="kind">struct</span> <code>pub struct Snapshot</code></h3>
+<dl>
+<dt><code>total: i64</code> <span class="kind">member</span></dt>
+<dt><code>available: i64</code> <span class="kind">member</span></dt>
+<dt><code>page_cache: i64</code> <span class="kind">member</span></dt>
+<dt><code>reclaimable_slab: i64</code> <span class="kind">member</span></dt>
+<dt><code>swap_total: i64</code> <span class="kind">member</span></dt>
+<dt><code>swap_free: i64</code> <span class="kind">member</span></dt>
+<dt><code>pub fn used(&amp;self) -&gt; i64</code> <span class="kind">method</span></dt>
+<dt><code>pub fn percent(&amp;self) -&gt; i64</code> <span class="kind">method</span></dt>
+<dt><code>pub fn swap_used(&amp;self) -&gt; i64</code> <span class="kind">method</span></dt>
+</dl>
+</article>
+<article id="memory-read-key">
+<h3><span class="kind">fn</span> <code>pub fn read_key(text: &amp;string, key: &amp;string) -&gt; i64!string</code></h3>
+</article>
+<article id="memory-parse">
+<h3><span class="kind">fn</span> <code>pub fn parse(text: &amp;string) -&gt; Snapshot!string</code></h3>
+</article>
+<article id="memory-sample">
+<h3><span class="kind">fn</span> <code>pub fn sample() -&gt; Snapshot!string</code></h3>
+</article>
+<article id="memory-mib">
+<h3><span class="kind">fn</span> <code>pub fn mib(kib: i64) -&gt; i64</code></h3>
+</article>
+<article id="memory-percent-hundredths">
+<h3><span class="kind">fn</span> <code>pub fn percent_hundredths(used_kib: i64, total_kib: i64) -&gt; i64</code></h3>
+</article>
+<article id="memory-percent-thousandths">
+<h3><span class="kind">fn</span> <code>pub fn percent_thousandths(used_kib: i64, total_kib: i64) -&gt; i64</code></h3>
+</article>
+<article id="memory-psi-some-avg10-centi">
+<h3><span class="kind">fn</span> <code>pub fn psi_some_avg10_centi() -&gt; i64!string</code></h3>
+<p>/proc/pressure/memory, &quot;some avg10=...&quot; line, avg10 scaled to hundredths of a</p>
+<p>percent (centi). The four-step main-button flow shows this number verbatim in</p>
+<p>its scope-and-risk step: a high value is the machine saying it is already</p>
+<p>busy, and the flow must not lure the user into pressing on anyway.</p>
+<p>Returns -1 when the file or the field is unreadable — &quot;unknown&quot;, never 0.</p>
+</article>
+</section>
+<section id="planner">
+<h2>planner</h2>
+<p class="source">/tmp/mrl-r7-ui/src/planner.zm</p>
+<article id="planner-STRATEGY-NONE">
+<h3><span class="kind">const</span> <code>pub const STRATEGY_NONE</code></h3>
+<p>R7 smart-reclaim planner: the pure decision core (Agent B).</p>
+<p></p>
+<p>Contract: docs/R7-SHARED-CONTRACT.md §2. Inputs are snapshot SUMMARIES the</p>
+<p>caller fills from the diagnostics layer (contract §1) and hands in as plain</p>
+<p>values; this module imports nothing from diagnostics and touches nothing</p>
+<p>alive: no file, no clock, no cgroup. Every output is a function of the</p>
+<p>arguments, which is what makes every branch testable from a fixture.</p>
+<p></p>
+<p>The one rule the whole module is organised around (contract §2):</p>
+<p>PREDICTION AND MEASUREMENT ARE SEPARATE.</p>
+<p>predicted_accept_bytes / predicted_refault_pages are estimates computed</p>
+<p>from the snapshot and the config BEFORE anything runs. They are never</p>
+<p>backfilled from a run's accepted bytes or refault counters — those live in</p>
+<p>the executor's result (native/balance_exec.h), which has no path back here.</p>
+<p>A Plan carries no &quot;actual_*&quot; field at all, so the mistake is unrepresentable.</p>
+<p></p>
+<p>Target selection (contract §2.1), one exclusion per reason, every decision</p>
+<p>line written into rationale[] so the GUI can show WHY:</p>
+<p>prefer: high inactive_file, low refault risk, confirmed identity;</p>
+<p>exclude: fast-growing working set (delta_60s), active_file dominated,</p>
+<p>unconfirmed identity, unreadable telemetry.</p>
+<p>List-field sizes are unbounded ([T] grows); the caps below bound only what</p>
+<p>the planner itself emits, so a caller passing 100 scopes still gets 100</p>
+<p>exclusion lines, not a truncated table.</p>
+</article>
+<article id="planner-STRATEGY-FILE-FIRST-SCOPED">
+<h3><span class="kind">const</span> <code>pub const STRATEGY_FILE_FIRST_SCOPED</code></h3>
+</article>
+<article id="planner-SysSummary">
+<h3><span class="kind">struct</span> <code>pub struct SysSummary</code></h3>
+<p>The whole machine, as the diagnostics layer measured it (contract §1.1).</p>
+<p>Byte fields are KiB where the source is /proc/meminfo, pages-derived rates</p>
+<p>are KiB/s; -1 means &quot;not measured&quot; and is NEVER merged into 0.</p>
+<dl>
+<dt><code>timestamp_unix: i64</code> <span class="kind">member</span></dt>
+<dt><code>memtotal_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>memavailable_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>anon_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>cached_file_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>shmem_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_file_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_file_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_anon_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_anon_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>slab_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>sreclaimable_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>page_tables_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>kernel_stack_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>psi_some_avg10_centi: i64</code> <span class="kind">member</span></dt>
+<dt><code>psi_full_avg10_centi: i64</code> <span class="kind">member</span></dt>
+<dt><code>zram_used_orig_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>zram_used_compr_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>swap_total_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>swap_used_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>pgactivate_kib_per_s: i64</code> <span class="kind">member</span></dt>
+<dt><code>pgrefault_kib_per_s: i64</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="planner-ScopeSummary">
+<h3><span class="kind">struct</span> <code>pub struct ScopeSummary</code></h3>
+<p>One user scope, as the diagnostics layer measured it (contract §1.2).</p>
+<p>-1 = unknown, including every delta the sampling window could not produce.</p>
+<dl>
+<dt><code>scope_path: string</code> <span class="kind">member</span></dt>
+<dt><code>app_name: string</code> <span class="kind">member</span></dt>
+<dt><code>memory_current_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>anon_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>file_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>inactive_file_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>active_file_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>sock_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>slab_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>zram_cost_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>psi_some_avg10_centi: i64</code> <span class="kind">member</span></dt>
+<dt><code>delta_10s_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>delta_60s_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>delta_300s_bytes: i64</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="planner-Config">
+<h3><span class="kind">struct</span> <code>pub struct Config</code></h3>
+<p>Calibration knobs. The defaults are placeholders chosen so a healthy</p>
+<p>machine plans nothing; measured calibration is expected to move them.</p>
+<dl>
+<dt><code>round_budget_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>batch_start_bytes: i64</code> <span class="kind">member</span></dt>
+<dd>0 = dynamic: the executor derives the real batch_start from a probe batch at batch_min (native mr_pol_batch_start_probe table); the plan passes the 0 through and says so in its rationale.</dd>
+<dt><code>batch_min_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>max_batches: i64</code> <span class="kind">member</span></dt>
+<dt><code>cold_fraction_centi: i64</code> <span class="kind">member</span></dt>
+<dd>Share of a scope's inactive_file one round may ask about (centi-%).</dd>
+<dt><code>delta60_growth_limit_bytes: i64</code> <span class="kind">member</span></dt>
+<dd>A scope whose working set grew more than this over the last 60 s is growing too fast to hand its &quot;cold&quot; pages out (contract §2.1).</dd>
+<dt><code>psi_stop_centi: i64</code> <span class="kind">member</span></dt>
+<dd>Do not plan a round at/above this machine-wide PSI some-rate (centi-%). 0 disables the ceiling check.</dd>
+<dt><code>plenty_available_centi: i64</code> <span class="kind">member</span></dt>
+<dd>At/above this share of MemAvailable the machine is not scarce enough for a clean to be worth its churn (centi-% of total). 0 disables.</dd>
+<dt><code>assumed_accept_centi: i64</code> <span class="kind">member</span></dt>
+<dd>Basis of the accept PREDICTION (centi-%): what share of the round budget the kernel is expected to take. Never a promise; the executor reports what actually landed, and the two are never merged.</dd>
+</dl>
+</article>
+<article id="planner-config-default">
+<h3><span class="kind">fn</span> <code>pub fn config_default() -&gt; Config</code></h3>
+</article>
+<article id="planner-ScopeBudget">
+<h3><span class="kind">struct</span> <code>pub struct ScopeBudget</code></h3>
+<p>One scope the plan names, with its share of the round and the refault</p>
+<p>risk estimate the planner could justify from the snapshot (the scope's own</p>
+<p>PSI some-rate, capped at 10000 centi; -1 when that reading is unknown —</p>
+<p>unknown risk is a real answer, never a green light).</p>
+<dl>
+<dt><code>scope_path: string</code> <span class="kind">member</span></dt>
+<dt><code>app_name: string</code> <span class="kind">member</span></dt>
+<dt><code>budget_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>est_refault_risk: i64</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="planner-Plan">
+<h3><span class="kind">struct</span> <code>pub struct Plan</code></h3>
+<p>The plan (contract §2): pure data, zero side effects.</p>
+<dl>
+<dt><code>worth_cleaning: bool</code> <span class="kind">member</span></dt>
+<dt><code>strategy: string</code> <span class="kind">member</span></dt>
+<dt><code>round_budget_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>batch_start_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>batch_min_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>max_batches: i64</code> <span class="kind">member</span></dt>
+<dt><code>predicted_accept_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>predicted_refault_pages: i64</code> <span class="kind">member</span></dt>
+<dt><code>rationale: [string]</code> <span class="kind">member</span></dt>
+<dt><code>targets: [ScopeBudget]</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="planner-plan">
+<h3><span class="kind">fn</span> <code>pub fn plan(sys: &amp;SysSummary, scopes: [ScopeSummary], cfg: &amp;Config) -&gt; Plan</code></h3>
+<p>The one planner entry point (contract §2: plan(snapshot, scopes, config)).</p>
+</article>
+</section>
+<section id="policy">
+<h2>policy</h2>
+<p class="source">/tmp/mrl-r7-ui/src/policy.zm</p>
+<article id="policy-threshold-min">
+<h3><span class="kind">fn</span> <code>pub fn threshold_min() -&gt; i64</code></h3>
+<p>The three numbers the policy is built from, exported so a caller can name</p>
+<p>them instead of repeating the literal (F-05: auto mode refuses with &quot;below</p>
+<p>the 256 MiB floor&quot;, which must be the same 256 MiB this function enforces).</p>
+</article>
+<article id="policy-threshold-max">
+<h3><span class="kind">fn</span> <code>pub fn threshold_max() -&gt; i64</code></h3>
+</article>
+<article id="policy-min-page-cache-kib">
+<h3><span class="kind">fn</span> <code>pub fn min_page_cache_kib() -&gt; i64</code></h3>
+</article>
+<article id="policy-default-cooldown-seconds">
+<h3><span class="kind">fn</span> <code>pub fn default_cooldown_seconds() -&gt; f64</code></h3>
+</article>
+<article id="policy-may-reclaim">
+<h3><span class="kind">fn</span> <code>pub fn may_reclaim(s: &amp;memory.Snapshot, threshold: i64, now: f64, last: f64) -&gt; bool</code></h3>
+<p>The one definition of &quot;may this moment reclaim&quot;. `last` is the time of the</p>
+<p>previous run in the same units as `now`; 0 or negative means &quot;never ran&quot;.</p>
+<p></p>
+<p>F-05 (src/auto_mode.zm) is its caller, and the two cannot disagree because</p>
+<p>auto_mode checks the very same helpers (threshold_min/max, min_page_cache_kib,</p>
+<p>default_cooldown_seconds) in the same order. The automatic mode takes its</p>
+<p>cooldown from the settings instead of the constant below, and deliberate</p>
+<p>testing showed the checks cannot all live in one function and still be</p>
+<p>evaluated: a condition computed before an early `return` here does not</p>
+<p>survive, and a &quot;due&quot; moment was reported as refused. The condition-by-</p>
+<p>condition form above is what actually runs.</p>
+</article>
+</section>
+<section id="settings-resources">
+<h2>settings_resources</h2>
+<p class="source">/tmp/mrl-r7-ui/src/settings_resources.zm</p>
+<article id="settings-resources-ControlSpec">
+<h3><span class="kind">struct</span> <code>pub struct ControlSpec</code></h3>
+<dl>
+<dt><code>page: i64</code> <span class="kind">member</span></dt>
+<dt><code>dialog_id: i64</code> <span class="kind">member</span></dt>
+<dt><code>id: i64</code> <span class="kind">member</span></dt>
+<dt><code>symbol: string</code> <span class="kind">member</span></dt>
+<dt><code>kind: string</code> <span class="kind">member</span></dt>
+<dt><code>class_name: string</code> <span class="kind">member</span></dt>
+<dt><code>class_style: string</code> <span class="kind">member</span></dt>
+<dt><code>style: string</code> <span class="kind">member</span></dt>
+<dt><code>exstyle: string</code> <span class="kind">member</span></dt>
+<dt><code>x: f64</code> <span class="kind">member</span></dt>
+<dt><code>y: f64</code> <span class="kind">member</span></dt>
+<dt><code>w: f64</code> <span class="kind">member</span></dt>
+<dt><code>h: f64</code> <span class="kind">member</span></dt>
+<dt><code>closed_h: f64</code> <span class="kind">member</span></dt>
+<dt><code>resource_style_enabled: bool</code> <span class="kind">member</span></dt>
+<dt><code>win32_non_elevated_enabled: bool</code> <span class="kind">member</span></dt>
+<dt><code>linux_enabled: bool</code> <span class="kind">member</span></dt>
+<dt><code>checked: bool</code> <span class="kind">member</span></dt>
+<dt><code>state_source: string</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="settings-resources-DialogSpec">
+<h3><span class="kind">struct</span> <code>pub struct DialogSpec</code></h3>
+<dl>
+<dt><code>id: i64</code> <span class="kind">member</span></dt>
+<dt><code>symbol: string</code> <span class="kind">member</span></dt>
+<dt><code>style: string</code> <span class="kind">member</span></dt>
+<dt><code>exstyle: string</code> <span class="kind">member</span></dt>
+<dt><code>x: f64</code> <span class="kind">member</span></dt>
+<dt><code>y: f64</code> <span class="kind">member</span></dt>
+<dt><code>w: f64</code> <span class="kind">member</span></dt>
+<dt><code>h: f64</code> <span class="kind">member</span></dt>
+<dt><code>font_points: f64</code> <span class="kind">member</span></dt>
+<dt><code>font_face: string</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="settings-resources-ManifestSpec">
+<h3><span class="kind">struct</span> <code>pub struct ManifestSpec</code></h3>
+<dl>
+<dt><code>common_controls_type: string</code> <span class="kind">member</span></dt>
+<dt><code>common_controls_name: string</code> <span class="kind">member</span></dt>
+<dt><code>common_controls_version: string</code> <span class="kind">member</span></dt>
+<dt><code>common_controls_processor_architecture: string</code> <span class="kind">member</span></dt>
+<dt><code>common_controls_language: string</code> <span class="kind">member</span></dt>
+<dt><code>common_controls_public_key_token: string</code> <span class="kind">member</span></dt>
+<dt><code>requested_execution_level: string</code> <span class="kind">member</span></dt>
+<dt><code>ui_access: bool</code> <span class="kind">member</span></dt>
+<dt><code>dpi_aware: bool</code> <span class="kind">member</span></dt>
+<dt><code>dpi_awareness: string</code> <span class="kind">member</span></dt>
+<dt><code>disable_window_filtering: bool</code> <span class="kind">member</span></dt>
+<dt><code>printer_driver_isolation: bool</code> <span class="kind">member</span></dt>
+<dt><code>long_path_aware: bool</code> <span class="kind">member</span></dt>
+<dt><code>active_code_page: string</code> <span class="kind">member</span></dt>
+<dt><code>heap_type: string</code> <span class="kind">member</span></dt>
+<dt><code>max_version_tested: string</code> <span class="kind">member</span></dt>
+<dt><code>supported_os_ids: string</code> <span class="kind">member</span></dt>
+<dt><code>supported_os_count: i64</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="settings-resources-manifest">
+<h3><span class="kind">fn</span> <code>pub fn manifest() -&gt; ManifestSpec</code></h3>
+</article>
+<article id="settings-resources-dialog">
+<h3><span class="kind">fn</span> <code>pub fn dialog(page: i64) -&gt; DialogSpec</code></h3>
+</article>
+<article id="settings-resources-lookup">
+<h3><span class="kind">fn</span> <code>pub fn lookup(page: i64, id: i64) -&gt; ControlSpec</code></h3>
+</article>
+<article id="settings-resources-visible-rect">
+<h3><span class="kind">fn</span> <code>pub fn visible_rect(spec: &amp;ControlSpec, canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="settings-resources-checkbox-visual-state">
+<h3><span class="kind">fn</span> <code>pub fn checkbox_visual_state(enabled: bool, checked: bool, focused: bool, hovered: bool, pressed: bool) -&gt; i64</code></h3>
+</article>
+<article id="settings-resources-checkbox-result">
+<h3><span class="kind">fn</span> <code>pub fn checkbox_result(enabled: bool, checked: bool) -&gt; bool</code></h3>
+</article>
+<article id="settings-resources-combo-visual-state">
+<h3><span class="kind">fn</span> <code>pub fn combo_visual_state(enabled: bool, focused: bool, hovered: bool, pressed: bool, open: bool) -&gt; i64</code></h3>
+</article>
+<article id="settings-resources-combo-item-visual-state">
+<h3><span class="kind">fn</span> <code>pub fn combo_item_visual_state(focused: bool, hovered: bool, pressed: bool) -&gt; i64</code></h3>
+</article>
+<article id="settings-resources-combo-arrow-pixel-rgb">
+<h3><span class="kind">fn</span> <code>pub fn combo_arrow_pixel_rgb(row: i64, col: i64, dark: bool) -&gt; i64</code></h3>
+</article>
+</section>
+<section id="settings-ui">
+<h2>settings_ui</h2>
+<p class="source">/tmp/mrl-r7-ui/src/settings_ui.zm</p>
+<article id="settings-ui-action-none">
+<h3><span class="kind">fn</span> <code>pub fn action_none() -&gt; i64</code></h3>
+<p>Stable event results consumed by main after any required preference transaction.</p>
+</article>
+<article id="settings-ui-action-close">
+<h3><span class="kind">fn</span> <code>pub fn action_close() -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-action-select-english">
+<h3><span class="kind">fn</span> <code>pub fn action_select_english() -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-action-select-simplified-chinese">
+<h3><span class="kind">fn</span> <code>pub fn action_select_simplified_chinese() -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-action-reset-preferences">
+<h3><span class="kind">fn</span> <code>pub fn action_reset_preferences() -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-action-toggle-always-on-top">
+<h3><span class="kind">fn</span> <code>pub fn action_toggle_always_on_top() -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-action-toggle-confirm-clear">
+<h3><span class="kind">fn</span> <code>pub fn action_toggle_confirm_clear() -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-action-recover-preferences">
+<h3><span class="kind">fn</span> <code>pub fn action_recover_preferences() -&gt; i64</code></h3>
+<p>ADR-0004 section 3: confirm the dedicated &quot;back up and restore defaults&quot;</p>
+<p>recovery (corrupt file, or a future-schema file after its second</p>
+<p>confirmation). Main maps this to mr_preferences_recover.</p>
+</article>
+<article id="settings-ui-State">
+<h3><span class="kind">struct</span> <code>pub struct State</code></h3>
+<dl>
+<dt><code>page: i64</code> <span class="kind">member</span></dt>
+<dt><code>focus: i64</code> <span class="kind">member</span></dt>
+<dt><code>modal: i64</code> <span class="kind">member</span></dt>
+<dt><code>status: string</code> <span class="kind">member</span></dt>
+<dt><code>dark: bool</code> <span class="kind">member</span></dt>
+<dt><code>hover: f64</code> <span class="kind">member</span></dt>
+<dt><code>pressed: f64</code> <span class="kind">member</span></dt>
+<dt><code>language_open: bool</code> <span class="kind">member</span></dt>
+<dt><code>language_focus: i64</code> <span class="kind">member</span></dt>
+<dt><code>test_mode: bool</code> <span class="kind">member</span></dt>
+<dt><code>test_preview: TestPreview</code> <span class="kind">member</span></dt>
+<dt><code>logged_page: i64</code> <span class="kind">member</span></dt>
+<dt><code>logged_zh: bool</code> <span class="kind">member</span></dt>
+<dt><code>logged_width: f64</code> <span class="kind">member</span></dt>
+<dt><code>logged_height: f64</code> <span class="kind">member</span></dt>
+<dt><code>logged_dark: bool</code> <span class="kind">member</span></dt>
+<dt><code>emit_geometry: bool</code> <span class="kind">member</span></dt>
+<dt><code>region_scroll: i64</code> <span class="kind">member</span></dt>
+<dt><code>logged_region_scroll: i64</code> <span class="kind">member</span></dt>
+<dt><code>always_on_top: bool</code> <span class="kind">member</span></dt>
+<dd>Live values of the two settings this build actually persists (schema 2). They are seeded from the store every time the dialog opens, so the boxes can never show a value the disk does not hold.</dd>
+<dt><code>confirm_clear: bool</code> <span class="kind">member</span></dt>
+<dt><code>load_status: i64</code> <span class="kind">member</span></dt>
+<dd>Last known LoadStatus of the preferences store, mirrored from main so the Reset modal can show the right note (corrupt file, future schema) and the confirm button can route to the recovery transaction instead of the ordinary reset. 1 (VALID) until main supplies the real value.</dd>
+<dt><code>composition: composition.Data</code> <span class="kind">member</span></dt>
+<dd>D2 memory composition snapshot (Agent E). Sampled READ-ONLY when the composition page is entered; never a live poll, never a reclaim.</dd>
+</dl>
+</article>
+<article id="settings-ui-initial">
+<h3><span class="kind">fn</span> <code>pub fn initial(test_mode: bool) -&gt; State</code></h3>
+</article>
+<article id="settings-ui-set-preferences">
+<h3><span class="kind">fn</span> <code>pub fn set_preferences(s: &amp;mut State, always_on_top: bool, confirm_clear: bool)</code></h3>
+</article>
+<article id="settings-ui-set-load-status">
+<h3><span class="kind">fn</span> <code>pub fn set_load_status(s: &amp;mut State, status: i64)</code></h3>
+<p>Mirror the store's LoadStatus into the dialog so the Reset modal can name</p>
+<p>the recovery path before any I/O happens.</p>
+</article>
+<article id="settings-ui-enable-widget-preview-checkbox">
+<h3><span class="kind">fn</span> <code>pub fn enable_widget_preview_checkbox(s: &amp;mut State, id: i64)</code></h3>
+</article>
+<article id="settings-ui-draw">
+<h3><span class="kind">fn</span> <code>pub fn draw(s: &amp;mut State, p: &amp;ui.Painter, zh: bool, dark: bool, width: f64, height: f64)</code></h3>
+</article>
+<article id="settings-ui-hit">
+<h3><span class="kind">fn</span> <code>pub fn hit(s: &amp;State, x: f64, y: f64, width: f64, height: f64) -&gt; f64</code></h3>
+</article>
+<article id="settings-ui-pointer">
+<h3><span class="kind">fn</span> <code>pub fn pointer(s: &amp;mut State, target: f64, down: bool)</code></h3>
+</article>
+<article id="settings-ui-release">
+<h3><span class="kind">fn</span> <code>pub fn release(s: &amp;mut State, target: f64, zh: bool) -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-click">
+<h3><span class="kind">fn</span> <code>pub fn click(s: &amp;mut State, target: f64, zh: bool) -&gt; i64</code></h3>
+</article>
+<article id="settings-ui-scroll">
+<h3><span class="kind">fn</span> <code>pub fn scroll(s: &amp;mut State, x: f64, y: f64, width: f64, height: f64, delta: i64) -&gt; bool</code></h3>
+</article>
+<article id="settings-ui-key">
+<h3><span class="kind">fn</span> <code>pub fn key(s: &amp;mut State, name: string, zh: bool) -&gt; i64</code></h3>
+</article>
+</section>
+<section id="ui-geometry">
+<h2>ui_geometry</h2>
+<p class="source">/tmp/mrl-r7-ui/src/ui_geometry.zm</p>
+<article id="ui-geometry-x-dlu-to-logical-px">
+<h3><span class="kind">fn</span> <code>pub fn x_dlu_to_logical_px(value: i64) -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-y-dlu-to-logical-px">
+<h3><span class="kind">fn</span> <code>pub fn y_dlu_to_logical_px(value: i64) -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-main-client-width-px">
+<h3><span class="kind">fn</span> <code>pub fn main_client_width_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-main-client-height-px">
+<h3><span class="kind">fn</span> <code>pub fn main_client_height_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-menu-height-px">
+<h3><span class="kind">fn</span> <code>pub fn menu_height_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-gtk-content-inset-px">
+<h3><span class="kind">fn</span> <code>pub fn gtk_content_inset_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-main-window-width-px">
+<h3><span class="kind">fn</span> <code>pub fn main_window_width_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-main-window-height-px">
+<h3><span class="kind">fn</span> <code>pub fn main_window_height_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-x-at-dlu">
+<h3><span class="kind">fn</span> <code>pub fn x_at_dlu(value: f64, canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-y-at-dlu">
+<h3><span class="kind">fn</span> <code>pub fn y_at_dlu(value: f64, canvas_height: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-dlu-rect">
+<h3><span class="kind">fn</span> <code>pub fn dlu_rect(canvas_width: f64, canvas_height: f64, x: f64, y: f64, w: f64, h: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-main-list-rect">
+<h3><span class="kind">fn</span> <code>pub fn main_list_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-group-is-collapsed">
+<h3><span class="kind">fn</span> <code>pub fn group_is_collapsed(collapsed_groups: i64, group: i64) -&gt; bool</code></h3>
+</article>
+<article id="ui-geometry-toggle-group-collapse">
+<h3><span class="kind">fn</span> <code>pub fn toggle_group_collapse(collapsed_groups: i64, group: i64) -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-group-title-y-for-mask">
+<h3><span class="kind">fn</span> <code>pub fn group_title_y_for_mask(group: i64, canvas_height: f64, collapsed_groups: i64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-metric-row-y-for-mask">
+<h3><span class="kind">fn</span> <code>pub fn metric_row_y_for_mask(group: i64, row: i64, canvas_height: f64, collapsed_groups: i64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-group-header-rule-y-for-mask">
+<h3><span class="kind">fn</span> <code>pub fn group_header_rule_y_for_mask(group: i64, canvas_height: f64, collapsed_groups: i64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-group-disclosure-rect">
+<h3><span class="kind">fn</span> <code>pub fn group_disclosure_rect(group: i64, canvas_width: f64, canvas_height: f64, collapsed_groups: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-group-title-y">
+<h3><span class="kind">fn</span> <code>pub fn group_title_y(group: i64, canvas_height: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-metric-row-y">
+<h3><span class="kind">fn</span> <code>pub fn metric_row_y(group: i64, row: i64, canvas_height: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-metric-label-x">
+<h3><span class="kind">fn</span> <code>pub fn metric_label_x(canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-metric-title-x">
+<h3><span class="kind">fn</span> <code>pub fn metric_title_x(canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-metric-value-x">
+<h3><span class="kind">fn</span> <code>pub fn metric_value_x(canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-main-column-rule-x-px">
+<h3><span class="kind">fn</span> <code>pub fn main_column_rule_x_px(index: i64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-main-column-rule-top-y-px">
+<h3><span class="kind">fn</span> <code>pub fn main_column_rule_top_y_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-main-column-rule-bottom-y-px">
+<h3><span class="kind">fn</span> <code>pub fn main_column_rule_bottom_y_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-group-selection-rect">
+<h3><span class="kind">fn</span> <code>pub fn group_selection_rect(group: i64, canvas_width: f64, canvas_height: f64, collapsed_groups: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-metric-row-label-x">
+<h3><span class="kind">fn</span> <code>pub fn metric_row_label_x(canvas_width: f64, row: i64, zh: bool) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-list-right-x">
+<h3><span class="kind">fn</span> <code>pub fn list_right_x(canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-menu-bar-item-rect">
+<h3><span class="kind">fn</span> <code>pub fn menu_bar_item_rect(index: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-clean-arrow-width-px">
+<h3><span class="kind">fn</span> <code>pub fn clean_arrow_width_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-menu-row-height-px">
+<h3><span class="kind">fn</span> <code>pub fn menu_row_height_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-root-menu-row-count">
+<h3><span class="kind">fn</span> <code>pub fn root_menu_row_count(menu: i64) -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-root-menu-separator">
+<h3><span class="kind">fn</span> <code>pub fn root_menu_separator(menu: i64, row: i64) -&gt; bool</code></h3>
+</article>
+<article id="ui-geometry-clean-row-height-px">
+<h3><span class="kind">fn</span> <code>pub fn clean_row_height_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-popup-inset-px">
+<h3><span class="kind">fn</span> <code>pub fn popup_inset_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-root-menu-item-rect">
+<h3><span class="kind">fn</span> <code>pub fn root_menu_item_rect(root: &amp;ui.Rect, menu: i64, row: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-language-menu-item-rect">
+<h3><span class="kind">fn</span> <code>pub fn language_menu_item_rect(popup: &amp;ui.Rect, row: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-CLEAN-MENU-ROWS">
+<h3><span class="kind">const</span> <code>pub const CLEAN_MENU_ROWS</code></h3>
+<p>Ten rows now, not nine: the balanced-clean entry is appended after the</p>
+<p>existing nine so no previously documented row index moves. Every caller that</p>
+<p>iterates the popup must use this constant instead of a literal.</p>
+</article>
+<article id="ui-geometry-clean-menu-item-rect">
+<h3><span class="kind">fn</span> <code>pub fn clean_menu_item_rect(popup: &amp;ui.Rect, row: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-clean-button-rect">
+<h3><span class="kind">fn</span> <code>pub fn clean_button_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-zram-caption-line-height-px">
+<h3><span class="kind">fn</span> <code>pub fn zram_caption_line_height_px() -&gt; f64</code></h3>
+<p>---- PRD F-06: ZRAM read-only row --------------------------------------</p>
+<p>The strip between the last metric caption and the status line is empty in</p>
+<p>the 3.5.2 template. It is the only place a new line fits without moving</p>
+<p>anything: the three metric groups, the two column rules, the status line at</p>
+<p>DLU 183 and the 21px button at the canvas floor all keep their coordinates,</p>
+<p>and the 337x369 canvas size is untouched.</p>
+<p></p>
+<p>Measured at 337x369: third group's last caption top = 254.5 (10px of ink,</p>
+<p>so it ends at 264.5), status line top = 319.0, button top = 347.0. The strip</p>
+<p>is therefore 264.5..319.0 -- 54px, which fits three 7pt lines at 14px pitch</p>
+<p>(267.5 / 281.5 / 295.5, last ink ending ~304.5). Three lines, because the</p>
+<p>read-only contract is a standing statement about the row, not a message that</p>
+<p>only appears when something is wrong: a user who only ever sees the healthy</p>
+<p>state must still be told that this build will not change their zram.</p>
+</article>
+<article id="ui-geometry-zram-line-count">
+<h3><span class="kind">fn</span> <code>pub fn zram_line_count() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-zram-block-top-px">
+<h3><span class="kind">fn</span> <code>pub fn zram_block_top_px(canvas_height: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-zram-line-y-px">
+<h3><span class="kind">fn</span> <code>pub fn zram_line_y_px(line: i64, canvas_height: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-zram-text-x">
+<h3><span class="kind">fn</span> <code>pub fn zram_text_x(canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-zram-text-right-x">
+<h3><span class="kind">fn</span> <code>pub fn zram_text_right_x(canvas_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-ZRAM-STATE-NONE">
+<h3><span class="kind">const</span> <code>pub const ZRAM_STATE_NONE</code></h3>
+<p>Which single line the GUI has room for. The reader always yields exactly</p>
+<p>one of these states, and the GUI must not invent a fourth one by falling</p>
+<p>through a chain of ifs.</p>
+</article>
+<article id="ui-geometry-ZRAM-STATE-NO-ZRAM">
+<h3><span class="kind">const</span> <code>pub const ZRAM_STATE_NO_ZRAM</code></h3>
+</article>
+<article id="ui-geometry-ZRAM-STATE-UNUSED">
+<h3><span class="kind">const</span> <code>pub const ZRAM_STATE_UNUSED</code></h3>
+</article>
+<article id="ui-geometry-ZRAM-STATE-UNAVAILABLE">
+<h3><span class="kind">const</span> <code>pub const ZRAM_STATE_UNAVAILABLE</code></h3>
+</article>
+<article id="ui-geometry-ZRAM-STATE-DEVICE">
+<h3><span class="kind">const</span> <code>pub const ZRAM_STATE_DEVICE</code></h3>
+</article>
+<article id="ui-geometry-clean-button-bottom-gap-px">
+<h3><span class="kind">fn</span> <code>pub fn clean_button_bottom_gap_px(canvas_height: f64) -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-clean-button-label-x">
+<h3><span class="kind">fn</span> <code>pub fn clean_button_label_x(canvas_width: f64, canvas_height: f64, text_width: f64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-settings-page-width-dlu">
+<h3><span class="kind">fn</span> <code>pub fn settings_page_width_dlu() -&gt; i64</code></h3>
+<p>Windows v.3.5.2 release measured at 96 DPI: outer settings window 574x374,</p>
+<p>client area 558x335; child page 390x273 for 260x168 DLU. Linux uses the same</p>
+<p>client target, excluding native decorations and without GTK's default inset.</p>
+<p>This is a measured layout baseline, not cross-theme pixel acceptance.</p>
+</article>
+<article id="ui-geometry-settings-page-height-dlu">
+<h3><span class="kind">fn</span> <code>pub fn settings_page_height_dlu() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-settings-client-width-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_client_width_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-settings-client-height-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_client_height_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-settings-window-width-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_window_width_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-settings-window-height-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_window_height_px() -&gt; i64</code></h3>
+</article>
+<article id="ui-geometry-settings-dlu-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_dlu_rect(canvas_width: f64, canvas_height: f64, x: f64, y: f64, w: f64, h: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-page-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_page_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-nav-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_nav_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-nav-item-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_nav_item_rect(canvas_width: f64, canvas_height: f64, index: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-nav-selection-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_nav_selection_rect(canvas_width: f64, canvas_height: f64, index: i64, zh: bool) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-child-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_child_rect(canvas_width: f64, canvas_height: f64, x: f64, y: f64, w: f64, h: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-list-item-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_list_item_rect(canvas_width: f64, canvas_height: f64, x: f64, y: f64, w: f64, h: f64, row: i64, scrollbar_width: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-checkbox-size-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_checkbox_size_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-settings-checkbox-label-inset-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_checkbox_label_inset_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-settings-list-checkbox-inset-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_list_checkbox_inset_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-settings-list-label-inset-px">
+<h3><span class="kind">fn</span> <code>pub fn settings_list_label_inset_px() -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-settings-feedback-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_feedback_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-reset-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_reset_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-close-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_close_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-reset-modal-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_reset_modal_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-settings-modal-button-rect">
+<h3><span class="kind">fn</span> <code>pub fn settings_modal_button_rect(canvas_width: f64, canvas_height: f64, confirm: bool) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-menu-root-rect">
+<h3><span class="kind">fn</span> <code>pub fn menu_root_rect(canvas_width: f64, canvas_height: f64, menu: i64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-language-popup-rect">
+<h3><span class="kind">fn</span> <code>pub fn language_popup_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-clean-popup-rect">
+<h3><span class="kind">fn</span> <code>pub fn clean_popup_rect(canvas_width: f64, canvas_height: f64, button: &amp;ui.Rect) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-pulse-panel-rect">
+<h3><span class="kind">fn</span> <code>pub fn pulse_panel_rect(canvas_width: f64, canvas_height: f64) -&gt; ui.Rect</code></h3>
+<p>---- Q17 pulse result panel -------------------------------------------</p>
+<p>The honest deep-clean result cannot live in the one-line status area: the</p>
+<p>settled gain, the moment it was measured, the zram trace and the follow-up</p>
+<p>advice would each evict the others. A fixed panel is how all of them stay</p>
+<p>visible at once instead of one number standing in for the whole answer.</p>
+</article>
+<article id="ui-geometry-pulse-line-y">
+<h3><span class="kind">fn</span> <code>pub fn pulse_line_y(panel: &amp;ui.Rect, row: i64) -&gt; f64</code></h3>
+</article>
+<article id="ui-geometry-pulse-close-rect">
+<h3><span class="kind">fn</span> <code>pub fn pulse_close_rect(panel: &amp;ui.Rect) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-flow-row-y">
+<h3><span class="kind">fn</span> <code>pub fn flow_row_y(panel: &amp;ui.Rect, row: i64) -&gt; f64</code></h3>
+<p>---- Q18-D four-step main-button flow ------------------------------------</p>
+<p>The flow panel reuses the pulse panel's footprint (same rect, more rows), so</p>
+<p>there is exactly one overlay geometry to keep inside the production canvas.</p>
+</article>
+<article id="ui-geometry-flow-primary-rect">
+<h3><span class="kind">fn</span> <code>pub fn flow_primary_rect(panel: &amp;ui.Rect) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-flow-advanced-rect">
+<h3><span class="kind">fn</span> <code>pub fn flow_advanced_rect(panel: &amp;ui.Rect) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-flow-close-rect">
+<h3><span class="kind">fn</span> <code>pub fn flow_close_rect(panel: &amp;ui.Rect) -&gt; ui.Rect</code></h3>
+</article>
+<article id="ui-geometry-fit-popup-rect">
+<h3><span class="kind">fn</span> <code>pub fn fit_popup_rect(view_width: f64, view_height: f64, x: f64, y: f64, w: f64, h: f64) -&gt; ui.Rect</code></h3>
+</article>
+</section>
+<section id="zram">
+<h2>zram</h2>
+<p class="source">/tmp/mrl-r7-ui/src/zram.zm</p>
+<article id="zram-OK">
+<h3><span class="kind">const</span> <code>pub const OK</code></h3>
+<p>SPDX-License-Identifier: GPL-3.0-or-later</p>
+<p>PRD F-06, phase 1: ZRAM read-only status.</p>
+<p></p>
+<p>This module is the DISPLAY half of the detector in native/zram_status.c.</p>
+<p>It formats what the C reader measured and nothing else: no file is opened</p>
+<p>here, and there is no code path that changes a disksize, stops a device or</p>
+<p>runs swapoff. The controlled policy PRD F-06 mentions as &quot;optional&quot; belongs</p>
+<p>to a later phase and is deliberately absent -- see policy_scope_note().</p>
+<p></p>
+<p>The rules this module keeps:</p>
+<p>* bytes are shown in MiB (the reader reports bytes);</p>
+<p>* the compression ratio is compr/orig and reads &quot;-&quot; when orig is 0,</p>
+<p>because 0/0 is not a ratio and &quot;inf&quot; is not a measurement;</p>
+<p>* an unavailable field is &quot;-&quot; with its reason, never a 0 that could be</p>
+<p>mistaken for a reading;</p>
+<p>* the row always says, in the user's language, that this build only reads.</p>
+<p>Mirrors of the C reason codes in native/zram_status.h. Kept as plain</p>
+<p>numbers so a formatting bug cannot hide behind a failed extern call.</p>
+</article>
+<article id="zram-E-NO-SWAPS">
+<h3><span class="kind">const</span> <code>pub const E_NO_SWAPS</code></h3>
+</article>
+<article id="zram-E-UNPARSED">
+<h3><span class="kind">const</span> <code>pub const E_UNPARSED</code></h3>
+</article>
+<article id="zram-E-NO-SYSFS">
+<h3><span class="kind">const</span> <code>pub const E_NO_SYSFS</code></h3>
+</article>
+<article id="zram-E-NO-DISKSIZE">
+<h3><span class="kind">const</span> <code>pub const E_NO_DISKSIZE</code></h3>
+</article>
+<article id="zram-E-DISKSIZE-FMT">
+<h3><span class="kind">const</span> <code>pub const E_DISKSIZE_FMT</code></h3>
+</article>
+<article id="zram-E-DISKSIZE-ZERO">
+<h3><span class="kind">const</span> <code>pub const E_DISKSIZE_ZERO</code></h3>
+</article>
+<article id="zram-E-NO-MMSTAT">
+<h3><span class="kind">const</span> <code>pub const E_NO_MMSTAT</code></h3>
+</article>
+<article id="zram-E-MMSTAT-FMT">
+<h3><span class="kind">const</span> <code>pub const E_MMSTAT_FMT</code></h3>
+</article>
+<article id="zram-E-ALGO-MISSING">
+<h3><span class="kind">const</span> <code>pub const E_ALGO_MISSING</code></h3>
+</article>
+<article id="zram-E-ALGO-NOMARK">
+<h3><span class="kind">const</span> <code>pub const E_ALGO_NOMARK</code></h3>
+</article>
+<article id="zram-BYTES-PER-MIB">
+<h3><span class="kind">const</span> <code>pub const BYTES_PER_MIB</code></h3>
+</article>
+<article id="zram-KIB-PER-MIB">
+<h3><span class="kind">const</span> <code>pub const KIB_PER_MIB</code></h3>
+</article>
+<article id="zram-Device">
+<h3><span class="kind">struct</span> <code>pub struct Device</code></h3>
+<dl>
+<dt><code>dev: string</code> <span class="kind">member</span></dt>
+<dt><code>ok: i64</code> <span class="kind">member</span></dt>
+<dt><code>reason: string</code> <span class="kind">member</span></dt>
+<dt><code>swapped: bool</code> <span class="kind">member</span></dt>
+<dt><code>size_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>used_kib: i64</code> <span class="kind">member</span></dt>
+<dt><code>priority: i64</code> <span class="kind">member</span></dt>
+<dt><code>disksize_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>algorithm: string</code> <span class="kind">member</span></dt>
+<dt><code>orig_data_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>compr_data_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>mem_used_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>mem_limit_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>mem_used_max_bytes: i64</code> <span class="kind">member</span></dt>
+<dt><code>mem_used_max_reason: string</code> <span class="kind">member</span></dt>
+</dl>
+</article>
+<article id="zram-label">
+<h3><span class="kind">fn</span> <code>pub fn label(zh: bool, en: string, cn: string) -&gt; string</code></h3>
+</article>
+<article id="zram-mib-text">
+<h3><span class="kind">fn</span> <code>pub fn mib_text(bytes: i64) -&gt; string</code></h3>
+<p>Bytes -&gt; MiB, floor. A negative input means &quot;the reader did not have this</p>
+<p>value&quot; and is shown as a dash so it cannot read as a very small amount.</p>
+</article>
+<article id="zram-kib-text">
+<h3><span class="kind">fn</span> <code>pub fn kib_text(kib: i64) -&gt; string</code></h3>
+</article>
+<article id="zram-ratio-text">
+<h3><span class="kind">fn</span> <code>pub fn ratio_text(orig_bytes: i64, compr_bytes: i64) -&gt; string</code></h3>
+<p>compr/orig as &quot;x.yy&quot;. orig == 0 is not a ratio: nothing is stored, so the</p>
+<p>honest answer is a dash -- not a division, and not &quot;inf&quot;.</p>
+</article>
+<article id="zram-readonly-note">
+<h3><span class="kind">fn</span> <code>pub fn readonly_note(zh: bool) -&gt; string</code></h3>
+<p>The one sentence that stops a user expecting an action this build has no</p>
+<p>code for.</p>
+</article>
+<article id="zram-policy-scope-note">
+<h3><span class="kind">fn</span> <code>pub fn policy_scope_note(zh: bool) -&gt; string</code></h3>
+<p>File names the policy phase would have to touch. Stating the boundary makes</p>
+<p>the absence auditable: nothing in this tree writes these paths.</p>
+</article>
+<article id="zram-zh-reason">
+<h3><span class="kind">fn</span> <code>pub fn zh_reason(code: i64) -&gt; string</code></h3>
+</article>
+<article id="zram-unavailable-text">
+<h3><span class="kind">fn</span> <code>pub fn unavailable_text(zh: bool, code: i64, reason: string) -&gt; string</code></h3>
+<p>Why a device is unavailable, in the user's language. The English arm keeps</p>
+<p>the C reader's own reason string verbatim (a path plus strerror) so the</p>
+<p>operator sees the real errno text; the Chinese arm names the same cause.</p>
+</article>
+<article id="zram-unused-text">
+<h3><span class="kind">fn</span> <code>pub fn unused_text(zh: bool, dev: string) -&gt; string</code></h3>
+</article>
+<article id="zram-no-zram-text">
+<h3><span class="kind">fn</span> <code>pub fn no_zram_text(zh: bool) -&gt; string</code></h3>
+</article>
+<article id="zram-missing-device-text">
+<h3><span class="kind">fn</span> <code>pub fn missing_device_text(zh: bool, dev: string) -&gt; string</code></h3>
+</article>
+<article id="zram-device-line">
+<h3><span class="kind">fn</span> <code>pub fn device_line(zh: bool, d: &amp;Device) -&gt; string</code></h3>
+<p>The single visible line. Everything it says came from `d`; nothing is</p>
+<p>recomputed from a cached value, and nothing is invented when d.ok != OK.</p>
+</article>
+<article id="zram-memory-line">
+<h3><span class="kind">fn</span> <code>pub fn memory_line(zh: bool, d: &amp;Device) -&gt; string</code></h3>
+<p>The second, dimmer line: physical payload, then the deliberately-absent</p>
+<p>policy, so the row states what it is NOT as plainly as what it is.</p>
+</article>
+<article id="zram-sample-ok">
+<h3><span class="kind">fn</span> <code>pub fn sample_ok() -&gt; Device</code></h3>
+<p>---------------------------------------------------------------- tests ---</p>
+<p>These run under `zam test .` with no machine access: every value below is</p>
+<p>passed in explicitly, so the formatting rules are checked without claiming a</p>
+<p>reading of anything.</p>
+</article>
+</section>
+</main>
+</body>
+</html>

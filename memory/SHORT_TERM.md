@@ -274,3 +274,5 @@
   DISK_SWAP_NEAR_FULL(1<<6) 只拒匿名预算、端到端 PAGEOUT 99344→1040KiB 校验和
   一致。换出 33.9GiB 磁盘+6.5GiB zram=过去回执永不计入可释放。
   C（r8-calib，定标筛选→8 配对）与 D（r8-ui，merge B 分支）运行中。
+- 2026-12-21 R10-B 线收口指针（agent-2）：分支 feat/r10-b-coop-safety @ 45aa50149b3bf6474340b484c95e28535247f518（基线 d194dfe），安全审计 docs/R10-COOP-SAFETY.md；本地提交未推送，随统一 Draft PR #54 集成。
+- 2026-12-23 R10-D 线收口指针（agent-4 auto-rules，队长亲验通过）：分支 feat/r10-d-auto-rules @ 5c77d49（基线 6652569，断点 b84c233）。提交链 7 枚：rule engine 22 用例 → schema 2 wave 2 八键（含 defaults init fix）→ auto_rules.c 入 native → whitelist-to-scheduler bridge → bridge tests 5 用例 → link auto_exec.c → docs。全量回归现场复跑留档 /var/tmp/r10-d-agent4/：zam check OK、zam test 180/0、zam build OK、unittest 1167 OK（skip=7 xfail=1，431.7s）。docs/R10-AUTO-RULES.md（175 行，§9 修正 main.zm extern 实测为 3 getter+1 setter）。留给 t6 缺口（文档 §9 已列）：settings UI 暴露 auto_* 偏好、main.zm extern/分发接线（5 新 getter/setter + mr_auto_rules_*/mr_auto_exec_* 无 FFI）、决策状态机→mr_sched_round 消费链（scheduler 枚举 3/4/5、STOP APP_UNSUPPORTED=7）。全程未动 main.zm 一个字节。死因为 trae MISSING_CREDENTIAL（12-21 21:58），12-23 重派后完成。
