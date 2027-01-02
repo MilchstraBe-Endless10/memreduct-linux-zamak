@@ -19,6 +19,12 @@ use tray
 use std/env
 use std/string
 
+# Help > About and Website constants. The version is kept in sync with
+# zam.toml and checked by tests/test_menu_help_parity.py; the URL is the
+# reviewed public repository for this independent Linux port.
+const ABOUT_VERSION: string = "0.4.0"
+const PROJECT_URL: string = "https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak"
+
 # Balanced clean (Issue #12): every string the entry point shows comes from a
 # pure helper, so the wording is testable without a window and no two paths can
 # describe the same run differently. Zamak's FFI is scalar-only, hence the
@@ -595,6 +601,9 @@ extern fn mr_tray_update(percent_hundredths: i64, tier: i64, psi_centi: i64, zh:
 # native/gui_window.c). Returns 1 when a main toplevel was presented.
 extern fn mr_gui_show_main_window() -> i64
 extern fn mr_gui_hide_main_window() -> i64
+# Opens only an explicit https URL through the desktop default URI handler
+# (native/uri_open.c); no shell or arbitrary command is constructed.
+extern fn mr_uri_open(uri: &string) -> i64
 extern fn mr_gui_set_tray_routing(enabled: i64) -> i64
 extern fn mr_gui_take_main_minimize_request() -> i64
 extern fn mr_gui_set_start_minimized(on: i64, tray_available: i64) -> i64
@@ -773,6 +782,9 @@ struct MainWindow:
     hotkey_trigger: string
     settings_open: bool
     settings: settings_ui.State
+    # Help > About modal. 1 while the independent-port attribution dialog is
+    # open; the modal owns clicks and Escape/Enter/Space while it is shown.
+    about_view: i64
     # Q17 per-app high-pressure reclaim. `pulse_view` is 0 (no panel), 1 (panel
     # open). The panel is a snapshot frozen at the moment the run finished, so a
     # redraw cannot re-describe the run against numbers that have since moved.
@@ -1265,6 +1277,7 @@ fn persist_autostart(s: &mut MainWindow, on: bool):
     let result = mr_autostart_set_enabled(value)
     let actual = mr_autostart_enabled() == 1
     s.autostart = actual
+    s.status = autostart_feedback(s.zh, actual, result)
     if s.settings_open:
         s.settings.autostart = actual
         s.settings.status = autostart_feedback(s.zh, actual, result)
@@ -1800,6 +1813,17 @@ fn clean_confirm_panel(s: &MainWindow) -> ui.Rect:
 fn clean_confirm_button(confirm: bool) -> ui.Rect:
     if confirm: return ui.rect(112.0, 200.0, 78.0, 24.0)
     ui.rect(197.0, 200.0, 70.0, 24.0)
+
+fn about_panel(s: &MainWindow) -> ui.Rect:
+    ui.rect((s.width - 280.0) / 2.0, (s.height - 184.0) / 2.0, 280.0, 184.0)
+
+fn about_close_button(s: &MainWindow) -> ui.Rect:
+    let panel = about_panel(s)
+    ui.rect(panel.x + panel.w - 86.0, panel.bottom() - 30.0, 76.0, 22.0)
+
+fn about_version_text(zh: bool) -> string:
+    if zh: return "版本 " + ABOUT_VERSION
+    "Version " + ABOUT_VERSION
 
 # The balanced entry is offered only when the backend is in this binary AND the
 # production gate is open AND the privileged helper answered preflight AND no
@@ -2953,6 +2977,10 @@ fn bal_hit(s: &MainWindow, x: f64, y: f64) -> f64:
     0.0
 
 fn hit(s: &MainWindow, x: f64, y: f64) -> f64:
+    # Help > About is modal: only its Close button answers while it is open.
+    if s.about_view == 1:
+        if about_close_button(s).contains(x, y): return 980.0
+        return 0.0
     # The result panel is modal for clicks: a number the user is reading must
     # not be silently replaced because a click slipped through to the list
     # behind it. Only the close button answers while it is open.
@@ -3073,14 +3101,15 @@ fn draw_root_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, disabled: &ui.C
         let row2 = ui_geometry.root_menu_item_rect(&r, s.menu, 4)
         draw_menu_item(s, p, &row2, 102.0, label(s.zh, "Exit", "退出"), true, fg, disabled, hot)
     elif s.menu == 2:
-        draw_menu_item(s, p, &row1, 201.0, label(s.zh, "Always on top", "窗口始终置顶"), false, fg, disabled, hot)
+        draw_menu_item(s, p, &row1, 201.0, label(s.zh, "Always on top", "窗口始终置顶"), true, fg, disabled, hot)
+        draw_menu_check(p, &row1, s.always_on_top, fg)
         let row2 = ui_geometry.root_menu_item_rect(&r, s.menu, 1)
         let dark_text = label(s.zh, "Use dark theme", "使用深色主题")
         draw_menu_item(s, p, &row2, 202.0, dark_text, true, fg, disabled, hot)
         draw_menu_check(p, &row2, s.dark, fg)
         let row3 = ui_geometry.root_menu_item_rect(&r, s.menu, 2)
-        draw_menu_item(s, p, &row3, 203.0, label(s.zh, "Confirm memory cleaning start", "清理前确认"), false, fg, disabled, hot)
-        draw_menu_check(p, &row3, true, disabled)
+        draw_menu_item(s, p, &row3, 203.0, label(s.zh, "Confirm memory cleaning start", "清理前确认"), true, fg, disabled, hot)
+        draw_menu_check(p, &row3, s.confirm_clear, fg)
         let separator = ui_geometry.root_menu_item_rect(&r, s.menu, 3)
         draw_menu_separator(p, &separator, border)
         let row4 = ui_geometry.root_menu_item_rect(&r, s.menu, 4)
@@ -3093,21 +3122,23 @@ fn draw_root_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, disabled: &ui.C
         draw_menu_item(s, p, &auto_row, 205.0, label(s.zh, "Automatic cleanup when memory is high (no elevation)", "内存占用偏高时自动清理（无需授权）"), true, fg, disabled, hot)
         draw_menu_check(p, &auto_row, s.auto_enabled, fg)
     elif s.menu == 3:
-        draw_menu_item(s, p, &row1, 301.0, label(s.zh, "Load on system startup", "开机启动"), false, fg, disabled, hot)
+        draw_menu_item(s, p, &row1, 301.0, label(s.zh, "Load on system startup", "开机启动"), true, fg, disabled, hot)
+        draw_menu_check(p, &row1, s.autostart, fg)
         let row2 = ui_geometry.root_menu_item_rect(&r, s.menu, 1)
-        draw_menu_item(s, p, &row2, 302.0, label(s.zh, "Start minimized", "最小化启动"), false, fg, disabled, hot)
+        draw_menu_item(s, p, &row2, 302.0, label(s.zh, "Start minimized", "最小化启动"), true, fg, disabled, hot)
+        draw_menu_check(p, &row2, s.start_minimized, fg)
         let row3 = ui_geometry.root_menu_item_rect(&r, s.menu, 2)
         draw_menu_item(s, p, &row3, 303.0, label(s.zh, "Skip \"User Account Control\" prompt warning", "跳过“用户账户控制（UAC）”提示"), false, fg, disabled, hot)
         let row4 = ui_geometry.root_menu_item_rect(&r, s.menu, 3)
         draw_menu_item(s, p, &row4, 304.0, label(s.zh, "Periodically check for updates (recommended)", "自动检查更新（推荐）"), false, fg, disabled, hot)
         draw_menu_check(p, &row4, true, disabled)
     else:
-        draw_menu_item(s, p, &row1, 401.0, label(s.zh, "Website", "项目网站"), false, fg, disabled, hot)
+        draw_menu_item(s, p, &row1, 401.0, label(s.zh, "Website", "项目网站"), true, fg, disabled, hot)
         let row2 = ui_geometry.root_menu_item_rect(&r, s.menu, 1)
         draw_menu_item(s, p, &row2, 402.0, label(s.zh, "Check for updates", "检查更新"), false, fg, disabled, hot)
         let row3 = ui_geometry.root_menu_item_rect(&r, s.menu, 2)
-        draw_menu_item(s, p, &row3, 403.0, label(s.zh, "About", "关于"), false, fg, disabled, hot)
-        draw_menu_shortcut(p, &row3, "F1", disabled)
+        draw_menu_item(s, p, &row3, 403.0, label(s.zh, "About", "关于"), true, fg, disabled, hot)
+        draw_menu_shortcut(p, &row3, "F1", fg)
 
 fn draw_language_menu(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
     let r = language_rect(s)
@@ -3241,6 +3272,26 @@ fn draw_clean_confirmation(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, second
     else: p.fill_rect(&cancel, surface)
     draw_outline(p, &cancel, border)
     p.text(cancel.x + 15.0, cancel.y + 6.0, label(s.zh, "Cancel", "取消"), fg, size=8.0)
+
+fn draw_about(s: &MainWindow, p: &ui.Painter, fg: &ui.Color, secondary: &ui.Color, border: &ui.Color, surface: &ui.Color, hot: &ui.Color):
+    let panel = about_panel(s)
+    p.fill_rect(&panel, surface)
+    draw_outline(p, &panel, border)
+    let x = panel.x + 10.0
+    let max_w = panel.w - 20.0
+    p.text(x, panel.y + 9.0, label(s.zh, "About Mem Reduct Linux", "关于 Mem Reduct Linux"), fg, size=8.0)
+    let mut y = panel.y + 27.0
+    y = draw_wrapped_text(p, x, y, "Mem Reduct Linux — Zamak Native", max_w, fg, 8.0, 2)
+    y = draw_wrapped_text(p, x, y, about_version_text(s.zh), max_w, secondary, 8.0, 1)
+    y = draw_wrapped_text(p, x, y, label(s.zh, "Unofficial Linux-native port. Not affiliated with or endorsed by Henry++.", "非官方 Linux 原生移植，与 Henry++ 无隶属或背书关系。"), max_w, secondary, 8.0, 3)
+    y = draw_wrapped_text(p, x, y, label(s.zh, "UI/interaction baseline: Mem Reduct 3.5.2 by Henry++ (GPL-3.0).", "界面与交互基准：Henry++ 的 Mem Reduct 3.5.2（GPL-3.0）。"), max_w, secondary, 8.0, 3)
+    y = draw_wrapped_text(p, x, y, label(s.zh, "License: GPL-3.0-or-later", "许可证：GPL-3.0-or-later"), max_w, secondary, 8.0, 1)
+    y = draw_wrapped_text(p, x, y, PROJECT_URL, max_w, secondary, 7.0, 2)
+    let close = about_close_button(s)
+    if s.hover == 980.0: p.fill_rect(&close, hot)
+    else: p.fill_rect(&close, surface)
+    draw_outline(p, &close, border)
+    p.text(close.x + 15.0, close.y + 6.0, label(s.zh, "Close", "关闭"), fg, size=8.0)
 
 fn xproc_bytes(bytes: i64) -> string:
     if bytes < 0: return "unavailable"
@@ -3542,6 +3593,8 @@ fn draw(s: &mut MainWindow, p: &ui.Painter):
         draw_pulse_panel(s, p, &fg, &secondary, &border, &surface, &hot)
     if s.clean_result_view == 1:
         draw_clean_result_panel(s, p, &fg, &secondary, &border, &surface, &hot)
+    if s.about_view == 1:
+        draw_about(s, p, &fg, &secondary, &border, &surface, &hot)
 
 # Whatever the status line says, it is one line tall. Trimming at a measured
 # width keeps the sentence readable instead of painting across the border; the
@@ -5735,6 +5788,7 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
     s.menu = 0
     s.pressed = 0.0
     if open:
+        s.about_view = 0
         s.autostart = mr_autostart_enabled() == 1
         let stored_start_minimized = mr_preferences_start_minimized()
         if stored_start_minimized == 0 or stored_start_minimized == 1: s.start_minimized = stored_start_minimized == 1
@@ -5753,6 +5807,32 @@ fn set_settings_open(s: &mut MainWindow, open: bool):
     else:
         s.status = preferences_load_feedback(s.zh, s.preferences_load_status)
         if s.test_mode: mr_runtime_emit("CI_SETTINGS_WINDOW mode=main settings_hidden=true")
+    s.canvas.redraw()
+
+fn open_project_website(s: &mut MainWindow):
+    s.popup = 0
+    s.menu = 0
+    if s.test_mode:
+        mr_runtime_emit(f"CI_HELP_ACTION action=website url={PROJECT_URL} launched=false test_mode=true")
+        s.status = label(s.zh, "Project website requested (test mode: no browser launched)", "已请求打开项目网站（测试模式：未启动浏览器）")
+    else:
+        let opened = mr_uri_open(PROJECT_URL) != 0
+        if opened:
+            s.status = label(s.zh, "Opened the project website in the default browser.", "已在默认浏览器打开项目网站。")
+        else:
+            s.status = label(s.zh, "Could not open the project website; no browser was launched.", "无法打开项目网站；未启动浏览器。")
+    s.canvas.redraw()
+
+fn open_about(s: &mut MainWindow):
+    s.popup = 0
+    s.menu = 0
+    s.about_view = 1
+    if s.test_mode: mr_runtime_emit("CI_ABOUT_PANEL open=true")
+    s.canvas.redraw()
+
+fn close_about(s: &mut MainWindow):
+    s.about_view = 0
+    if s.test_mode: mr_runtime_emit("CI_ABOUT_PANEL open=false")
     s.canvas.redraw()
 
 fn hide_main_to_tray(s: &mut MainWindow, source: string) -> bool:
@@ -5950,6 +6030,15 @@ fn tick(s: &mut MainWindow):
         let dispatched = clean_menu_row_1(s)
         if s.test_mode: mr_runtime_emit(f"CI_TRAY_ACTION action=clean_now dispatched={dispatched}")
         s.canvas.redraw()
+    elif tray_action == 4:
+        if s.test_mode: mr_runtime_emit("CI_TRAY_ACTION action=settings requested=true")
+        set_settings_open(s, true)
+    elif tray_action == 5:
+        if s.test_mode: mr_runtime_emit("CI_TRAY_ACTION action=website requested=true")
+        open_project_website(s)
+    elif tray_action == 6:
+        if s.test_mode: mr_runtime_emit("CI_TRAY_ACTION action=about requested=true")
+        open_about(s)
     if clean_operation_busy(s.clean_state):
         let mock_stage = if s.clean_simulation: mr_runtime_mock_stage() else: 0
         let bridge_result = mr_poll_reclaim()
@@ -6169,6 +6258,9 @@ fn clean_menu_row_1(s: &mut MainWindow) -> bool:
     return false
 
 fn activate(s: &mut MainWindow, target: f64):
+    if s.about_view == 1:
+        if target == 980.0: close_about(s)
+        return
     if s.clean_result_view == 1:
         if target == 931.0:
             s.clean_result_view = 0
@@ -6440,9 +6532,14 @@ fn activate(s: &mut MainWindow, target: f64):
     elif target == 102.0:
         if s.test_mode: mr_runtime_emit("CI_EXIT source=file_menu")
         ui.quit()
-    elif target == 201.0 or target == 203.0:
-        s.status = label(s.zh, "This Windows setting is not available yet", "此原版设置尚未实现")
+    elif target == 201.0:
         s.popup = 0
+        persist_always_on_top(s, not s.always_on_top)
+        if s.test_mode: mr_runtime_emit(f"CI_MENU_ACTION action=always_on_top enabled={s.always_on_top}")
+    elif target == 203.0:
+        s.popup = 0
+        persist_confirm_clear(s, not s.confirm_clear)
+        if s.test_mode: mr_runtime_emit(f"CI_MENU_ACTION action=confirm_clear enabled={s.confirm_clear}")
     elif target == 202.0:
         let next_theme = if s.dark: 0 else: 1
         s.popup = 0
@@ -6453,12 +6550,24 @@ fn activate(s: &mut MainWindow, target: f64):
         s.menu_focus = 601.0
         if s.test_mode: mr_runtime_emit("CI_LANGUAGE_MENU open=true")
         log_popup(s, "language", &language_rect(s))
-    elif target == 301.0 or target == 302.0 or target == 303.0 or target == 304.0:
-        s.status = label(s.zh, "This startup/update action is not implemented", "启动或更新操作尚未实现")
+    elif target == 301.0:
         s.popup = 0
-    elif target == 401.0 or target == 402.0 or target == 403.0:
-        s.status = label(s.zh, "This help action is not implemented", "帮助操作尚未实现")
+        persist_autostart(s, not s.autostart)
+        if s.test_mode: mr_runtime_emit(f"CI_MENU_ACTION action=autostart enabled={s.autostart}")
+    elif target == 302.0:
         s.popup = 0
+        persist_start_minimized(s, not s.start_minimized)
+        if s.test_mode: mr_runtime_emit(f"CI_MENU_ACTION action=start_minimized enabled={s.start_minimized}")
+    elif target == 303.0:
+        s.popup = 0
+        s.status = label(s.zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
+    elif target == 304.0 or target == 402.0:
+        s.popup = 0
+        s.status = label(s.zh, "Update check is not implemented; no network request was made.", "更新检查尚未实现；未发起网络请求。")
+    elif target == 401.0:
+        open_project_website(s)
+    elif target == 403.0:
+        open_about(s)
     elif target == 601.0:
         s.popup = 0
         s.menu = 0
@@ -6673,6 +6782,11 @@ fn key(s: &mut MainWindow, event: &ui.Key):
     let name = event.name()
     let shift_tab = reverse_tab_event(&name)
     if s.test_mode: mr_runtime_emit(f"CI_KEY name={name}")
+    if s.about_view == 1:
+        if name == "Escape" or name == "Esc" or name == "\x1b" or name == "Enter" or name == "Return" or name == "\r" or name == "\n" or name == "space" or name == " ":
+            activate(s, 980.0)
+        s.canvas.redraw()
+        return
     if s.smart_view == 1:
         if name == "Escape" or name == "Esc" or name == "\x1b":
             # The advanced sub-page steps back first; the panel itself closes
@@ -6771,7 +6885,7 @@ fn key(s: &mut MainWindow, event: &ui.Key):
         s.focus = if shift_tab: prev_focus_index(s.focus) else: next_focus_index(s.focus)
         if s.test_mode: mr_runtime_emit(f"CI_FOCUS value={s.focus}")
     elif name == "F1":
-        s.status = label(s.zh, "About page is not implemented yet", "关于页面尚未实现")
+        open_about(s)
     elif name == "F2":
         set_settings_open(s, true)
     elif name == "F10":
@@ -6950,6 +7064,12 @@ fn test_autostart_feedback_reports_actual_result():
     assert(autostart_feedback(false, false, 0) == "Load on system startup disabled")
     assert("unsafe" in autostart_feedback(false, false, 3))
     assert("nothing was changed" in autostart_feedback(false, true, 4))
+
+fn test_about_version_and_project_url_constants():
+    assert(ABOUT_VERSION == "0.4.0")
+    assert(PROJECT_URL == "https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak")
+    assert(about_version_text(false) == "Version 0.4.0")
+    assert(about_version_text(true) == "版本 0.4.0")
 
 fn test_initial_menu_focus_is_hidden_and_tab_starts_at_file():
     assert(not menu_item_has_keyboard_focus(-1.0, 0))
@@ -7135,7 +7255,7 @@ fn main():
         auto_tick_ms: -1, auto_last_run_ms: -1,
         auto_last_reason: "disabled", auto_ticks: 0, auto_runs: 0, auto_trace_last: "",
         settings_open: false, settings: settings_initial(test_mode, initial_always_on_top, initial_confirm_clear, initial_autostart, initial_start_minimized, preferences_status),
-        pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
+        about_view: 0, pulse_view: 0, pulse_running: false, pulse_started_ms: 0,
         flow_risk_ok: false,
         flow_psi_centi: -1, flow_avail_kib: 0, flow_file_kib: 0,
         flow_cap_class: -2, flow_cap_reason_bits: 0, flow_cap_total_bytes: 0,

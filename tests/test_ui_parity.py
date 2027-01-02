@@ -138,6 +138,8 @@ class P2EAndDocsTests(unittest.TestCase):
             self.assertIn(item, doc)
         self.assertIn("NOT PASS", doc)
         self.assertIn("v0.4.0-beta.2", doc)
+        self.assertIn("Implemented in this change: Main menu, Help and tray actions", doc)
+        self.assertIn("Implemented previously: Global hotkey", doc)
         self.assertIn("Implemented previously: user-level XDG autostart", doc)
         self.assertIn("Implemented previously: Start minimized", doc)
         self.assertIn("Start minimized | Implemented", doc)

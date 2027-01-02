@@ -35,7 +35,8 @@
 | 阈值/间隔自动清理 | 条件策略需先有冷却、去重、取消和可观察性；特权动作未独立安全验收前保持关闭 | 不能后台保存/复用 Polkit 凭据 | `NOT_IMPLEMENTED` |
 | UAC warning bypass | 不提供“跳过 Polkit”选项；授权拒绝和取消须分别反馈 | Polkit 对每项动作独立授权 | `UNSUPPORTED` |
 | Global hotkey | 通过 XDG Desktop Portal `GlobalShortcuts` 请求全局绑定，portal 对话框确认后生效；无 portal 时资源 131/132 禁用并说明，不假称全局注册 | 无 | `EQUIVALENT`（portal 可用时） |
-| Tray icon/menu/click/middle-click | 需实际验证 StatusNotifierItem watcher、菜单、激活方式和桌面通知；中键不是所有 Wayland 桌面都支持 | 无 | `NOT_IMPLEMENTED` |
+| Tray menu actions | Tray menu has Show window/Clean now/Settings/Website/About/Quit via libayatana-appindicator3 and the poll interface; real StatusNotifier host interaction and sparkline drawing remain PARTIAL. Tray click/middle-click actions and notification toggles are still NOT_IMPLEMENTED | 无 | `EQUIVALENT`（真实宿主 PARTIAL） |
+| Help Website / About | Website opens the reviewed project URL through the native GIO bridge (explicit https only, no shell); About/F1 opens the independent-port attribution modal (version, upstream 3.5.2, GPL-3.0-or-later) without claiming a donation link | 无 | `EQUIVALENT` |
 | Windows Task Manager action | Linux 发行版/桌面没有统一目标应用；不得启动任意命令替代 | 无 | `UNSUPPORTED`（原动作） |
 
 ## 安全不变量

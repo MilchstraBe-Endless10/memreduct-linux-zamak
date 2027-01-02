@@ -1,5 +1,14 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — 主菜单、帮助与托盘菜单（Issue #3）
+
+- 主窗口 View / Settings 菜单接入已有设置与原生桥：201「窗口始终置顶」、203「清理前确认」显示并切换持久化勾选；301「开机启动」、302「最小化启动」调用用户级 XDG autostart 与稀疏 `start_minimized` 偏好并显示实际状态。303 Skip UAC 与 304 自动检查更新保持禁用，后者说明未发起网络请求。
+- 新增 `native/uri_open.c/.h`：`mr_uri_open()` 只接受显式 `https://` URL（长度上限、拒绝空白/控制字符），通过 GIO 默认 URI handler 打开，不构造 shell 命令。Help > Website、托盘 Website 使用已审核项目 URL `https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak`；失败时如实提示，测试模式只发 `CI_HELP_ACTION` 不启动浏览器。
+- Help > About、F1 与托盘 About 打开 About 模态框：显示独立移植声明（与 Henry++ 无隶属或背书关系）、版本 `0.4.0`、上游 Mem Reduct 3.5.2 归属、GPL-3.0-or-later 与项目 URL；不声称捐赠链接。Close/Escape/Enter/Space 可关闭。
+- `native/tray_bridge.c` 托盘菜单新增 Settings/Website/About（poll 4/5/6），与 Show window/Clean now/Quit 一起在语言切换时重标；`src/main.zm` 分别路由到设置窗口、Website 与 About。真实 StatusNotifier 宿主验证仍为 PARTIAL。
+- 新增 `tests/test_menu_help_parity.py`（URI bridge 校验/失败、菜单接线、About 模态输入、托盘路由与文档）并更新 `tests/test_tray_bridge.py`；更新 `docs/UI-PARITY-STATUS.md`、`docs/UI_INTERACTION_MATRIX.md`、`docs/UI_LINUX_COMPATIBILITY.md` 与 `CHANGELOG.md`。
+- 仍未完成：真实托盘宿主/sparkline 绘制、更新检查（NOT IMPLEMENTED，本轮不引入联网）、全页像素对照（NOT PASS）。未发布新版本，v0.4.0-beta.2 产物不变。
+
 ## 2027-01-02 UI parity — 全局热键（Issue #3）
 
 - 新增 `native/hotkey_bridge.{c,h}`：通过 XDG Desktop Portal `org.freedesktop.portal.GlobalShortcuts` 请求全局清理热键（首选触发键 `CTRL+F1`）。`mr_hotkey_probe()` 在缺少会话总线或 portal 接口时返回 0；启用时异步 `CreateSession` + `BindShortcuts`，按文档预测并预先订阅 Request 响应路径，收到 `Activated` 后排队事件，由 GTK/GLib 主循环回调与 1 秒 tick 消费。portal 拥有实际按键绑定，应用只显示 portal 返回的触发描述，不伪造全局注册。

@@ -368,8 +368,8 @@ class GlobalHotkeyWiringTest(unittest.TestCase):
 
     def test_status_docs_mark_hotkey_implemented_and_keep_remaining(self):
         doc = STATUS_DOC.read_text()
-        self.assertIn("Implemented in this change: Global hotkey", doc)
-        self.assertIn("| Global hotkey (Windows default Ctrl+F1) | Implemented in this change |", doc)
+        self.assertIn("Implemented previously: Global hotkey", doc)
+        self.assertIn("| Global hotkey (Windows default Ctrl+F1) | Implemented |", doc)
         self.assertIn("Implemented previously: Minimize/close to tray", doc)
         self.assertIn("| Minimize to tray / tray close behavior | Implemented |", doc)
         for item in ("Tray icon/menu real-host verification", "Update check", "Full-page pixel parity vs 3.5.2"):
