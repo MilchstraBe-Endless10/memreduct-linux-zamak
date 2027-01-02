@@ -64,6 +64,7 @@ class UiPixelBaselineTest(unittest.TestCase):
     def test_status_doc_records_real_host_evidence_and_baseline(self):
         status = STATUS_DOC.read_text()
         self.assertIn("Implemented in this change: Real-host tray verification and pixel baseline", status)
+        self.assertIn("Implemented in this change: Update check", status)
         self.assertIn("| Tray icon/menu real-host verification | VERIFIED |", status)
         self.assertIn("memreduct-spark-t1-64.png", status)
         self.assertIn("ABOUT_PIXEL_AE 4338.21", status)

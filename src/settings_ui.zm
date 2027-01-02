@@ -27,6 +27,7 @@ pub fn action_toggle_auto_mechanism_mask() -> i64: 20
 pub fn action_toggle_autostart() -> i64: 21
 pub fn action_toggle_start_minimized() -> i64: 22
 pub fn action_toggle_hotkey() -> i64: 23
+pub fn action_toggle_update_check() -> i64: 24
 
 struct TestPreview:
     resource_id: i64
@@ -72,6 +73,8 @@ pub struct State:
     hotkey_available: bool
     hotkey_enabled: bool
     hotkey_trigger: string
+    # Automatic GitHub Releases update check (resource 121).
+    check_updates: bool
     # Last known LoadStatus of the preferences store, mirrored from main so the
     # Reset modal can show the right note (corrupt file, future schema) and the
     # confirm button can route to the recovery transaction instead of the
@@ -82,7 +85,7 @@ pub struct State:
     composition: composition.Data
 
 pub fn initial(test_mode: bool) -> State:
-    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, autostart: false, start_minimized: false, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, hotkey_available: false, hotkey_enabled: false, hotkey_trigger: "Ctrl+F1", load_status: 1, composition: composition.empty())
+    State(page: 0, focus: 100, modal: 0, status: "", dark: false, hover: 0.0, pressed: 0.0, language_open: false, language_focus: 801, test_mode: test_mode, test_preview: TestPreview(resource_id: 0, checked: false), logged_page: -1, logged_zh: false, logged_width: -1.0, logged_height: -1.0, logged_dark: false, emit_geometry: false, region_scroll: 0, logged_region_scroll: -1, always_on_top: false, confirm_clear: true, autostart: false, start_minimized: false, auto_hysteresis: 10, auto_interval_enable: 0, auto_interval_min: 30, auto_psi_guard_centi: 4000, auto_mechanism_mask: 1, hotkey_available: false, hotkey_enabled: false, hotkey_trigger: "Ctrl+F1", check_updates: true, load_status: 1, composition: composition.empty())
 
 pub fn set_preferences(s: &mut State, always_on_top: bool, confirm_clear: bool, autostart: bool, start_minimized: bool, auto_hysteresis: i64, auto_interval_enable: i64, auto_interval_min: i64, auto_psi_guard_centi: i64, auto_mechanism_mask: i64):
     s.always_on_top = always_on_top
@@ -149,6 +152,9 @@ pub fn set_hotkey(s: &mut State, available: bool, enabled: bool, trigger: string
     s.hotkey_enabled = enabled
     if trigger != "": s.hotkey_trigger = trigger
 
+pub fn set_update_check(s: &mut State, enabled: bool):
+    s.check_updates = enabled
+
 fn checkbox_preview_spec(id: i64) -> settings_resources.ControlSpec:
     if id == 116: return settings_resources.lookup(0, id)
     if id == 136: return settings_resources.lookup(2, id)
@@ -175,6 +181,7 @@ fn checkbox_checked(s: &State, id: i64, resource_checked: bool) -> bool:
     if id == 118: return s.start_minimized
     if id == 131: return s.hotkey_enabled
     if id == 120: return s.confirm_clear
+    if id == 121: return s.check_updates
     if id == 160: return s.auto_hysteresis != auto_hysteresis_default()
     if id == 161: return s.auto_interval_enable != auto_interval_enable_default()
     if id == 162: return s.auto_interval_min != auto_interval_min_default()
@@ -991,7 +998,6 @@ pub fn hit(s: &State, x: f64, y: f64, width: f64, height: f64) -> f64:
 fn unavailable_status(target: i64, zh: bool) -> string:
     if target == 119: return text(zh, "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here.", "UAC 为 Windows 专有机制；Linux 使用 Polkit 校验权限，本版本不会绕过。")
     if target == 131 or target == 132: return text(zh, "Global hotkey is unavailable: the desktop portal does not provide GlobalShortcuts.", "全局热键不可用：桌面 portal 未提供 GlobalShortcuts。")
-    if target == 121: return text(zh, "Not implemented: this product has no network component, so nothing checks for updates.", "未实现：本产品无联网组件，不会检查更新。")
     if target == 124 or target == 125 or target == 126 or target == 127 or target == 128 or target == 129 or target == 130 or target == 131 or target == 132 or target == 153:
         return text(zh, "Cleanup is disabled; upstream defaults are read-only and are not saved", "清理功能已禁用；上游默认值仅供只读参考且不会保存")
     if target == 133 or target == 134 or target == 135 or target == 136 or target == 137 or target == 139 or target == 140:
@@ -1134,6 +1140,14 @@ pub fn click(s: &mut State, target: f64, zh: bool) -> i64:
             if s.confirm_clear: "清理确认已开启并保存" else: "清理确认已关闭并保存")
         if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} persistence=immediate")
         return action_toggle_confirm_clear()
+    elif target == 121.0:
+        s.focus = 121
+        s.check_updates = not s.check_updates
+        s.status = text(zh,
+            if s.check_updates: "Periodic update checks enabled and saved" else: "Periodic update checks disabled and saved",
+            if s.check_updates: "自动检查更新已开启并保存" else: "自动检查更新已关闭并保存")
+        if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=121 check_updates={s.check_updates} persistence=immediate")
+        return action_toggle_update_check()
     elif target == 160.0:
         s.focus = 160
         s.auto_hysteresis = next_auto_hysteresis(s.auto_hysteresis)
@@ -1436,6 +1450,13 @@ pub fn key(s: &mut State, name: string, zh: bool) -> i64:
                 if s.confirm_clear: "清理确认已开启并保存" else: "清理确认已关闭并保存")
             if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=120 confirm_clear={s.confirm_clear} source=Space")
             return action_toggle_confirm_clear()
+        elif s.focus == 121 and s.page == 0:
+            s.check_updates = not s.check_updates
+            s.status = text(zh,
+                if s.check_updates: "Periodic update checks enabled and saved" else: "Periodic update checks disabled and saved",
+                if s.check_updates: "自动检查更新已开启并保存" else: "自动检查更新已关闭并保存")
+            if s.test_mode: println(f"CI_SETTINGS_TOGGLE resource=121 check_updates={s.check_updates} source=Space")
+            return action_toggle_update_check()
         elif s.focus == 160 and s.page == 4:
             s.auto_hysteresis = next_auto_hysteresis(s.auto_hysteresis)
             s.status = text(zh,
@@ -1522,7 +1543,6 @@ fn test_settings_resource_mapping_is_complete():
 
 fn test_only_language_and_shell_actions_are_enabled():
     assert unavailable_status(119, false) == "UAC is Windows-only; Linux privilege checks use Polkit and are never bypassed here."
-    assert unavailable_status(121, false) == "Not implemented: this product has no network component, so nothing checks for updates."
     assert unavailable_status(153, false) == "Cleanup is disabled; upstream defaults are read-only and are not saved"
     assert unavailable_status(154, false) == "Result logging is not implemented; no log was written"
 
@@ -1550,12 +1570,21 @@ fn test_upstream_default_checks_are_read_only_reference_state():
     assert not upstream_default_checked(163, -1)
     assert not upstream_default_checked(164, -1)
 
-fn test_disabled_settings_click_does_not_change_reference_defaults():
+fn test_update_check_checkbox_toggles_and_returns_action_24():
     let mut s = initial(true)
+    assert settings_resources.lookup(0, 121).linux_enabled
     assert upstream_default_checked(121, -1)
-    assert click(&mut s, 121.0, false) == 0
-    assert upstream_default_checked(121, -1)
-    assert s.status == unavailable_status(121, false)
+    assert checkbox_checked(&s, 121, false)
+    assert click(&mut s, 121.0, false) == action_toggle_update_check()
+    assert not s.check_updates
+    assert not checkbox_checked(&s, 121, false)
+    assert s.status == "Periodic update checks disabled and saved"
+    assert key(&mut s, "space", false) == action_toggle_update_check()
+    assert s.check_updates
+    assert checkbox_checked(&s, 121, false)
+    assert s.status == "Periodic update checks enabled and saved"
+    set_update_check(&mut s, false)
+    assert not checkbox_checked(&s, 121, false)
 
 fn test_auto_settings_click_cycles_values_status_and_toggle_action():
     let mut s = initial(true)
@@ -2025,12 +2054,12 @@ fn test_tab_order_uses_only_live_controls_and_wraps():
 
 fn test_disabled_native_settings_never_toggle_or_open():
     let mut s = initial(true)
-    assert not settings_resources.lookup(0, 121).linux_enabled
-    pointer(&mut s, 121.0, true)
+    assert not settings_resources.lookup(0, 119).linux_enabled
+    pointer(&mut s, 119.0, true)
     assert settings_resources.checkbox_visual_state(false, false, false, true, true) == 1
-    assert release(&mut s, 121.0, false) == 0
+    assert release(&mut s, 119.0, false) == 0
     assert not upstream_default_checked(116, -1)
-    assert s.status == unavailable_status(121, false)
+    assert s.status == unavailable_status(119, false)
     s.page = 3
     assert not settings_resources.lookup(3, 148).linux_enabled
     assert settings_resources.combo_visual_state(false, false, true, true, true) == 1

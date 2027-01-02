@@ -178,11 +178,15 @@ class MainMenuAndHelpSourceTest(unittest.TestCase):
         self.assertNotIn("This startup/update action is not implemented", activate)
         self.assertNotIn("This help action is not implemented", activate)
 
-    def test_update_check_remains_disabled_and_honest(self):
-        self.assertIn('draw_menu_item(s, p, &row4, 304.0, label(s.zh, "Periodically check for updates (recommended)", "自动检查更新（推荐）"), false, fg, disabled, hot)', self.main)
-        self.assertIn('draw_menu_item(s, p, &row2, 402.0, label(s.zh, "Check for updates", "检查更新"), false, fg, disabled, hot)', self.main)
-        self.assertIn("Update check is not implemented; no network request was made.", self.main)
-        self.assertIn("更新检查尚未实现；未发起网络请求。", self.main)
+    def test_update_check_menu_rows_are_enabled_and_user_confirmed(self):
+        self.assertIn('draw_menu_item(s, p, &row4, 304.0, label(s.zh, "Periodically check for updates (recommended)", "自动检查更新（推荐）"), true, fg, disabled, hot)', self.main)
+        self.assertIn("draw_menu_check(p, &row4, s.check_updates, fg)", self.main)
+        self.assertIn('draw_menu_item(s, p, &row2, 402.0, label(s.zh, "Check for updates", "检查更新"), true, fg, disabled, hot)', self.main)
+        self.assertIn("persist_check_updates(s, not s.check_updates)", self.main)
+        self.assertIn("start_update_check(s, true)", self.main)
+        self.assertIn("open_update_release(s)", self.main)
+        self.assertNotIn("Update check is not implemented; no network request was made.", self.main)
+        self.assertNotIn("更新检查尚未实现；未发起网络请求。", self.main)
 
     def test_f1_opens_about_and_modal_owns_input(self):
         key_fn = self.main.split("fn key(s: &mut MainWindow, event: &ui.Key):", 1)[1]
@@ -263,7 +267,7 @@ class MenuHelpDocsTest(unittest.TestCase):
         self.assertIn("| Website / About | Implemented |", doc)
         for item in (
             "Tray icon/menu real-host verification | VERIFIED",
-            "Update check | NOT IMPLEMENTED",
+            "Update check | Implemented",
             "Full-page pixel parity vs 3.5.2 | NOT PASS",
             "Implemented in this change: Real-host tray verification and pixel baseline",
             "docs/UI-PIXEL-BASELINE.md",

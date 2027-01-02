@@ -6,6 +6,46 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
+## Implemented in this change: Update check
+
+- `native/update_check.{c,h}` implement the asynchronous GitHub Releases check
+  for settings resource 121 and menu rows 304/402. The worker thread performs
+  one bounded HTTPS GET through GIO TLS to
+  `https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/releases.atom`
+  (10 s connect/read timeout, 32 KiB header limit, 512 KiB body limit,
+  1 MiB raw limit, chunked-transfer decoding, fixed trusted release-URL prefix)
+  and parses only the first release entry. Version comparison is semantic
+  versioning with pre-release ordering (`0.4.0-beta.3` is newer than
+  `0.4.0-beta.2`; stable `0.4.0` is newer than a pre-release). The check
+  downloads and installs nothing and never constructs a shell command; the
+  test fetch seam is compiled only with `MR_UPDATE_CHECK_TESTING`.
+- `native/preferences_store.{c,h}` add the sparse schema-2 boolean
+  `check_updates` (default 1, matching the upstream checkbox, keeps the
+  canonical 36-byte file; opting out writes `check_updates=0`; invalid
+  arguments are rejected, malformed values are corrupt, reset clears the
+  extension). The application seeds resource 121 from this preference and
+  enables it; click/Space toggles it through action 24. Main menu row 304
+  toggles the same preference and draws its check state; row 402 performs an
+  explicit check even when periodic checks are off.
+- `src/main.zm` schedules the automatic check 5 s after launch and every 24 h
+  while `check_updates` is on, polls the native state from the existing 1 s
+  tick without blocking the GUI, and manual checks report network/TLS, HTTP,
+  parse, size, version and thread failures honestly; background failures stay
+  silent and never claim success. Test mode skips the network entirely.
+  A result never downloads or replaces binaries: when a newer release is found
+  the status bar names the available and current versions and says nothing was
+  downloaded or installed; an explicit second Help > Check for updates action
+  opens the reviewed release page through `mr_uri_open` (or reports that no
+  browser launched). No telemetry is sent.
+- `tests/test_update_check.py` covers sparse preference round-trips and
+  validation, semver ordering, the async state machine, HTTP/chunked/parse
+  errors, URL validation, settings/main wiring and documentation;
+  `settings_ui.zm` carries Zamak unit tests for resource 121 and action 24.
+  A local production-compiled native bridge fetch against the live Releases
+  Atom feed returned `v0.4.0-beta.2` as `UP_TO_DATE` (status 2, error 0).
+  Full-page pixel parity remains **NOT PASS**; `v0.4.0-beta.2` release
+  artifacts are unchanged.
+
 ## Implemented in this change: Real-host tray verification and pixel baseline
 
 - **Real desktop tray host verified** on the active Hyprland 0.57.2 / Wayland
@@ -70,8 +110,8 @@ baseline. It complements, and does not rewrite, the historical
   call `persist_always_on_top` / `persist_confirm_clear`; `301` Load on system
   startup and `302` Start minimized call the existing XDG autostart and sparse
   `start_minimized` handlers and show the actual state. `303` Skip UAC and
-  `304` update check stay disabled; the latter reports that no network request
-  was made.
+  `304` update check was disabled at that change (it is implemented in the
+  update-check section above; `303` Skip UAC remains disabled).
 - `401` Website and the new tray `Website` item open the reviewed public
   repository through `native/uri_open.c` (`mr_uri_open`), which accepts only
   explicit `https://` URLs and calls GIO's default URI handler without a
@@ -253,12 +293,12 @@ baseline. It complements, and does not rewrite, the historical
 | Autostart (Load on system startup) | Implemented | Explicit user-level XDG autostart entry for resource 117; no system/root writes, preferences untouched |
 | Start minimized | Implemented | Resource 118 persists sparse schema-2 `start_minimized`; at launch the main window is hidden only when a StatusNotifier host is available, otherwise it stays visible; tray "Show window" restores it |
 | Global hotkey (Windows default Ctrl+F1) | Implemented | XDG Desktop Portal GlobalShortcuts backend; resources 131/132 enabled only when the portal exposes the interface; portal owns the binding, Ctrl+F1 is the preferred trigger; activation reuses the clean menu row; cancellation/unavailability is reported honestly; real session portal version 1 probe available=true, BindShortcuts confirmation dialog remains manual |
-| Main menu settings/help actions | Implemented | View/Settings rows 201/203/301/302 share the persisted/native actions with the settings dialog; 401 Website and 403 About/F1 work; 303/304/402 stay disabled and explain why |
+| Main menu settings/help actions | Implemented | View/Settings rows 201/203/301/302 share the persisted/native actions with the settings dialog; 401 Website and 403 About/F1 work; 303 Skip UAC stays disabled; 304 toggles periodic update checks and 402 runs an explicit check / opens the release page |
 | Website / About | Implemented | The reviewed project URL opens through the native GIO bridge; the About modal shows the independent-port disclaimer, version and GPL license; no donation link is claimed |
 | Minimize to tray / tray close behavior | Implemented | With a live StatusNotifier host, minimizing or closing the main window hides it to the tray; without a host minimize stays in the taskbar and close exits; tray "Show window" restores it; tray Quit and File > Exit still exit |
 | Tray icon/menu real-host verification | VERIFIED | Verified on real Hyprland/quickshell StatusNotifier host: SNI registration, 32×32 sparkline icon path/PNG, 60-sample curve + bar repaint, EN/zh-CN labels, all six menu actions, production Settings/About, start-minimized, close-to-tray restore and Quit exit 0 |
-| Update check | NOT IMPLEMENTED | No update-check backend or UI |
+| Update check | Implemented | Asynchronous GIO TLS GitHub Releases Atom check (bounded, 10 s timeout); sparse schema-2 `check_updates` default on; resource 121 and menu 304/402 wired; automatic check after 5 s then every 24 h; manual check available when periodic checks are off; update available requires an explicit second action to open the release page; nothing is auto-downloaded, installed, or replaced; manual errors are honest and background failures never claim success; test mode makes no network request |
 | Full-page pixel parity vs 3.5.2 | NOT PASS | Fresh Windows 3.5.2 reference baseline captured (run 53265350237); 20 settings client-area pairs measured and main geometry mismatch recorded; light deltas 15.38%–25.06%, dark zh-CN 48.61%–73.67% includes Windows mixed-language behavior; see docs/UI-PIXEL-BASELINE.md |
 
-No release artifact was rebuilt or republished for this change;
+No release artifact was rebuilt or republished for these changes;
 `v0.4.0-beta.2` binaries and tarball remain unchanged.

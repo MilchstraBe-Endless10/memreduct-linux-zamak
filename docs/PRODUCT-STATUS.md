@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — 更新检查（Issue #3）
+
+- 新增 `native/update_check.{c,h}`：后台线程通过 GIO TLS 对固定公开端点 `https://github.com/MilchstraBe-Endless10/memreduct-linux-zamak/releases.atom` 执行有界 HTTPS GET（10 s 超时、32 KiB 响应头、512 KiB 正文、1 MiB 原始响应上限、chunked 解码、仅解析首条 release entry、固定可信发布页 URL 前缀），按语义版本（含预发布排序）与当前发布版本比较；不下载、不安装、不构造 shell、不发送遥测，测试注入仅在 `MR_UPDATE_CHECK_TESTING` 编译。
+- 偏好 schema 2 新增稀疏布尔 `check_updates`（默认 1，与上游勾选一致，规范 36 字节文件不变；关闭写入 `check_updates=0`；非法参数拒绝、非法序列化值判损坏、重置清除）。资源 121 启用并读写该偏好，点击/Space 通过 action 24 持久化；主菜单 304 显示并切换同一勾选，402 即使关闭周期检查也可手动检查。
+- `src/main.zm` 在开启时启动 5 s 后及每 24 h 自动检查，由现有 1 s tick 轮询后台状态，不阻塞 GUI；手动检查如实报告网络/TLS、HTTP、解析、大小、版本与线程错误，后台失败保持静默且不声称成功；测试模式不发起任何网络请求。发现新版本时状态栏写明可用版本与当前版本并明确“未自动下载或安装”；只有用户再次显式选择 Help > Check for updates 才通过 `mr_uri_open` 打开发布页，不自动替换系统或用户二进制。
+- 新增 `tests/test_update_check.py`（稀疏偏好往返/校验、语义版本、异步状态机、HTTP/chunked/解析错误、URL 校验、设置/主程序接线与文档）及 `settings_ui.zm` Zamak 单测；本地生产编译原生桥对实时 Releases Atom 源实测返回 `v0.4.0-beta.2` 为 `UP_TO_DATE`（status 2, error 0）。全页像素对照仍 **NOT PASS**；`v0.4.0-beta.2` 产物保持不变。
+
 ## 2027-01-02 UI parity — 真实托盘宿主验证与像素基线（Issue #3）
 
 - 真实 Hyprland 0.57.2 / Wayland 会话 + quickshell StatusNotifierWatcher/Host 验证：生产二进制注册 SNI 项、sparkline 图标名/路径与 32×32 PNG，宿主 `IsStatusNotifierHostRegistered=true`；实时 DBusMenu 读取中英文菜单（Settings/Website/About/Show window/Clean now/Quit）；通过真实 DBusMenu Event 触发六个动作，生产程序打开真实 Settings 窗口（558×382）、About 模态导致像素变化（`ABOUT_PIXEL_AE 4338.21`）、Quit 退出 0。
