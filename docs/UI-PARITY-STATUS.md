@@ -6,6 +6,44 @@ This file tracks the Linux UI parity work against the Windows Mem Reduct 3.5.2
 baseline. It complements, and does not rewrite, the historical
 `docs/R10-MEMREDUCT-352-PARITY.md` report.
 
+## Implemented in this change: GTK3 X11 CSD canvas geometry fix
+
+- **Root cause**: on X11, GTK3 CSD includes 5 px transparent shadow margins per
+  side (10 px total on both axes) plus the 46 px `GtkHeaderBar`. The geometry
+  hints pinned only canvas + header, so the X11 drawing canvas shrank to
+  `327×359` (main) and `548×325` (settings) while the documented contract is
+  `337×369` and `558×335`; the P2C comparator also cropped shadow-inclusive
+  captures, inflating the baseline deltas.
+- **Fix**: `native/gui_window.c` adds `measure_x11_csd_insets()`, which derives
+  the CSD margin from GTK preferred sizes and adds it to the main/settings
+  geometry hints and resize only on `GdkX11Display`; Wayland keeps the prior
+  hint values. Measured X11 toplevels are now `347×425` main and `568×391`
+  settings, and CI test-build draw markers confirm `CI_DRAW width=337.0 height=369.0`,
+  `CI_CONTENT_SIZE_APPLIED tag=main content=337x369 bar_h=46 reached=337x369
+  delta=+0x+0`, `CI_CSD_INSET tag=main x=10 y=10 hint=347x425`,
+  `CI_CSD_INSET tag=settings x=10 y=10 hint=568x391` and
+  `provisional_canvas=558.0x335.0`. `scripts/ci/p2c-settings-xvfb.sh` strips the
+  5 px shadow margins, so saved screenshots are `337×415` / `558×381` with the
+  canvas in the bottom `369` / `335` rows; pointer offsets include the 5 px
+  shadow plus the header bar.
+- **CI scripts/tests/docs**: geometry and pointer expectations were updated in
+  `p2c-settings-xvfb.sh`, `p3a-preferences-xvfb.sh`, `p2b-production-xvfb.sh`,
+  `p2b-negative-selftest.sh`, `r10-final-xvfb.sh`, `p3b-clean-simulation-xvfb.sh`,
+  `p3b-production-gate-xvfb.sh`, `p3c-crossproc-simulation-xvfb.sh`,
+  `q12-balanced-menu-xvfb.sh`, `p0a-production-clean-mock-xvfb.sh`,
+  `p0b-self-preview-xvfb.sh` and `r7-smart-clean-xvfb.sh`. The full local P2C
+  lane passed against the fixed CI binary (SHA-256
+  `e381636ad6817c34c87a0d206d6109713de359f81b985882bfd1eab82bfcce0b`), as did
+  P2E, P2B negative self-test and the P2B production lane.
+- **Re-baselined pixel comparison**: `docs/UI-PIXEL-BASELINE.md` now records the
+  corrected settings deltas: light English 7.17%–12.10%, light zh-CN
+  6.20%–12.44%, dark English 7.68%–12.11%, dark zh-CN 48.01%–72.02% (the
+  Windows dark zh-CN mixed-language mismatch remains). The pre-fix artifacts
+  and numbers (e.g. `17.9779%` General en light and `73.6714%` Memory zh-CN
+  dark) are archived under `linux-baseline-pre-csd-fix` /
+  `comparison-pre-csd-fix` and are not comparable. Full-page pixel parity
+  remains **NOT PASS**; `v0.4.0-beta.2` release artifacts are unchanged.
+
 ## Implemented in this change: User-confirmed update install
 
 - `native/update_install.{c,h}` add the explicitly user-confirmed download,
@@ -128,14 +166,15 @@ baseline. It complements, and does not rewrite, the historical
   `53265350237`, artifact `windows-native-3.5.2-reference`), producing fresh
   official-release reference captures for main, menus and all five settings
   pages in English/zh-CN and light/dark. `scripts/ci/compare_ui_pixel_baseline.py`
-  compared them with the current Linux production P2C artifact (source hashes
-  match the current UI source): light English 16.44%–25.06% changed pixels,
-  light zh-CN 15.38%–24.54%, dark English 15.42%–21.80%, and dark zh-CN
-  48.61%–73.67% (the Windows dark zh-CN captures show Chinese navigation but
-  English content labels, so this bucket includes a semantic mismatch). Main
-  window outer geometry is 352×407 on Windows vs 337×415 on Linux, so no
-  same-size main-window metric is claimed. Full-page parity remains
-  **NOT PASS**; see `docs/UI-PIXEL-BASELINE.md` for the table and provenance.
+  compared them with the current Linux production P2C artifact. After the X11
+  CSD geometry correction the settings deltas are light English 7.17%–12.10%,
+  light zh-CN 6.20%–12.44%, dark English 7.68%–12.11%, and dark zh-CN
+  48.01%–72.02% (the Windows dark zh-CN captures show Chinese navigation but
+  English content labels, so this bucket includes a semantic mismatch). The
+  Linux main X11 toplevel is `347×425` (`337×415` after stripping the 5 px CSD
+  shadow margins) while the Windows main capture is `352×407`, so no same-size
+  main-window metric is claimed. Full-page parity remains **NOT PASS**; see
+  `docs/UI-PIXEL-BASELINE.md` for the table and provenance.
 - **Tests/docs**: `scripts/ci/real-host-tray-verify.py` (modes
   `ci-actions`, `prod`, `start-minimized`, `zh`, `close-to-tray`,
   `sparkline-soak`), `scripts/ci/compare_ui_pixel_baseline.py` and
@@ -342,7 +381,7 @@ baseline. It complements, and does not rewrite, the historical
 | Tray icon/menu real-host verification | VERIFIED | Verified on real Hyprland/quickshell StatusNotifier host: SNI registration, 32×32 sparkline icon path/PNG, 60-sample curve + bar repaint, EN/zh-CN labels, all six menu actions, production Settings/About, start-minimized, close-to-tray restore and Quit exit 0 |
 | Update check | Implemented | Asynchronous GIO TLS GitHub Releases Atom check (bounded, 10 s timeout); sparse schema-2 `check_updates` default on; resource 121 and menu 304/402 wired; automatic check after 5 s then every 24 h; manual check available when periodic checks are off; an available update opens the explicit confirmation modal; checks themselves download, install, or replace nothing; manual errors are honest and background failures never claim success; test mode makes no network request |
 | Update install (user-confirmed) | Implemented | Menu 402 confirmation modal (default Cancel; Install / Release page / Cancel); Install downloads the fixed GitHub Release tarball + `.sha256` over bounded HTTPS, verifies SHA-256 and embedded manifest/SHA256SUMS, and atomically installs only the GUI binary to `$HOME/.local/bin/memreduct-zamak` with backup/rollback; no root/sudo/pkexec/shell/system writes/auto-run; test mode skips network/install; live production fetch verified `v0.4.0-beta.2` into an isolated HOME |
-| Full-page pixel parity vs 3.5.2 | NOT PASS | Fresh Windows 3.5.2 reference baseline captured (run 53265350237); 20 settings client-area pairs measured and main geometry mismatch recorded; light deltas 15.38%–25.06%, dark zh-CN 48.61%–73.67% includes Windows mixed-language behavior; see docs/UI-PIXEL-BASELINE.md |
+| Full-page pixel parity vs 3.5.2 | NOT PASS | Fresh Windows 3.5.2 reference baseline captured (run 53265350237); after the X11 CSD canvas geometry fix (`347×425` main / `568×391` settings toplevels, `337×369` / `558×335` canvases) the 20 settings client-area pairs measure light 6.20%–12.44%, dark English 7.68%–12.11%, dark zh-CN 48.01%–72.02% (includes Windows mixed-language behavior); main window geometry still differs (`352×407` Windows vs `337×415` stripped Linux capture); see docs/UI-PIXEL-BASELINE.md |
 
 No release artifact was rebuilt or republished for these changes;
 `v0.4.0-beta.2` binaries and tarball remain unchanged.

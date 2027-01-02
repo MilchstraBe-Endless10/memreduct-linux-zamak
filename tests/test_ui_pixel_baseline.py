@@ -23,6 +23,18 @@ class UiPixelBaselineTest(unittest.TestCase):
         self.assertIn("DIMENSION_MISMATCH; NOT PIXEL PASS", source)
         self.assertIn("client_origin_in_window", source)
 
+    def test_x11_csd_geometry_contract_is_pinned(self):
+        native = (ROOT / "native" / "gui_window.c").read_text()
+        self.assertIn("measure_x11_csd_insets", native)
+        self.assertIn("GdkX11Display", native)
+        p2c = (ROOT / "scripts" / "ci" / "p2c-settings-xvfb.sh").read_text()
+        self.assertIn("expected 347", p2c)
+        self.assertIn("expected 568", p2c)
+        self.assertIn("full_w - 10", p2c)
+        p2b = (ROOT / "scripts" / "ci" / "p2b-production-xvfb.sh").read_text()
+        self.assertIn("readonly expected_width=347", p2b)
+        self.assertIn("readonly min_height=425", p2b)
+
     def test_real_host_script_compiles_and_exposes_verification_modes(self):
         py_compile.compile(str(REAL_HOST_SCRIPT), doraise=True)
         source = REAL_HOST_SCRIPT.read_text()
@@ -57,6 +69,11 @@ class UiPixelBaselineTest(unittest.TestCase):
             "WINDOWS_DARK_ZH_MIXED_LANGUAGE",
             "17.9779%",
             "73.6714%",
+            "7.1749%",
+            "72.0173%",
+            "347×425",
+            "568×391",
+            "e381636ad6817c34c87a0d206d6109713de359f81b985882bfd1eab82bfcce0b",
             "v0.4.0-beta.2",
         ):
             self.assertIn(expected, doc)

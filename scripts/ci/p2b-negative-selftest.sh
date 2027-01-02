@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
     GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(win), "Mem Reduct");
-    gtk_window_set_default_size(GTK_WINDOW(win), 337, 415);
+    gtk_window_set_default_size(GTK_WINDOW(win), 347, 425);
     gtk_widget_show_all(win);
     gtk_main();
     return 0;
@@ -144,8 +144,8 @@ static gboolean on_draw(GtkWidget *w, cairo_t *cr, gpointer unused) {
 int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
     const char *title = getenv("PROBE_TITLE") ? getenv("PROBE_TITLE") : "Mem Reduct";
-    int w = getenv("PROBE_WIDTH") ? atoi(getenv("PROBE_WIDTH")) : 337;
-    int h = getenv("PROBE_HEIGHT") ? atoi(getenv("PROBE_HEIGHT")) : 415;
+    int w = getenv("PROBE_WIDTH") ? atoi(getenv("PROBE_WIDTH")) : 347;
+    int h = getenv("PROBE_HEIGHT") ? atoi(getenv("PROBE_HEIGHT")) : 425;
     GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(win), title);
     gtk_window_set_default_size(GTK_WINDOW(win), w, h);

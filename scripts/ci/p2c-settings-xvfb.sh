@@ -8,7 +8,7 @@ app="${1:-$artifact_dir/memreduct-zamak-ci-test}"
 font_candidate="${P2C_FONT_CANDIDATE:-default}"
 fontconfig_mode=system-default
 mkdir -p "$artifact_dir"
-for cmd in Xvfb openbox wmctrl xdotool xwininfo xprop import identify compare sha256sum xrdb; do
+for cmd in Xvfb openbox wmctrl xdotool xwininfo xprop import convert identify compare sha256sum xrdb; do
   command -v "$cmd" >/dev/null || { printf 'Missing X11 test command: %s\n' "$cmd" >&2; exit 2; }
 done
 [[ -x "$app" ]] || { printf 'Production executable missing.\n' >&2; exit 2; }
@@ -201,12 +201,13 @@ geometry() {
     return 1
   }
 }
-# The 337x369 v.3.5.2 contract is the CANVAS. Since Issue #11 the CSD header
-# bar sits above it inside the same X11 client, so the toplevel measures
-# 369 + header-bar height, which varies with the environment font (415 with
-# Adwaita Sans 11 locally). The p2b production lane validates the same
-# contract as the 337x[369..460] range; this lane does too and exports the
-# observed height so screenshot dimension checks can expect the real size.
+# The 337x369 v.3.5.2 contract is the CANVAS. GTK3 X11 CSD adds 5 px shadow
+# margins on each side (10 px total on both axes) plus the 46 px header bar;
+# the native geometry hints include that margin so the canvas itself measures
+# 337x369 (and 558x335 for settings). xwininfo therefore reports 347x425 for
+# main and 568x391 for settings with Adwaita Sans 11. Captures strip the 5 px
+# shadow margins so saved screenshots are 337x415 / 558x381 with the canvas at
+# the documented bottom region. Heights vary with the environment font.
 main_h=0
 geometry_main() {
   local wid="$1" output="$2" got_w got_h
@@ -214,19 +215,18 @@ geometry_main() {
   got_w="$(awk '$1 == "Width:" {print $2; exit}' "$output")"
   got_h="$(awk '$1 == "Height:" {print $2; exit}' "$output")"
   printf 'top-level=%sx%s\n' "$got_w" "$got_h" | tee -a "$output"
-  [[ "$got_w" == 337 ]] || {
-    printf 'Unexpected main-window width; expected 337, observed %s.\n' "$got_w" >&2
+  [[ "$got_w" == 347 ]] || {
+    printf 'Unexpected main-window width; expected 347 (337 canvas + 10 CSD shadow), observed %s.\n' "$got_w" >&2
     return 1
   }
-  (( got_h >= 369 && got_h <= 460 )) || {
-    printf 'Unexpected main-window height; expected 369..460 (canvas 369 + header bar), observed %s.\n' "$got_h" >&2
+  (( got_h >= 379 && got_h <= 470 )) || {
+    printf 'Unexpected main-window height; expected 379..470 (canvas 369 + header bar + 10 CSD shadow), observed %s.\n' "$got_h" >&2
     return 1
   }
-  main_h="$got_h"
+  main_h=$(( got_h - 10 ))
 }
 # Same contract for the settings toplevel: the 558x335 client target is the
-# CANVAS, and the toplevel carries its own CSD header bar (with subtitle)
-# above it, so the observed height is canvas + bar, not exactly 335.
+# CANVAS; xwininfo includes 10 px CSD shadow on both axes and the header bar.
 settings_h=0
 geometry_settings() {
   local wid="$1" output="$2" got_w got_h
@@ -234,20 +234,23 @@ geometry_settings() {
   got_w="$(awk '$1 == "Width:" {print $2; exit}' "$output")"
   got_h="$(awk '$1 == "Height:" {print $2; exit}' "$output")"
   printf 'top-level=%sx%s\n' "$got_w" "$got_h" | tee -a "$output"
-  [[ "$got_w" == 558 ]] || {
-    printf 'Unexpected settings-window width; expected 558, observed %s.\n' "$got_w" >&2
+  [[ "$got_w" == 568 ]] || {
+    printf 'Unexpected settings-window width; expected 568 (558 canvas + 10 CSD shadow), observed %s.\n' "$got_w" >&2
     return 1
   }
-  (( got_h >= 335 && got_h <= 460 )) || {
-    printf 'Unexpected settings-window height; expected 335..460 (canvas 335 + header bar), observed %s.\n' "$got_h" >&2
+  (( got_h >= 345 && got_h <= 470 )) || {
+    printf 'Unexpected settings-window height; expected 345..470 (canvas 335 + header bar + 10 CSD shadow), observed %s.\n' "$got_h" >&2
     return 1
   }
-  settings_h="$got_h"
+  settings_h=$(( got_h - 10 ))
 }
 capture() {
-  local wid="$1" name="$2" expected="$3" theme="${4:-light}" locale="${5:-unknown}"
+  local wid="$1" name="$2" expected="$3" theme="${4:-light}" locale="${5:-unknown}" full_w full_h
   sleep 0.12
   import -window "$wid" "$artifact_dir/$name"
+  full_w="$(identify -format '%w' "$artifact_dir/$name")"
+  full_h="$(identify -format '%h' "$artifact_dir/$name")"
+  convert "$artifact_dir/$name" -crop "$(( full_w - 10 ))x$(( full_h - 10 ))+5+5" +repage "$artifact_dir/$name"
   [[ "$(identify -format '%wx%h' "$artifact_dir/$name")" == "$expected" ]] || {
     printf 'Unexpected screenshot dimensions for %s; expected %s.\n' "$name" "$expected" >&2
     return 1
@@ -282,25 +285,24 @@ wait_popup_fits() {
 }
 click() { xdotool mousemove --sync --window "$1" "$2" "$3" click 1; sleep 0.12; }
 wheel() { xdotool mousemove --sync --window "$1" "$2" "$3" click "$4"; sleep 0.12; }
-# Canvas-space -> toplevel-space Y. Since Issue #11 both toplevels pin the
-# client height at canvas + CSD header-bar height, and the bar height varies
-# with the environment font (measured 46px with Adwaita Sans 11 locally).
-# The lane's calibrated coordinates are canvas-relative, so every pointer
-# event on a production window is offset by the live header-bar height of
-# that window (main canvas 337x369, settings canvas 558x335).
+# Canvas-space -> X11 toplevel-space. GTK3 X11 CSD puts 5 px shadow margin on
+# each side and the 46 px header bar above the canvas; the live toplevel height
+# is canvas + bar + 10 px CSD shadow. Every pointer event on a production window
+# must add both the 5 px left shadow margin and the measured canvas Y origin
+# (main canvas 337x369, settings canvas 558x335).
 win_dy() {
   local wid="$1" name h
   name="$(xdotool getwindowname "$wid" 2>/dev/null || true)"
   h="$(xwininfo -id "$wid" 2>/dev/null | awk '$1 == "Height:" {print $2; exit}' || true)"
   case "$name" in
-    'Mem Reduct') printf '%s' "$(( ${h:-0} - 369 ))" ;;
-    'Settings - Mem Reduct') printf '%s' "$(( ${h:-0} - 335 ))" ;;
+    'Mem Reduct') printf '%s' "$(( ${h:-0} - 369 - 5 ))" ;;
+    'Settings - Mem Reduct') printf '%s' "$(( ${h:-0} - 335 - 5 ))" ;;
     *) printf '0' ;;
   esac
 }
-click() { local dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$2" "$(( $3 + dy ))" click 1; sleep 0.12; }
-wheel() { local dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$2" "$(( $3 + dy ))" click "$4"; sleep 0.12; }
-hover() { local dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$2" "$(( $3 + dy ))"; }
+click() { local dx=5 dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$(( $2 + dx ))" "$(( $3 + dy ))" click 1; sleep 0.12; }
+wheel() { local dx=5 dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$(( $2 + dx ))" "$(( $3 + dy ))" click "$4"; sleep 0.12; }
+hover() { local dx=5 dy; dy="$(win_dy "$1")"; xdotool mousemove --sync --window "$1" "$(( $2 + dx ))" "$(( $3 + dy ))"; }
 
 wait_marker 'CI_PRODUCTION_START'
 wait_marker 'CI_TEST_TIMEOUT_MS=600000'
@@ -381,7 +383,7 @@ wait_new_marker 'CI_LOCALE locale=en' "$before"
 # string. The panel closes with Escape (smart_view keyboard contract).
 flow_marker='CI_SMART_FLOW phase=analyzing source=mock'
 flow_before="$(grep -Fc -- "$flow_marker" "$artifact_dir/p2c-client.log" || true)"
-click "$window_id" 320 345
+click "$window_id" 320 357
 wait_new_marker "$flow_marker" "$flow_before"
 capture "$window_id" 'production-clean-flow-en.png' "337x${main_h}"
 wait_marker_re 'CI_SMART_PLAN worth=false'
@@ -393,7 +395,7 @@ wait_marker_re 'CI_SMART_RESULT outcome=declined'
 adv_before="$(grep -Fc -- 'CI_SMART_ADV open=true' "$artifact_dir/p2c-client.log" || true)"
 xdotool key --clearmodifiers Return
 wait_marker 'CI_SMART_FOLD state=expanded'
-click "$window_id" 80 310
+click "$window_id" 80 320
 wait_new_marker 'CI_SMART_ADV open=true enabled=0' "$adv_before"
 capture "$window_id" 'production-clean-flow-advanced-en.png' "337x${main_h}"
 xdotool key --clearmodifiers Escape
@@ -418,9 +420,9 @@ wait_marker 'existing_handler='
 wait_marker 'blocked=1 connected=1'
 wait_marker 'CI_SETTINGS_CONTENT_BORDER old='
 wait_marker 'CI_SETTINGS_SCROLL_HANDLER widget=GtkWindow mask=2097152 connected=1 coordinates=root-to-client'
-wait_marker 'CI_SETTINGS_PAGE idd=101 page=General locale=en controls=116,117,118,120,119,121,122,123 child_dlu=260x168 provisional_canvas=548.0x325.0'
+wait_marker 'CI_SETTINGS_PAGE idd=101 page=General locale=en controls=116,117,118,120,119,121,122,123 child_dlu=260x168 provisional_canvas=558.0x335.0'
 geometry_settings "$window_id" "$artifact_dir/geometry-settings-en.txt"
-settings_bar=$(( settings_h - 335 ))
+settings_bar=$(( settings_h - 335 + 5 ))
 capture "$window_id" 'production-settings-general-en.png' "558x${settings_h}"
 main_id="$(window_by_title 'Mem Reduct')"
 main_window_xid="$main_id"
@@ -453,26 +455,26 @@ for index in 0 1 2 3 4; do
 
     # GTK's native scroll-event bridge must route wheel input through the same
     # bounded list state as the visible scrollbar. Button 4 is up; button 5 is down.
-    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=-1 changed=false" "$artifact_dir/p2c-client.log" || true)"
+    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=215.0 y=$((40 + settings_bar)).0 delta=-1 changed=false" "$artifact_dir/p2c-client.log" || true)"
     wheel "$window_id" 210 40 4
-    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=-1 changed=false" "$before"
+    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=215.0 y=$((40 + settings_bar)).0 delta=-1 changed=false" "$before"
     for offset in 1 2; do
-      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
+      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=215.0 y=$((40 + settings_bar)).0 delta=1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       wheel "$window_id" 210 40 5
-      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=1 offset=$offset" "$before"
+      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=215.0 y=$((40 + settings_bar)).0 delta=1 offset=$offset" "$before"
       capture "$window_id" "production-settings-memory-en-wheel-down-$offset.png" "558x${settings_h}"
     done
-    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=1 changed=false" "$artifact_dir/p2c-client.log" || true)"
+    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=215.0 y=$((40 + settings_bar)).0 delta=1 changed=false" "$artifact_dir/p2c-client.log" || true)"
     wheel "$window_id" 210 40 5
-    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=210.0 y=$((40 + settings_bar)).0 delta=1 changed=false" "$before"
+    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=215.0 y=$((40 + settings_bar)).0 delta=1 changed=false" "$before"
     for offset in 1 0; do
-      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=-1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
+      before="$(grep -Fc "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=215.0 y=$((40 + settings_bar)).0 delta=-1 offset=$offset" "$artifact_dir/p2c-client.log" || true)"
       wheel "$window_id" 210 40 4
-      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=210.0 y=$((40 + settings_bar)).0 delta=-1 offset=$offset" "$before"
+      wait_new_marker "CI_SETTINGS_REGION_SCROLL_INPUT resource=124 source=wheel x=215.0 y=$((40 + settings_bar)).0 delta=-1 offset=$offset" "$before"
     done
-    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=540.0 y=$((60 + settings_bar)).0 delta=1 changed=false" "$artifact_dir/p2c-client.log" || true)"
+    before="$(grep -Fc "CI_SETTINGS_SCROLL_DISPATCH x=545.0 y=$((60 + settings_bar)).0 delta=1 changed=false" "$artifact_dir/p2c-client.log" || true)"
     wheel "$window_id" 540 60 5
-    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=540.0 y=$((60 + settings_bar)).0 delta=1 changed=false" "$before"
+    wait_new_marker "CI_SETTINGS_SCROLL_DISPATCH x=545.0 y=$((60 + settings_bar)).0 delta=1 changed=false" "$before"
   fi
 done
 
@@ -964,9 +966,9 @@ crop_appearance_checkbox() {
   local screenshot="$1" crop="$2" dy
   # Resource 136 maps to x=168, y=82, w=366, h=15 in canvas space (the
   # 558x335 settings canvas at the pinned 96-DPI Windows/Linux comparison
-  # scale). The screenshot is the toplevel, so the row sits dy lower, where
-  # dy is the live header-bar height above the canvas.
-  dy="$(win_dy "$appearance_window")"
+  # scale). Captures strip the 5 px CSD shadow margins, so the saved image
+  # starts at the header bar and the row sits header-bar-height lower.
+  dy=$(( $(win_dy "$appearance_window") - 5 ))
   convert "$artifact_dir/$screenshot" -crop "366x15+168+$((82 + dy))" +repage "$artifact_dir/$crop"
 }
 wait_appearance_marker 'CI_SETTINGS_PAGE idd=103 page=Appearance locale=en'

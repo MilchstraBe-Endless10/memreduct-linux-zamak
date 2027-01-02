@@ -41,7 +41,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'printf "HARNESS_SIGNAL source=external signal=SIGTERM exit=143\\n" >>"$harness_log"; exit 143' TERM
 
-for cmd in Xvfb xdotool import sha256sum cmp grep tail; do
+for cmd in Xvfb xdotool xwininfo import sha256sum cmp grep tail; do
   command -v "$cmd" >/dev/null || { printf 'Missing command: %s\n' "$cmd" >&2; exit 2; }
 done
 
@@ -83,6 +83,13 @@ for _ in {1..100}; do
 done
 [[ -n "$window_id" ]] || { cat "$app_log" >&2; exit 1; }
 xdotool windowfocus --sync "$window_id" || true
+main_height="$(xwininfo -id "$window_id" | awk '$1 == "Height:" {print $2; exit}')"
+canvas_x=5
+canvas_y=$(( main_height - 369 - 5 ))
+click_canvas() {
+  xdotool mousemove --window "$window_id" "$(( $1 + canvas_x ))" "$(( $2 + canvas_y ))"
+  xdotool click 1
+}
 
 require() {
   local marker="$1"
@@ -97,12 +104,11 @@ capture() {
   sha256sum "$artifact_dir/$1.png" | tee -a "$artifact_dir/screenshots.sha256"
 }
 open_picker() {
-  # On the headless runner the GTK client header bar adds 46 px above the canvas.
-  xdotool mousemove --window "$window_id" 320 391
-  xdotool click 1
+  # Canvas (320,357) is the Clean button arrow; clean menu row 8 (selected
+  # process) is centered at canvas (207,286) for the 337x369 contract.
+  click_canvas 320 357
   sleep 0.1
-  xdotool mousemove --window "$window_id" 125 363
-  xdotool click 1
+  click_canvas 207 286
   for _ in {1..50}; do
     grep -q 'CI_XPROC_PICKER open=true candidates=2' "$app_log" && break
     sleep 0.1
@@ -113,8 +119,7 @@ open_picker() {
   require 'CI_CLEAN_ACTION index=8 action=selected-process'
 }
 open_menu_from_button_body() {
-  xdotool mousemove --window "$window_id" 125 391
-  xdotool click 1
+  click_canvas 120 357
   require 'CI_CLEAN_MENU open=true source=button-body default_action=none'
   ! grep -q 'CI_CLEAN_CONFIRM open=true' "$app_log"
   xdotool key --clearmodifiers Down Return
@@ -125,12 +130,10 @@ open_menu_from_button_body() {
   ! grep -q 'CI_CLEAN_SIM stage=confirmed' "$app_log"
 }
 open_picker_from_button_body() {
-  xdotool mousemove --window "$window_id" 125 391
-  xdotool click 1
+  click_canvas 120 357
   require 'CI_CLEAN_MENU open=true source=button-body default_action=none'
   ! grep -q 'CI_CLEAN_CONFIRM open=true' "$app_log"
-  xdotool mousemove --window "$window_id" 125 363
-  xdotool click 1
+  click_canvas 207 286
   require 'CI_CLEAN_ACTION index=8 action=selected-process'
   require 'CI_XPROC_PICKER open=true candidates=2 selected=-1 preflight=0 scan=0 mock=true no_privilege_request=true'
   ! grep -q 'CI_CLEAN_CONFIRM open=true' "$app_log"
@@ -140,7 +143,7 @@ open_picker_from_button_body() {
 }
 select_candidate() {
   local index="$1" y="$2"
-  xdotool mousemove --window "$window_id" 125 "$y"
+  xdotool mousemove --window "$window_id" "$(( 120 + canvas_x ))" "$(( y + canvas_y ))"
   xdotool click 1
   require "CI_XPROC_SELECT index=$index"
   if [[ "$index" == 0 ]]; then
@@ -168,9 +171,8 @@ open_picker_from_button_body
 # Mouse selection followed by confirmation cancellation must not start a request.
 open_picker
 capture picker
-select_candidate 0 173
-xdotool mousemove --window "$window_id" 165 340
-xdotool click 1
+select_candidate 0 126
+click_canvas 164 293
 require 'CI_XPROC_CONFIRM open=true'
 require 'CI_XPROC_CONFIRM_LIMIT cap_reason=cap: private resident private_resident_bytes=201326592'
 require 'explicit_user_choice=true'
@@ -178,8 +180,7 @@ require 'budget_limit_bytes=268435456 max_bytes=201326592'
 capture confirm-cancel
 # Raise this fixture request to 1 GiB with the mouse, then cancel it. No real
 # candidate, helper, Polkit action, or kernel syscall is reachable in this mode.
-xdotool mousemove --window "$window_id" 260 220
-xdotool click 1
+click_canvas 265 180
 require 'CI_XPROC_BUDGET choice=2 limit_bytes=1073741824 effective_bytes=201326592'
 capture confirm-budget-1g
 start_count_before_cancel="$(grep -c 'CI_XPROC_START started=true' "$app_log" || true)"
@@ -192,9 +193,8 @@ require 'CI_XPROC_RESULT closed=true'
 # A running request can be cancelled from its progress page. The mock result
 # stays explicitly uncertain because a production helper might have started.
 open_picker
-select_candidate 0 173
-xdotool mousemove --window "$window_id" 165 340
-xdotool click 1
+select_candidate 0 126
+click_canvas 164 293
 require 'CI_XPROC_CONFIRM open=true'
 xdotool key --clearmodifiers Return
 require 'CI_XPROC_START started=true backend=mock'
@@ -212,14 +212,12 @@ require 'CI_XPROC_RESULT closed=true'
 
 # The in-app Cancel button is the mouse equivalent of Escape.
 open_picker
-select_candidate 0 173
-xdotool mousemove --window "$window_id" 165 340
-xdotool click 1
+select_candidate 0 126
+click_canvas 164 293
 require 'CI_XPROC_CONFIRM open=true'
 xdotool key --clearmodifiers Return
 require 'CI_XPROC_START started=true backend=mock'
-xdotool mousemove --window "$window_id" 267 340
-xdotool click 1
+click_canvas 271 293
 require 'CI_XPROC_CANCEL requested=true signal_sent=true helper_may_have_started=true'
 for _ in {1..100}; do
   grep -q 'CI_XPROC_RESULT state=cancelled-outcome-uncertain' "$app_log" && break
@@ -234,13 +232,12 @@ require 'CI_XPROC_RESULT closed=true'
 # The title-bar close request must use the same cancellation path and keep the
 # window alive until the child has stopped and the outcome is classified.
 open_picker
-select_candidate 0 173
-xdotool mousemove --window "$window_id" 165 340
-xdotool click 1
+select_candidate 0 126
+click_canvas 164 293
 require 'CI_XPROC_CONFIRM open=true'
 xdotool key --clearmodifiers Return
 require 'CI_XPROC_START started=true backend=mock'
-xdotool mousemove --window "$window_id" 309 28
+xdotool mousemove --window "$window_id" 319 28
 xdotool click 1
 for _ in {1..30}; do
   grep -q 'CI_WINDOW_CLOSE requested_cancel=true' "$app_log" && break
@@ -316,7 +313,7 @@ require 'CI_XPROC_RESULT closed=true'
 open_picker
 xdotool key --clearmodifiers Escape
 require 'CI_XPROC_PICKER open=false cancelled=true request_started=false'
-xdotool mousemove --window "$window_id" 309 28
+xdotool mousemove --window "$window_id" 319 28
 xdotool click 1
 for _ in {1..100}; do
   kill -0 "$app_pid" 2>/dev/null || break

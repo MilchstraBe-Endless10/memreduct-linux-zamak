@@ -5,11 +5,15 @@
 #
 # 本脚本的三条纪律，改动前先读：
 #
-# 1) 几何必须分清「toplevel」与「client」。两个窗都有 46 px 的 GTK 标题栏：
-#    主窗 toplevel 337x415（client 337x369，产品契约见 src/ui_geometry.zm），
-#    设置窗 toplevel 558x381（client canvas 558x335，顶部偏移 46）。
-#    xdotool --window 的原点是 toplevel 左上角，所以设置窗内所有指针坐标都要
-#    +settings_bar_offset（本脚本实测 46），截图 ROI 的 y 也要 +46。
+# 1) 几何必须分清「X11 toplevel」「截图（已裁掉阴影）」与「client」。
+#    GTK3 X11 CSD 在每边有 5 px 透明阴影（两轴合计 10 px），再加 46 px 标题栏：
+#    主窗 X11 toplevel 347x425（canvas 337x369 + 46 header + 10 shadow），
+#    设置窗 X11 toplevel 568x391（canvas 558x335 + 46 header + 10 shadow）。
+#    xdotool --window 的原点是含阴影的 toplevel 左上角，所以指针坐标要加
+#    +5 px 左/上阴影，再 +main_bar_offset/settings_bar_offset（实测 51 = 5+46）。
+#    import 截图后先裁掉 5 px 阴影，得到 337x415 / 558x381；设置窗截图 ROI 的 y
+#    再加 46 px 标题栏（settings_header_height），主窗 --strip-header-bar 后才是
+#    主窗 337x369 的纯 canvas 视图。
 #
 # 2) 曾有一版把设置窗的 ComboBox、Close 按钮和键盘 Tab/Space 登记成 NOT RUN，
 #    理由是「本机没有指针注入能力」。**那个归因是错的**，2026-12-10 实测推翻：
@@ -120,45 +124,43 @@ window_geometry() {
   xwininfo -id "$xid" >"$output"
   width="$(awk '$1 == "Width:" {print $2; exit}' "$output")"
   height="$(awk '$1 == "Height:" {print $2; exit}' "$output")"
-  # 原写法断言 337x369，错在「测量对象」：xwininfo -id 量的是 toplevel 表面，
-  # 而这个应用是 GTK3 client-side decoration —— 369 是产品契约里的 **CLIENT**
-  # 高度（src/ui_geometry.zm:415 `assert(main_window_height_px() == 369)`），
-  # 头顶还压着一条 GtkHeaderBar。实测（Xvfb + openbox + GDK_BACKEND=x11 +
-  # GTK_THEME=Adwaita:light + Xft.dpi 96，2026-12-10）：
-  #   xwininfo -id  → 337x415      import -window → 337x415
-  #   415 - 369 = 46  → 就是那条 header bar
-  # 所以这里量到的 415 是对的、369 也是对的，只是两者不是同一层。
-  # 改法：把 toplevel 尺寸按**精确值**断言（不放宽成区间），再把 369 作为
-  # 由 415 与 bar 高度推出的派生量单独断言 —— 两层都锁死，任何一层漂移都会失败。
-  # 宽度两层相同（CSD 不加左右边框，实测 xwininfo 报 Border width: 0）。
-  local expected_frame_width=337 expected_frame_height=415 expected_client_height=369
+  # xwininfo measures the X11 toplevel, which on GTK3 X11 CSD includes a 5 px
+  # transparent shadow margin on each side (10 px on both axes) plus the 46 px
+  # GtkHeaderBar. The product contract is the CLIENT canvas 337x369. Native
+  # geometry hints now include the CSD margin, so the real frame is 347x425
+  # (337x369 canvas + 46 header + 10 CSD shadow). Captures strip the 5 px
+  # shadow margins, leaving the documented 337x415 screenshot.
+  local expected_frame_width=347 expected_frame_height=425 expected_client_height=369
   [[ "$width" == "$expected_frame_width" && "$height" == "$expected_frame_height" ]] || {
-    printf 'Unexpected main toplevel geometry %sx%s (expected %sx%s = %s px client + %s px GTK header bar).\n' \
+    printf 'Unexpected main toplevel geometry %sx%s (expected %sx%s = %s px client + %s px GTK header bar + 10 px CSD shadow).\n' \
       "$width" "$height" "$expected_frame_width" "$expected_frame_height" \
-      "$expected_client_height" "$(( expected_frame_height - expected_client_height ))" >&2
+      "$expected_client_height" "$(( expected_frame_height - expected_client_height - 10 ))" >&2
     return 1
   }
-  main_bar_offset=$(( height - expected_client_height ))
+  main_bar_offset=$(( height - expected_client_height - 5 ))
+  main_header_height=$(( height - expected_client_height - 10 ))
   main_content_height="$expected_client_height"
-  # 派生断言：去掉 header bar 后必须正好回到产品契约的 369。
-  [[ "$(( height - main_bar_offset ))" == "$expected_client_height" ]] || {
+  [[ "$(( height - main_bar_offset - 5 ))" == "$expected_client_height" ]] || {
     printf 'Derived client height %s does not match the 369 px contract.\n' \
-      "$(( height - main_bar_offset ))" >&2
+      "$(( height - main_bar_offset - 5 ))" >&2
     return 1
   }
-  printf 'main_frame=%sx%s bar_offset=%s client_height=%s\n' \
-    "$width" "$height" "$main_bar_offset" "$main_content_height" \
+  printf 'main_frame=%sx%s bar_offset=%s header_height=%s client_height=%s\n' \
+    "$width" "$height" "$main_bar_offset" "$main_header_height" "$main_content_height" \
     >>"$artifact_dir/capture-crops.log"
 }
 # 这两个变量必须在 window_geometry 之前初始化 —— 第一版把赋值放在函数定义之后，
 # 配合 set -u 会直接报 "main_content_height: unbound variable" 并在**每次启动**
 # 就崩（实测复现）。数值本身由 window_geometry 按实测值覆写。
 main_bar_offset=0
+main_header_height=46
 main_content_height=369
-# 设置窗的 client canvas 高度是产品契约值（src/ui_geometry.zm）335；toplevel
-# 实测 558x381，差 46 px 是标题栏。settings_bar_offset 由 open_settings 按
-# xwininfo 实测值推出并断言为 46 —— 不写死，是因为必须让几何回归时失败。
+# 设置窗的 client canvas 高度是产品契约值（src/ui_geometry.zm）335；X11
+# toplevel 实测 568x391 = 558x335 canvas + 46 header + 10 CSD shadow。
+# settings_bar_offset is the pointer offset (5 shadow + 46 header = 51);
+# settings_header_height is the screenshot offset after stripping shadow (46).
 settings_bar_offset=0
+settings_header_height=46
 readonly settings_client_height=335
 # 设置窗导航列表首行（General / page 101）的中心 y，相对 **client canvas**。
 # 实测（2026-12-10，逐 y 单击 + Down 键基准图反查，5 行行距 20）:
@@ -176,7 +178,7 @@ readonly SETTINGS_NAV_TOP=20
 # Move the pointer into the client area using client coordinates.
 main_move() {
   local x="$1" y="${2:-0}"
-  xdotool mousemove --sync --window "$window_id" "$x" "$(( y + main_bar_offset ))"
+  xdotool mousemove --sync --window "$window_id" "$(( x + 5 ))" "$(( y + main_bar_offset ))"
 }
 main_click() {
   main_move "${1:-0}" "${2:-0}"
@@ -187,7 +189,7 @@ main_click() {
 # helper，避免再出现「某处 +46、某处忘加」的两套坐标系。
 settings_move() {
   local x="$1" y="${2:-0}"
-  xdotool mousemove --sync --window "$settings_window_id" "$x" "$(( y + settings_bar_offset ))"
+  xdotool mousemove --sync --window "$settings_window_id" "$(( x + 5 ))" "$(( y + settings_bar_offset ))"
 }
 settings_click() {
   settings_move "${1:-0}" "${2:-0}"
@@ -197,7 +199,7 @@ settings_click() {
 }
 # 设置窗截图 ROI 的 y 也要加标题栏高度，否则裁到的是上一行的内容。
 settings_crop_y() {
-  printf '%s' "$(( $1 + settings_bar_offset ))"
+  printf '%s' "$(( $1 + settings_header_height ))"
 }
 wait_main_window() {
   for _ in {1..100}; do
@@ -229,31 +231,34 @@ capture_window() {
   # 参数：xid 文件名 期望尺寸 [--strip-header-bar]
   #
   # 原写法只接受 3 个参数并断言 `337x369`，错在把「toplevel 截图尺寸」当成
-  # 「client 区尺寸」：import -window 抓的是整个 toplevel（含 GtkHeaderBar），
-  # 实测 337x415。第一版修补又在函数内部**自动裁剪**掉了顶部差值 —— 那是更
-  # 坏的做法：它悄悄改变了测量对象，而下游所有 crop 偏移（菜单 44+24、
-  # 语言项 225+99…）都假定原点在 client 左上角，一旦某次裁掉、某次没裁掉，
-  # 同一个断言在不同调用点会有不同含义。
+  # 「client 区尺寸」：import -window 抓的是含 5 px CSD 阴影和 46 px 标题栏的
+  # X11 toplevel（347x425 / 568x391）。本脚本统一先裁掉四周 5 px 阴影，因此
+  # 保存的主窗截图是 337x415（46 header + 337x369 canvas），设置窗是 558x381
+  # （46 header + 558x335 canvas）。第一版修补在函数内部自动裁剪顶部差值会悄悄
+  # 改变测量对象，而下游 crop 偏移都假定原点固定，因此必须显式表达。
   #
-  # 现在的做法：期望尺寸由调用方显式给出（toplevel 就是 337x415，client 就是
-  # 337x369），需要 client 视图时显式加 --strip-header-bar，并且裁剪高度必须
-  # 等于实测 bar 高度，不等就失败 —— 不做任何「差不多就行」的自动适配。
-  local xid="$1" name="$2" expected="$3" strip="${4:-}" actual want_w want_h
+  # 现在的做法：期望尺寸由调用方显式给出（去阴影后的整窗 337x415 / 558x381，
+  # client 视图 337x369），需要 client 视图时显式加 --strip-header-bar，并且裁剪
+  # 高度必须等于实测 bar 高度，不等就失败 —— 不做「差不多就行」的自动适配。
+  local xid="$1" name="$2" expected="$3" strip="${4:-}" actual want_w want_h full_w full_h
   import -window "$xid" "$artifact_dir/$name"
+  full_w="$(identify -format '%w' "$artifact_dir/$name")"
+  full_h="$(identify -format '%h' "$artifact_dir/$name")"
+  convert "$artifact_dir/$name" -crop "$(( full_w - 10 ))x$(( full_h - 10 ))+5+5" +repage "$artifact_dir/$name"
   actual="$(identify -format '%wx%h' "$artifact_dir/$name")"
   if [[ "$strip" == "--strip-header-bar" ]]; then
     want_w="${expected%x*}"
     want_h="${expected#*x}"
-    [[ "$actual" == "${want_w}x$(( want_h + main_bar_offset ))" ]] || {
+    [[ "$actual" == "${want_w}x$(( want_h + main_header_height ))" ]] || {
       printf 'Capture %s is %s; cannot strip exactly %s px of header bar to reach %s.\n' \
-        "$name" "$actual" "$main_bar_offset" "$expected" >&2
+        "$name" "$actual" "$main_header_height" "$expected" >&2
       return 1
     }
-    convert "$artifact_dir/$name" -crop "${expected}+0+${main_bar_offset}" +repage \
+    convert "$artifact_dir/$name" -crop "${expected}+0+${main_header_height}" +repage \
       "$artifact_dir/$name"
     actual="$(identify -format '%wx%h' "$artifact_dir/$name")"
     printf 'capture_stripped=%s frame=%s bar_height=%s\n' \
-      "$name" "${want_w}x$(( want_h + main_bar_offset ))" "$main_bar_offset" \
+      "$name" "${want_w}x$(( want_h + main_header_height ))" "$main_header_height" \
       >>"$artifact_dir/capture-crops.log"
   fi
   [[ "$actual" == "$expected" ]] || {
@@ -536,26 +541,28 @@ open_settings() {
   done
   [[ -n "$settings_window_id" ]] || { printf 'Settings window did not appear.\n' >&2; cat "$app_log" >&2; return 1; }
   xwininfo -id "$settings_window_id" >"$artifact_dir/settings-geometry.txt"
-  # 设置窗与主窗同一套几何模型：geometry hints 作用于 **toplevel**，标题栏
-  # 高度（实测 46）必须加回，否则 canvas 会被挤成 548x279，而命中测试仍用
+  # 设置窗与主窗同一套几何模型：X11 geometry hints 必须包含 CSD 阴影（10 px）
+  # 和标题栏（实测 46 px），否则 canvas 会被挤成 548x325，而命中测试仍用
   # 558x335 常量 —— 绘制/命中两套坐标系，越靠窗口底部偏移越大。
-  # 现在断言 toplevel 558x381、canvas 558x335、顶部偏移 46，三者缺一即失败。
+  # 现在断言 X11 toplevel 568x391、canvas 558x335、指针偏移 51（5 阴影 + 46 标题栏）
+  # 与去阴影后的标题栏偏移 46，四者缺一即失败。
   local width height
   width="$(awk '$1 == "Width:" {print $2; exit}' "$artifact_dir/settings-geometry.txt")"
   height="$(awk '$1 == "Height:" {print $2; exit}' "$artifact_dir/settings-geometry.txt")"
-  [[ "$width" == 558 && "$height" == 381 ]] || {
-    printf 'Unexpected settings toplevel size: %sx%s (expected 558x381 = 558x335 canvas + 46 titlebar).\n' \
+  [[ "$width" == 568 && "$height" == 391 ]] || {
+    printf 'Unexpected settings toplevel size: %sx%s (expected 568x391 = 558x335 canvas + 46 titlebar + 10 CSD shadow).\n' \
       "$width" "$height" >&2
     return 1
   }
-  settings_bar_offset=$(( height - settings_client_height ))
-  [[ "$settings_bar_offset" == 46 ]] || {
-    printf 'Unexpected settings titlebar offset: %s (expected 46; toplevel %s - canvas %s).\n' \
-      "$settings_bar_offset" "$height" "$settings_client_height" >&2
+  settings_bar_offset=$(( height - settings_client_height - 5 ))
+  settings_header_height=$(( height - settings_client_height - 10 ))
+  [[ "$settings_bar_offset" == 51 && "$settings_header_height" == 46 ]] || {
+    printf 'Unexpected settings offsets: pointer=%s header=%s (expected 51/46).\n' \
+      "$settings_bar_offset" "$settings_header_height" >&2
     return 1
   }
-  printf 'settings_frame=%sx%s settings_canvas=558x%s settings_bar_offset=%s (measured)\n' \
-    "$width" "$height" "$settings_client_height" "$settings_bar_offset" \
+  printf 'settings_frame=%sx%s settings_canvas=558x%s settings_bar_offset=%s settings_header_height=%s (measured)\n' \
+    "$width" "$height" "$settings_client_height" "$settings_bar_offset" "$settings_header_height" \
     >>"$artifact_dir/capture-crops.log"
 }
 capture_settings_nav_page() {

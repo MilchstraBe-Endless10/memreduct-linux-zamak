@@ -1,5 +1,12 @@
 # 产品状态 — Mem Reduct Linux / Zamak Native
 
+## 2027-01-02 UI parity — GTK3 X11 CSD 画布几何修正（Issue #3）
+
+- 根因：GTK3 X11 CSD 在四周带 5 px 透明阴影（两轴合计 10 px）和 46 px 标题栏；旧 geometry hints 只按 canvas+标题栏钉住，导致 X11 实际画布缩成 327×359（主窗）与 548×325（设置窗），而文档契约为 337×369 与 558×335；P2C 截图还保留了阴影，比较器裁剪错位。
+- 修复：`native/gui_window.c` 新增 `measure_x11_csd_insets()`，从 GTK preferred size 计算 CSD 阴影并仅在 `GdkX11Display` 上加入主窗/设置窗 geometry hints 与 resize；Wayland 保持原行为。实测 X11 toplevel 为主窗 347×425、设置窗 568×391；CI 测试构建的绘制标记确认 `CI_DRAW width=337.0 height=369.0`、`CI_CONTENT_SIZE_APPLIED tag=main content=337x369 bar_h=46 reached=337x369 delta=+0x+0`、`CI_CSD_INSET tag=main x=10 y=10 hint=347x425`、`CI_CSD_INSET tag=settings x=10 y=10 hint=568x391`、`provisional_canvas=558.0x335.0`。P2C 截图裁掉 5 px 阴影后保存为 337×415 / 558×381，画布位于底部 369 / 335 行；指针偏移加入 5 px 阴影与标题栏。
+- 同步更新 `p2c-settings-xvfb.sh`、`p3a-preferences-xvfb.sh`、`p2b-production-xvfb.sh`、`p2b-negative-selftest.sh`、`r10-final-xvfb.sh`、`p3b-clean-simulation-xvfb.sh`、`p3b-production-gate-xvfb.sh`、`p3c-crossproc-simulation-xvfb.sh`、`q12-balanced-menu-xvfb.sh`、`p0a-production-clean-mock-xvfb.sh`、`p0b-self-preview-xvfb.sh`、`r7-smart-clean-xvfb.sh` 的几何/点击/裁剪断言；本地完整 P2C、P2E、P2B 负向自测和 P2B 生产 lane 通过。
+- 重新基线：`docs/UI-PIXEL-BASELINE.md` 更新为修正后数值——light EN 7.17%–12.10%、light zh-CN 6.20%–12.44%、dark EN 7.68%–12.11%、dark zh-CN 48.01%–72.02%（Windows dark zh-CN 中文导航+英文内容语义差异仍在）；旧基线（如 General en light 17.9779%、Memory zh-CN dark 73.6714%）已归档到 `linux-baseline-pre-csd-fix` / `comparison-pre-csd-fix`，不可与新基线直接比较。全页像素对照仍 **NOT PASS**；`v0.4.0-beta.2` 产物不变。
+
 ## 2027-01-02 UI parity — 用户确认的更新下载、校验与用户级安装（Issue #3）
 
 - 新增 `native/update_install.{c,h}`：仅在用户在更新确认模态框显式点击“安装”后启动后台线程，按固定 GitHub Release 资产路径下载 `memreduct-zamak-<version>-x86_64.tar.gz` 与 `.sha256`；有界 GIO TLS HTTPS（10 s 超时、归档上限 32 MiB、最多 4 次重定向且仅允许 HTTPS `github.com` / `release-assets.githubusercontent.com` / `objects.githubusercontent.com`），不构造 shell、不使用 root/sudo/pkexec、不写系统目录、不自动运行下载文件。
@@ -21,7 +28,7 @@
 - `start_minimized=1` 下主窗口从 Hyprland clients 隐藏且进程存活，托盘 Show window 恢复（337×416 mapped/visible）；真实 Hyprland close 请求隐藏主窗口且进程存活，托盘 Show window 恢复，Quit 退出 0；zh-CN 生产标签与退出验证通过。
 - 隐藏运行 190 s 后 sparkline 图标为 `memreduct-spark-t1-64.png`（32×32），63 个有色像素覆盖 x=2..30、y=5..8；真实顶栏前后截图差异 `AE 54.5464 (0.00109268)`，托盘 Quit 退出 0；完整 60 样本曲线与宿主重绘已验证。
 - 全局热键：真实会话只读查询 `org.freedesktop.portal.GlobalShortcuts` 版本 1，应用真实启动探测 `available=true`；真实 `BindShortcuts` 确认对话框仍需用户交互，未自动执行，不声称已完成真实绑定。
-- 新增 `.github/workflows/windows-ui-reference.yml`（opt-in workflow_dispatch/PR path 触发）与 `scripts/ci/compare_ui_pixel_baseline.py`；在 GitHub Actions Windows 2022 运行 `scripts/ci/windows-native-baseline.ps1`（run 53265350237，artifact `windows-native-3.5.2-reference`）取得官方 3.5.2 新参考图，并与当前 Linux 生产 P2C artifact 对比：light EN 16.44%–25.06%、light zh-CN 15.38%–24.54%、dark EN 15.42%–21.80%、dark zh-CN 48.61%–73.67%（Windows dark zh-CN 截图为中文导航+英文内容，含语义差异）；主窗口外框 Windows 352×407 vs Linux 337×415，无同尺寸主窗口指标。全页像素对照仍 **NOT PASS**，详见 `docs/UI-PIXEL-BASELINE.md` 与 `docs/UI-PARITY-STATUS.md`。
+- 新增 `.github/workflows/windows-ui-reference.yml`（opt-in workflow_dispatch/PR path 触发）与 `scripts/ci/compare_ui_pixel_baseline.py`；在 GitHub Actions Windows 2022 运行 `scripts/ci/windows-native-baseline.ps1`（run 53265350237，artifact `windows-native-3.5.2-reference`）取得官方 3.5.2 新参考图，并与当前 Linux 生产 P2C artifact 对比。X11 CSD 几何修正后基线为：light EN 7.17%–12.10%、light zh-CN 6.20%–12.44%、dark EN 7.68%–12.11%、dark zh-CN 48.01%–72.02%（Windows dark zh-CN 截图为中文导航+英文内容，含语义差异）；主窗口 Linux X11 toplevel 347×425（去 5 px 阴影后截图 337×415）vs Windows 截图 352×407，无同尺寸主窗口指标。旧基线数值已归档，不可直接比较。全页像素对照仍 **NOT PASS**，详见 `docs/UI-PIXEL-BASELINE.md` 与 `docs/UI-PARITY-STATUS.md`。
 - 未改动 UI 生产源码，未发布新版本；v0.4.0-beta.2 产物保持不变。更新检查仍为 NOT IMPLEMENTED（本轮未引入联网）；更新检查方案见交付说明。
 
 ## 2027-01-02 UI parity — 主菜单、帮助与托盘菜单（Issue #3）
